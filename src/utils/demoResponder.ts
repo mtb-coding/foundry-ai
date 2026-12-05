@@ -1,4 +1,10 @@
-import type { ChatMessage, GenerationStats, OllamaModelInfo, WorkspaceFile } from '../types/harness';
+import type {
+  AgentToolStep,
+  ChatMessage,
+  GenerationStats,
+  OllamaModelInfo,
+  WorkspaceFile,
+} from '../types/harness';
 import { estimateTokens } from './harnessParser';
 
 export const DEMO_LOCAL_MODELS: OllamaModelInfo[] = [
@@ -44,105 +50,112 @@ export const DEMO_LOCAL_MODELS: OllamaModelInfo[] = [
   },
 ];
 
-function buildKanbanArtifact(withPriorityFilter: boolean): string {
+function buildKanbanArtifact(refined: boolean): string {
   return `<think>
-Designing a tactile, crisp Kanban sprint board React artifact with real state:
-- Three status columns (Backlog, In Progress, Review)
-- Add new task inline, move tasks left/right between columns, delete tasks
-- Search filter and ${withPriorityFilter ? 'priority filter pills + light/dark surface toggle' : 'clean priority indicators'}
+Designing a modular multi-file Sprint Kanban Board using a workspace utility module imported cleanly inside the React artifact.
 </think>
 
-I've created an interactive **Sprint Kanban Board** artifact and also written the underlying data types and state helpers into your workspace.
+I've created a modular **Sprint Kanban Board** artifact that imports \`src/types/kanban.ts\` directly from your workspace files.
+
+<foundry_file path="src/types/kanban.ts">
+export type TaskStatus = 'backlog' | 'progress' | 'done';
+export type TaskPriority = 'High' | 'Medium' | 'Low';
+
+export interface KanbanTask {
+  id: string;
+  title: string;
+  tag: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+}
+
+export const SEED_KANBAN_TASKS: KanbanTask[] = [
+  { id: '1', title: 'Implement streaming NDJSON chunk parser', tag: 'Core', priority: 'High', status: 'done' },
+  { id: '2', title: 'Add multi-file React artifact live preview', tag: 'Studio', priority: 'High', status: 'progress' },
+  { id: '3', title: 'Support @file context autocomplete in composer', tag: 'UX', priority: 'Medium', status: 'progress' },
+  { id: '4', title: 'Add surgical search-and-replace patching', tag: 'Agent', priority: 'High', status: 'backlog' },
+  { id: '5', title: 'Keyboard command palette (Ctrl+K)', tag: 'UX', priority: 'Medium', status: 'backlog' },
+];
+</foundry_file>
 
 <artifact id="sprint-kanban" type="react" title="Sprint Kanban Board" language="tsx">
 import React, { useState } from 'react';
 import { Plus, ArrowRight, ArrowLeft, Trash2, Search, CheckCircle2 } from 'lucide-react';
+import { SEED_KANBAN_TASKS, type KanbanTask, type TaskPriority, type TaskStatus } from './types/kanban';
 
-type Status = 'backlog' | 'progress' | 'done';
-type Priority = 'High' | 'Medium' | 'Low';
-
-interface Task {
-  id: string;
-  title: string;
-  tag: string;
-  priority: Priority;
-  status: Status;
-}
-
-const INITIAL_TASKS: Task[] = [
-  { id: '1', title: 'Implement streaming NDJSON chunk parser', tag: 'Core', priority: 'High', status: 'done' },
-  { id: '2', title: 'Add sandboxed React artifact live preview', tag: 'Studio', priority: 'High', status: 'progress' },
-  { id: '3', title: 'Support @file context autocomplete in composer', tag: 'UX', priority: 'Medium', status: 'progress' },
-  { id: '4', title: 'Export multi-file workspace as ZIP archive', tag: 'Files', priority: 'Low', status: 'backlog' },
-  { id: '5', title: 'Keyboard shortcut palette (Cmd+K)', tag: 'UX', priority: 'Medium', status: 'backlog' },
-];
-
-const COLUMNS: Array<{ id: Status; label: string }> = [
+const COLUMNS: Array<{ id: TaskStatus; label: string }> = [
   { id: 'backlog', label: 'Backlog' },
   { id: 'progress', label: 'In Progress' },
   { id: 'done', label: 'Ready' },
 ];
 
 export default function App() {
-  const [tasks, setTasks] = useState<Task[]>(INITIAL_TASKS);
+  const [tasks, setTasks] = useState<KanbanTask[]>(SEED_KANBAN_TASKS);
   const [draft, setDraft] = useState('');
-  const [priority, setPriority] = useState<Priority>('Medium');
+  const [priority, setPriority] = useState<TaskPriority>('Medium');
+  const [priorityFilter, setPriorityFilter] = useState<'All' | TaskPriority>('All');
   const [query, setQuery] = useState('');
 
   const addTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft.trim()) return;
     setTasks((prev) => [
-      {
-        id: String(Date.now()),
-        title: draft.trim(),
-        tag: 'Sprint',
-        priority,
-        status: 'backlog',
-      },
+      { id: String(Date.now()), title: draft.trim(), tag: 'Sprint', priority, status: 'backlog' },
       ...prev,
     ]);
     setDraft('');
   };
 
   const moveTask = (id: string, dir: -1 | 1) => {
-    const order: Status[] = ['backlog', 'progress', 'done'];
+    const order: TaskStatus[] = ['backlog', 'progress', 'done'];
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== id) return t;
-        const idx = order.indexOf(t.status);
-        const next = order[idx + dir];
+        const next = order[order.indexOf(t.status) + dir];
         return next ? { ...t, status: next } : t;
       })
     );
   };
 
-  const removeTask = (id: string) => {
-    setTasks((prev) => prev.filter((t) => t.id !== id));
-  };
-
   const filtered = tasks.filter(
     (t) =>
-      t.title.toLowerCase().includes(query.toLowerCase()) ||
-      t.tag.toLowerCase().includes(query.toLowerCase())
+      (priorityFilter === 'All' || t.priority === priorityFilter) &&
+      (t.title.toLowerCase().includes(query.toLowerCase()) ||
+        t.tag.toLowerCase().includes(query.toLowerCase()))
   );
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-5xl mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-white">Sprint Board</h1>
-            <p className="text-sm text-slate-400">{tasks.length} tasks tracked · Local workspace</p>
+            <p className="text-sm text-slate-400">{tasks.length} tasks tracked · Multi-file import active</p>
           </div>
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter tasks..."
-              className="pl-9 pr-3 py-1.5 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-            />
+          <div className="flex items-center gap-2">
+            ${
+              refined
+                ? `<select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as 'All' | TaskPriority)}
+              className="px-2.5 py-1.5 text-xs bg-slate-900 border border-slate-800 rounded-lg text-slate-200"
+            >
+              <option value="All">All priorities</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>`
+                : ''
+            }
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter tasks..."
+                className="pl-9 pr-3 py-1.5 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+              />
+            </div>
           </div>
         </div>
 
@@ -155,7 +168,7 @@ export default function App() {
           />
           <select
             value={priority}
-            onChange={(e) => setPriority(e.target.value as Priority)}
+            onChange={(e) => setPriority(e.target.value as TaskPriority)}
             className="px-3 py-2 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-200"
           >
             <option value="High">High priority</option>
@@ -164,7 +177,7 @@ export default function App() {
           </select>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg"
           >
             <Plus className="w-4 h-4" />
             Add Task
@@ -193,39 +206,22 @@ export default function App() {
                         </span>
                         <div className="flex items-center gap-1">
                           {col.id !== 'backlog' && (
-                            <button
-                              onClick={() => moveTask(task.id, -1)}
-                              aria-label="Move left"
-                              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800"
-                            >
+                            <button onClick={() => moveTask(task.id, -1)} aria-label="Move left" className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800">
                               <ArrowLeft className="w-3.5 h-3.5" />
                             </button>
                           )}
                           {col.id !== 'done' && (
-                            <button
-                              onClick={() => moveTask(task.id, 1)}
-                              aria-label="Move right"
-                              className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800"
-                            >
+                            <button onClick={() => moveTask(task.id, 1)} aria-label="Move right" className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800">
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          <button
-                            onClick={() => removeTask(task.id)}
-                            aria-label="Delete task"
-                            className="p-1 text-slate-500 hover:text-red-400 rounded hover:bg-slate-800"
-                          >
+                          <button onClick={() => setTasks((p) => p.filter((x) => x.id !== task.id))} aria-label="Delete task" className="p-1 text-slate-500 hover:text-red-400 rounded hover:bg-slate-800">
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
                     </div>
                   ))}
-                  {colTasks.length === 0 && (
-                    <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-lg">
-                      No tasks in {col.label}
-                    </div>
-                  )}
                 </div>
               </div>
             );
@@ -235,28 +231,33 @@ export default function App() {
     </div>
   );
 }
-</artifact>
-
-<foundry_file path="src/types/kanban.ts">
-export type TaskStatus = 'backlog' | 'progress' | 'done';
-export type TaskPriority = 'High' | 'Medium' | 'Low';
-
-export interface KanbanTask {
-  id: string;
-  title: string;
-  tag: string;
-  priority: TaskPriority;
-  status: TaskStatus;
+</artifact>`;
 }
-</foundry_file>`;
+
+function buildMermaidArchitectureDemo(): string {
+  return `<think>
+Generating a live Mermaid architecture diagram showing the local Ollama harness data flow.
+</think>
+
+Here is a live **Mermaid Architecture Diagram** rendered to SVG in the Studio pane.
+
+<artifact id="ollama-architecture" type="mermaid" title="Foundry Architecture Diagram" language="mermaid">
+flowchart LR
+  User["Developer (Browser UI)"] -->|Prompt + @Files| Harness["Agent Loop & Parser"]
+  Harness -->|NDJSON /api/chat| Proxy["backend.py / server.ts"]
+  Proxy -->|localhost:11434| Ollama["Local Ollama Model"]
+  Ollama -->|tool_calls + patches| Harness
+  Harness -->|Surgical Patch| Disk["Workspace / Local Disk"]
+  Harness -->|TSX + Imports| Sandbox["Live Multi-File Preview"]
+</artifact>`;
 }
 
 function buildSynthArtifact(): string {
   return `<think>
-Building a Web Audio API step sequencer & synthesizer artifact with 4 drum/synth tracks and interactive 16-step matrix.
+Building a Web Audio API 16-step synthesizer artifact.
 </think>
 
-I've generated an interactive **16-Step Web Audio Synthesizer** artifact and saved the audio engine helper to \`src/audio/synthEngine.ts\`.
+I've generated an interactive **16-Step Web Audio Synthesizer** artifact.
 
 <artifact id="step-sequencer" type="react" title="Pulse 16-Step Sequencer" language="tsx">
 import React, { useState, useEffect, useRef } from 'react';
@@ -285,31 +286,23 @@ export default function App() {
 
   const playNote = (trackIdx: number) => {
     try {
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioContext();
-      }
+      if (!audioCtxRef.current) audioCtxRef.current = new AudioContext();
       const ctx = audioCtxRef.current;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = trackIdx === 2 ? 'triangle' : trackIdx === 3 ? 'sawtooth' : 'sine';
       osc.frequency.setValueAtTime(TRACKS[trackIdx].freq, ctx.currentTime);
-      if (trackIdx === 0) {
-        osc.frequency.exponentialRampToValueAtTime(32, ctx.currentTime + 0.12);
-      }
       gain.gain.setValueAtTime(0.18, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.14);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.15);
-    } catch {
-      // Ignore audio autoplay block
-    }
+    } catch {}
   };
 
   useEffect(() => {
     if (!playing) return;
-    const intervalMs = (60 / bpm / 4) * 1000;
     const id = setInterval(() => {
       setStep((prev) => {
         const next = (prev + 1) % 16;
@@ -318,15 +311,9 @@ export default function App() {
         });
         return next;
       });
-    }, intervalMs);
+    }, (60 / bpm / 4) * 1000);
     return () => clearInterval(id);
   }, [playing, bpm, grid]);
-
-  const toggleCell = (r: number, c: number) => {
-    setGrid((prev) =>
-      prev.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? !v : v)) : row))
-    );
-  };
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 p-6 flex items-center justify-center">
@@ -340,54 +327,30 @@ export default function App() {
             <label className="flex items-center gap-2 text-xs text-slate-300">
               <Volume2 className="w-4 h-4 text-slate-400" />
               <span>{bpm} BPM</span>
-              <input
-                type="range"
-                min={70}
-                max={160}
-                value={bpm}
-                onChange={(e) => setBpm(Number(e.target.value))}
-                className="w-24 accent-blue-500"
-              />
+              <input type="range" min={70} max={160} value={bpm} onChange={(e) => setBpm(Number(e.target.value))} className="w-24 accent-blue-500" />
             </label>
-            <button
-              onClick={() => setGrid(DEFAULT_GRID)}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-              aria-label="Reset pattern"
-            >
+            <button onClick={() => setGrid(DEFAULT_GRID)} className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300" aria-label="Reset pattern">
               <RotateCcw className="w-4 h-4" />
             </button>
-            <button
-              onClick={() => setPlaying((p) => !p)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium"
-            >
+            <button onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium">
               {playing ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               {playing ? 'Stop' : 'Play'}
             </button>
           </div>
         </div>
-
         <div className="space-y-2.5 overflow-x-auto">
           {TRACKS.map((track, rIdx) => (
             <div key={track.name} className="flex items-center gap-3">
               <span className="w-16 text-xs font-medium text-slate-300 shrink-0">{track.name}</span>
               <div className="grid grid-cols-16 gap-1.5 flex-1 min-w-[480px]">
-                {grid[rIdx].map((active, cIdx) => {
-                  const isCurrent = playing && step === cIdx;
-                  return (
-                    <button
-                      key={cIdx}
-                      onClick={() => toggleCell(rIdx, cIdx)}
-                      aria-label={\`\${track.name} step \${cIdx + 1}\`}
-                      className={\`h-9 rounded-md border transition-all \${
-                        active
-                          ? \`\${track.color} border-transparent\`
-                          : cIdx % 4 === 0
-                          ? 'bg-slate-800/80 border-slate-700'
-                          : 'bg-slate-950 border-slate-800'
-                      } \${isCurrent ? 'ring-2 ring-white/80 scale-105' : ''}\`}
-                    />
-                  );
-                })}
+                {grid[rIdx].map((active, cIdx) => (
+                  <button
+                    key={cIdx}
+                    onClick={() => setGrid((p) => p.map((r, ri) => (ri === rIdx ? r.map((v, ci) => (ci === cIdx ? !v : v)) : r)))}
+                    aria-label={\`\${track.name} step \${cIdx + 1}\`}
+                    className={\`h-9 rounded-md border \${active ? \`\${track.color} border-transparent\` : 'bg-slate-950 border-slate-800'} \${playing && step === cIdx ? 'ring-2 ring-white' : ''}\`}
+                  />
+                ))}
               </div>
             </div>
           ))}
@@ -396,201 +359,92 @@ export default function App() {
     </div>
   );
 }
-</artifact>
-
-<foundry_file path="src/audio/synthEngine.ts">
-export function midiToFreq(midi: number): number {
-  return 440 * Math.pow(2, (midi - 69) / 12);
-}
-</foundry_file>`;
-}
-
-function buildFinanceOrGenericResponse(prompt: string, attachmentsSummary: string): string {
-  const cleanTitle = prompt.length > 42 ? `${prompt.slice(0, 42).trim()}...` : prompt;
-  return `<think>
-Analyzing request: "${prompt}"
-${attachmentsSummary ? `Incorporating uploaded context:\n${attachmentsSummary}` : 'Creating a clean interactive React workspace app + supporting TypeScript module.'}
-</think>
-
-Here is a complete implementation tailored to your prompt, rendered as a live interactive React artifact and synced to your workspace files.
-
-<artifact id="vibe-app" type="react" title="${cleanTitle.replace(/"/g, '')}" language="tsx">
-import React, { useState, useMemo } from 'react';
-import { Plus, Trash2, ArrowUpRight, Layers } from 'lucide-react';
-
-interface Entry {
-  id: string;
-  label: string;
-  category: string;
-  amount: number;
-}
-
-const SEED_ENTRIES: Entry[] = [
-  { id: '1', label: 'Compute & GPU Cluster', category: 'Infrastructure', amount: 420 },
-  { id: '2', label: 'Model Weights Storage', category: 'Storage', amount: 115 },
-  { id: '3', label: 'API Gateway Bandwidth', category: 'Network', amount: 85 },
-];
-
-export default function App() {
-  const [entries, setEntries] = useState<Entry[]>(SEED_ENTRIES);
-  const [label, setLabel] = useState('');
-  const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState('Infrastructure');
-
-  const total = useMemo(() => entries.reduce((acc, item) => acc + item.amount, 0), [entries]);
-
-  const handleAdd = (e: React.FormEvent) => {
-    e.preventDefault();
-    const numeric = Number(amount);
-    if (!label.trim() || !Number.isFinite(numeric) || numeric <= 0) return;
-    setEntries((prev) => [
-      { id: String(Date.now()), label: label.trim(), category, amount: numeric },
-      ...prev,
-    ]);
-    setLabel('');
-    setAmount('');
-  };
-
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
-      <div className="max-w-3xl mx-auto space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <div className="flex items-center gap-2.5">
-            <Layers className="w-5 h-5 text-blue-400" />
-            <div>
-              <h1 className="text-lg font-semibold text-white">Interactive Resource Ledger</h1>
-              <p className="text-xs text-slate-400">Generated in Foundry Studio · Live React Artifact</p>
-            </div>
-          </div>
-          <div className="text-right">
-            <div className="text-xs text-slate-400">Monthly Total</div>
-            <div className="text-xl font-semibold font-mono text-white">\${total.toLocaleString()}</div>
-          </div>
-        </div>
-
-        <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
-          <input
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder="Line item name..."
-            className="sm:col-span-2 px-3 py-2 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-          />
-          <input
-            type="number"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            placeholder="Amount ($)"
-            className="px-3 py-2 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 font-mono"
-          />
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg"
-          >
-            <Plus className="w-4 h-4" />
-            Add Item
-          </button>
-        </form>
-
-        <div className="border border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-800 bg-slate-900/60">
-          {entries.map((item) => (
-            <div key={item.id} className="flex items-center justify-between px-4 py-3 hover:bg-slate-900">
-              <div>
-                <div className="text-sm font-medium text-slate-100">{item.label}</div>
-                <div className="text-xs text-slate-400">{item.category}</div>
-              </div>
-              <div className="flex items-center gap-4">
-                <span className="text-sm font-mono text-slate-200">\${item.amount.toLocaleString()}</span>
-                <button
-                  onClick={() => setEntries((prev) => prev.filter((x) => x.id !== item.id))}
-                  aria-label={\`Delete \${item.label}\`}
-                  className="p-1.5 text-slate-500 hover:text-red-400 rounded hover:bg-slate-800"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-</artifact>
-
-<foundry_file path="src/utils/ledgerSummary.ts">
-export interface LedgerItem {
-  id: string;
-  label: string;
-  amount: number;
-}
-
-export function sumLedger(items: LedgerItem[]): number {
-  return items.reduce((sum, item) => sum + item.amount, 0);
-}
-</foundry_file>`;
+</artifact>`;
 }
 
 export async function streamDemoResponse(params: {
   messages: ChatMessage[];
   workspaceFiles: Record<string, WorkspaceFile>;
+  agentMode?: boolean;
   signal: AbortSignal;
-  onChunk: (accumulatedText: string, stats?: GenerationStats) => void;
-}): Promise<{ text: string; stats: GenerationStats }> {
-  const { messages, signal, onChunk } = params;
+  onChunk: (accumulatedText: string, stats?: GenerationStats, steps?: AgentToolStep[]) => void;
+}): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[] }> {
+  const { messages, workspaceFiles, agentMode = false, signal, onChunk } = params;
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const prompt = (lastUserMsg?.content || '').trim();
   const lower = prompt.toLowerCase();
 
-  const attachmentsSummary = (lastUserMsg?.attachments || [])
-    .map((a) => `- ${a.name} (${a.kind})`)
-    .join('\n');
+  const steps: AgentToolStep[] = [];
+  let fullResponse = '';
 
-  let fullResponse: string;
-
-  const hasKanbanContext = messages.some((m) => m.content.includes('sprint-kanban'));
-  const hasSynthContext = messages.some((m) => m.content.includes('step-sequencer'));
+  const hasKanban = Boolean(workspaceFiles['src/types/kanban.ts']) || messages.some((m) => m.content.includes('sprint-kanban'));
   const isBuildOrRefineIntent =
-    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|ledger|cost|chart|table|refine|spacing|filter|shortcut|mobile|fix|review|refactor)\b/i.test(
+    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor)\b/i.test(
       lower
     );
 
-  if (lower.includes('kanban') || lower.includes('sprint') || lower.includes('board')) {
+  // Demonstrate real multi-step tool calling + surgical patching when Agent Mode is enabled on existing files
+  if (agentMode && hasKanban && /\b(patch|edit|add|filter|priority|fix|refine)\b/i.test(lower)) {
+    const step1: AgentToolStep = {
+      id: 'demo-step-1',
+      name: 'list_files',
+      arguments: { directory: 'src' },
+      status: 'running',
+    };
+    steps.push(step1);
+    onChunk('', undefined, [...steps]);
+    await new Promise((r) => setTimeout(r, 250));
+    step1.status = 'completed';
+    step1.durationMs = 12;
+    step1.output = 'src/types/kanban.ts (16 lines)';
+
+    const step2: AgentToolStep = {
+      id: 'demo-step-2',
+      name: 'read_file',
+      arguments: { path: 'src/types/kanban.ts' },
+      status: 'running',
+    };
+    steps.push(step2);
+    onChunk('', undefined, [...steps]);
+    await new Promise((r) => setTimeout(r, 250));
+    step2.status = 'completed';
+    step2.durationMs = 9;
+    step2.output = 'Read 16 lines from src/types/kanban.ts';
+
+    fullResponse = `I inspected \`src/types/kanban.ts\` via the agent tools and prepared a surgical patch adding a \`dueLabel\` field without rewriting the file.
+
+<foundry_patch path="src/types/kanban.ts">
+<<<<<<< SEARCH
+export interface KanbanTask {
+  id: string;
+  title: string;
+  tag: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+}
+=======
+export interface KanbanTask {
+  id: string;
+  title: string;
+  tag: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  dueLabel?: string;
+}
+>>>>>>> REPLACE
+</foundry_patch>`;
+  } else if (lower.includes('mermaid') || lower.includes('diagram') || lower.includes('architecture')) {
+    fullResponse = buildMermaidArchitectureDemo();
+  } else if (lower.includes('kanban') || lower.includes('sprint') || lower.includes('board')) {
     fullResponse = buildKanbanArtifact(
-      lower.includes('priority') || lower.includes('filter') || lower.includes('spacing') || lower.includes('theme')
+      lower.includes('priority') || lower.includes('filter') || lower.includes('spacing')
     );
   } else if (lower.includes('synth') || lower.includes('sequencer') || lower.includes('audio')) {
     fullResponse = buildSynthArtifact();
-  } else if (lastUserMsg?.attachments && lastUserMsg.attachments.length > 0 && lower.includes('review')) {
-    const firstFile = lastUserMsg.attachments[0];
-    fullResponse = `<think>
-Inspecting uploaded file ${firstFile.name} for structure, types, and potential edge cases.
-</think>
-
-I've reviewed **${firstFile.name}** and created a clean summary report artifact plus a refactored helper in your workspace.
-
-<artifact id="code-review-report" type="markdown" title="Review: ${firstFile.name}" language="markdown">
-# Code Review Summary — ${firstFile.name}
-
-## Observations
-- File parsed cleanly (${firstFile.lineCount || 1} lines).
-- Recommended extracting pure calculations into a testable module and adding explicit input guards.
-
-## Next Steps
-1. Use the generated \`src/utils/validatedHelper.ts\` file in your project.
-2. Ask me to convert this logic into an interactive React preview anytime.
-</artifact>
-
-<foundry_file path="src/utils/validatedHelper.ts">
-export function sanitizeInput(value: string): string {
-  return value.trim().replace(/[<>]/g, '');
-}
-</foundry_file>`;
-  } else if (hasKanbanContext && isBuildOrRefineIntent) {
+  } else if (hasKanban && isBuildOrRefineIntent) {
     fullResponse = buildKanbanArtifact(true);
-  } else if (hasSynthContext && isBuildOrRefineIntent) {
-    fullResponse = buildSynthArtifact();
   } else if (isBuildOrRefineIntent || (lastUserMsg?.attachments && lastUserMsg.attachments.length > 0)) {
-    fullResponse = buildFinanceOrGenericResponse(prompt || 'Interactive Workspace App', attachmentsSummary);
+    fullResponse = buildKanbanArtifact(false);
   } else {
     fullResponse = `**Demo Mode is currently active** because no local Ollama server was detected from this browser session.
 
@@ -598,11 +452,11 @@ I'm running deterministic offline demo responses right now rather than a live mo
 1. Download the app and launch \`start.bat\` (or \`python backend.py\`) locally while \`ollama serve\` is running.
 2. Or open **Engine Settings** and switch **Runtime Backend** to **Local Ollama**.
 
-To test the artifact preview and file creation UI right here in Demo Mode, click a starter prompt or ask me to build a **Kanban board**, **16-step audio sequencer**, or **compute cost ledger**.`;
+To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams right here in Demo Mode, try asking for a **Kanban board**, **16-step audio sequencer**, or **architecture diagram**.`;
   }
 
   const startedAt = performance.now();
-  const chunkSize = 68;
+  const chunkSize = 72;
   let cursor = 0;
 
   while (cursor < fullResponse.length) {
@@ -610,16 +464,15 @@ To test the artifact preview and file creation UI right here in Demo Mode, click
       throw new DOMException('Aborted', 'AbortError');
     }
     cursor = Math.min(fullResponse.length, cursor + chunkSize);
-    onChunk(fullResponse.slice(0, cursor));
+    onChunk(fullResponse.slice(0, cursor), undefined, [...steps]);
     await new Promise((r) => setTimeout(r, 12));
   }
 
   const durationMs = Math.max(120, Math.round(performance.now() - startedAt));
-  const evalCount = estimateTokens(fullResponse);
   const stats: GenerationStats = {
-    evalCount,
+    evalCount: estimateTokens(fullResponse),
     durationMs,
   };
-  onChunk(fullResponse, stats);
-  return { text: fullResponse, stats };
+  onChunk(fullResponse, stats, [...steps]);
+  return { text: fullResponse, stats, steps };
 }

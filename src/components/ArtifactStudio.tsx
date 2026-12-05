@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -16,9 +16,11 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import type { ArtifactVersion, ParsedArtifact } from '../types/harness';
+import mermaid from 'mermaid';
+import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { CodeEditor } from './CodeEditor';
 
 interface ArtifactStudioProps {
   artifact: ParsedArtifact | null;
@@ -30,6 +32,8 @@ interface ArtifactStudioProps {
   onSaveToWorkspace: (artifact: ParsedArtifact) => void;
   onFixErrorInChat: (artifact: ParsedArtifact, errorMessage: string) => void;
   activeModel: string;
+  workspaceFiles?: Record<string, WorkspaceFile>;
+  theme?: 'dark' | 'light';
 }
 
 type ViewTab = 'preview' | 'code' | 'diff';
@@ -41,6 +45,99 @@ interface ConsoleEntry {
   message: string;
 }
 
+const MermaidDiagramView: React.FC<{
+  code: string;
+  isStreaming: boolean;
+  theme: 'dark' | 'light';
+  onSvgReady?: (svg: string | null) => void;
+}> = ({ code, isStreaming, theme, onSvgReady }) => {
+  const [svg, setSvg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isStreaming || !code.trim()) {
+      setSvg(null);
+      setError(null);
+      onSvgReady?.(null);
+      return;
+    }
+
+    let cancelled = false;
+    const renderDiagram = async () => {
+      try {
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: theme === 'dark' ? 'dark' : 'default',
+          securityLevel: 'loose',
+          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
+        });
+        const renderId = `foundry-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const result = await mermaid.render(renderId, code.trim());
+        if (!cancelled) {
+          setSvg(result.svg);
+          setError(null);
+          onSvgReady?.(result.svg);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSvg(null);
+          setError(err instanceof Error ? err.message : 'Failed to parse Mermaid syntax');
+          onSvgReady?.(null);
+        }
+      }
+    };
+
+    renderDiagram();
+    return () => {
+      cancelled = true;
+    };
+  }, [code, isStreaming, theme, onSvgReady]);
+
+  if (isStreaming) {
+    return (
+      <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+        <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono text-blue-500">
+          Streaming Mermaid diagram... SVG renders automatically on completion
+        </div>
+        <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+          {code}
+        </pre>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="w-full h-full overflow-auto p-6 space-y-4">
+        <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 font-mono">
+          Mermaid parse note: {error}
+        </div>
+        <pre className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] text-[12.5px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+          {code}
+        </pre>
+      </div>
+    );
+  }
+
+  if (!svg) {
+    return (
+      <div className="w-full h-full flex items-center justify-center text-xs font-mono text-slate-400">
+        Rendering Mermaid diagram...
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full h-full flex items-center justify-center p-6 overflow-auto">
+      <div
+        data-testid="mermaid-svg-container"
+        className="w-full max-w-4xl p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] overflow-auto flex items-center justify-center [&_svg]:w-full [&_svg]:max-w-3xl [&_svg]:h-auto"
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
+    </div>
+  );
+};
+
 export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   artifact,
   versions,
@@ -51,6 +148,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   onSaveToWorkspace,
   onFixErrorInChat,
   activeModel,
+  workspaceFiles = {},
+  theme = 'dark',
 }) => {
   const [viewTab, setViewTab] = useState<ViewTab>('preview');
   const [viewport, setViewport] = useState<ViewportSize>('desktop');
@@ -61,8 +160,17 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [consoleLogs, setConsoleLogs] = useState<ConsoleEntry[]>([]);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [renderedMermaidSvg, setRenderedMermaidSvg] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const flatWorkspaceFiles = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const [path, file] of Object.entries(workspaceFiles)) {
+      out[path] = file.content;
+    }
+    return out;
+  }, [workspaceFiles]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -108,12 +216,13 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
         type: 'RENDER_ARTIFACT',
         artifactType: 'react',
         content: artifact.content,
+        workspaceFiles: flatWorkspaceFiles,
       },
       '*'
     );
-  }, [artifact, viewTab]);
+  }, [artifact, viewTab, flatWorkspaceFiles]);
 
-  // Push code to sandbox iframe once React artifact finishes streaming or changes
+  // Push code & workspace modules to sandbox iframe once React artifact finishes streaming or changes
   useEffect(() => {
     if (!sandboxReady) return;
     const timer = setTimeout(sendArtifactToIframe, 15);
@@ -130,7 +239,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           Artifact Studio
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
-          Interactive React apps, HTML pages, SVG graphics, and documents generated by your local Ollama model will render live right here.
+          Interactive multi-file React apps, HTML pages, Mermaid architecture diagrams, SVG graphics, and documents render live right here.
         </p>
       </div>
     );
@@ -146,6 +255,17 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   };
 
   const handleDownload = () => {
+    if (artifact.type === 'mermaid' && renderedMermaidSvg) {
+      const blob = new Blob([renderedMermaidSvg], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${artifact.id || 'diagram'}.svg`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     const extMap: Record<string, string> = {
       react: 'tsx',
       html: 'html',
@@ -399,6 +519,15 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               </div>
             )}
 
+            {artifact.type === 'mermaid' && (
+              <MermaidDiagramView
+                code={artifact.content}
+                isStreaming={artifact.isStreaming}
+                theme={theme}
+                onSvgReady={setRenderedMermaidSvg}
+              />
+            )}
+
             {artifact.type === 'markdown' && (
               <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0D1016]">
                 <div className="max-w-2xl mx-auto">
@@ -407,32 +536,29 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               </div>
             )}
 
-            {(artifact.type === 'code' || artifact.type === 'mermaid') && (
-              <div className="w-full h-full overflow-auto p-6 bg-white dark:bg-[#0D1016]">
-                <pre className="text-[13px] font-mono leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre">
-                  {artifact.content}
-                </pre>
+            {artifact.type === 'code' && (
+              <div className="w-full h-full overflow-hidden">
+                <CodeEditor
+                  value={artifact.content}
+                  language={artifact.language}
+                  theme={theme}
+                  readOnly
+                  ariaLabel={`${artifact.title} source`}
+                />
               </div>
             )}
           </div>
         )}
 
         {viewTab === 'code' && (
-          <div className="flex-1 overflow-auto bg-white dark:bg-[#0B0D12] p-4">
-            <table className="w-full border-collapse font-mono text-[12.5px] leading-6">
-              <tbody>
-                {artifact.content.split('\n').map((line, idx) => (
-                  <tr key={idx} className="hover:bg-slate-100/70 dark:hover:bg-slate-800/35">
-                    <td className="select-none pr-4 text-right text-slate-400 dark:text-slate-600 w-10 align-top tabular-nums">
-                      {idx + 1}
-                    </td>
-                    <td className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-all">
-                      {line || ' '}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#0B0D12]">
+            <CodeEditor
+              value={artifact.content}
+              language={artifact.language}
+              theme={theme}
+              readOnly
+              ariaLabel={`${artifact.title} code`}
+            />
           </div>
         )}
 

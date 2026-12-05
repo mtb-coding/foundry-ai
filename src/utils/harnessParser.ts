@@ -4,9 +4,11 @@ import type {
   ParsedArtifact,
   ParsedAssistantPayload,
   ParsedFileOp,
+  ParsedPatchOp,
   SystemPreset,
   WorkspaceFile,
 } from '../types/harness';
+import { parseSearchReplaceHunks } from './surgicalPatch';
 
 export function inferLanguageFromPath(filePath: string): string {
   const ext = filePath.split('.').pop()?.toLowerCase() || '';
@@ -107,7 +109,6 @@ function extractPathFromHint(hint: string): string | null {
     .replace(/^[*_`"'<]+|[*_`"'<>:]+$/g, '')
     .trim();
 
-  // Must look like a valid filename or relative path with an extension, no spaces
   if (
     /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,8}$/.test(cleaned) &&
     !cleaned.startsWith('http')
@@ -133,20 +134,20 @@ function extractPathFromFirstCodeLine(
 /**
  * Parses streaming or completed assistant output containing:
  * - <think>...</think> reasoning traces
- * - <artifact id="..." type="..." title="..." language="...">...</artifact> (or <antArtifact ...>)
+ * - <artifact ...>...</artifact> (or <antArtifact ...>)
  * - <foundry_file path="...">...</foundry_file> (or <file path="...">...</file>)
- * - Annotated fenced blocks ```tsx:src/App.tsx or ```ts file="src/foo.ts"
- * - Standard fenced blocks preceded by a filename line (e.g. `src/app.py`:) or first-line path comment
+ * - <foundry_patch path="...">...</foundry_patch> (search/replace surgical diffs)
+ * - Annotated or filename-hinted fenced code blocks
  */
 export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
   const { thinking, isThinking, body } = extractThinking(raw);
   const segments: MessageSegment[] = [];
   const artifacts: ParsedArtifact[] = [];
   const files: ParsedFileOp[] = [];
+  const patches: ParsedPatchOp[] = [];
 
-  // Combined matcher for structured tags and fenced code blocks
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -159,7 +160,6 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       if (precedingText.trim()) {
         segments.push({ kind: 'text', text: precedingText.trim() });
       }
-      // <artifact> or <antArtifact>
       const attrs = parseAttributes(match[2] || '');
       const content = (match[3] || '').replace(/^\n/, '').replace(/\n$/, '');
       const isStreaming = match[4] === '';
@@ -180,7 +180,6 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       if (precedingText.trim()) {
         segments.push({ kind: 'text', text: precedingText.trim() });
       }
-      // <foundry_file> or <file>
       const attrs = parseAttributes(match[6] || '');
       const filePath = (attrs.path || attrs.name || 'untitled.txt').replace(/^\/+/, '');
       const content = (match[7] || '').replace(/^\n/, '').replace(/\n$/, '');
@@ -194,13 +193,29 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       };
       files.push(fileOp);
       segments.push({ kind: 'file', file: fileOp });
-    } else if (match[9] !== undefined) {
-      const lang = (match[9] || '').toLowerCase();
-      let filePath = (match[10] || match[11] || '').replace(/^\/+/, '');
-      let content = (match[12] || '').replace(/\n$/, '');
-      const isStreaming = match[13] === '';
+    } else if (match[9]) {
+      if (precedingText.trim()) {
+        segments.push({ kind: 'text', text: precedingText.trim() });
+      }
+      const attrs = parseAttributes(match[10] || '');
+      const filePath = (attrs.path || attrs.file || 'untitled.txt').replace(/^\/+/, '');
+      const rawContent = (match[11] || '').replace(/^\n/, '').replace(/\n$/, '');
+      const isStreaming = match[12] === '';
+      const hunks = parseSearchReplaceHunks(rawContent);
+      const patchOp: ParsedPatchOp = {
+        path: filePath,
+        hunks,
+        rawContent,
+        isStreaming,
+      };
+      patches.push(patchOp);
+      segments.push({ kind: 'patch', patch: patchOp });
+    } else if (match[13] !== undefined) {
+      const lang = (match[13] || '').toLowerCase();
+      let filePath = (match[14] || match[15] || '').replace(/^\/+/, '');
+      let content = (match[16] || '').replace(/\n$/, '');
+      const isStreaming = match[17] === '';
 
-      // Check preceding non-empty line for a filename hint if not explicitly annotated in fence
       if (!filePath && precedingText.trim()) {
         const lines = precedingText.trimEnd().split('\n');
         const lastLine = lines[lines.length - 1];
@@ -212,7 +227,6 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
         }
       }
 
-      // Check first line of code block for a filepath comment (e.g. // src/App.tsx)
       if (!filePath && content) {
         const newlineIdx = content.indexOf('\n');
         const firstLine = newlineIdx === -1 ? content : content.slice(0, newlineIdx);
@@ -238,7 +252,6 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
         files.push(fileOp);
         segments.push({ kind: 'file', file: fileOp });
       } else {
-        // Plain code block without file path — keep as markdown text
         const fullBlockText = (precedingText + match[0]).trim();
         if (fullBlockText) {
           segments.push({ kind: 'text', text: fullBlockText });
@@ -265,6 +278,7 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
     segments,
     artifacts,
     files,
+    patches,
   };
 }
 
@@ -276,7 +290,8 @@ export function estimateTokens(text: string): number {
 export function buildHarnessSystemPrompt(
   preset: SystemPreset,
   customPrompt: string,
-  workspaceFiles: Record<string, WorkspaceFile>
+  workspaceFiles: Record<string, WorkspaceFile>,
+  agentMode = false
 ): string {
   if (preset === 'custom' && customPrompt.trim()) {
     return customPrompt.trim();
@@ -301,26 +316,42 @@ export function buildHarnessSystemPrompt(
 
   const intro = preset === 'custom' ? presetIntro.vibe_coder : presetIntro[preset];
 
+  const agentGuidance = agentMode
+    ? `\n\nAgent Tools Enabled:
+You have access to workspace tools: list_files, read_file, search_code, write_file, patch_file, and run_command.
+Prefer read_file / search_code before editing existing files, and prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire large files.`
+    : '';
+
   return `${intro}
 
-When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in a Claude-style artifact tag so the studio renders a live preview automatically:
+When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 
 <artifact id="unique-kebab-id" type="react" title="Descriptive Title" language="tsx">
-// Complete self-contained React component (default export) using Tailwind CSS classes and lucide-react icons if helpful.
+// Complete React component (default export). Relative imports to workspace files like './components/Card' are resolved automatically!
 </artifact>
 
 Supported artifact types:
-- type="react" (complete self-contained TSX component with \`export default function App()\` and Tailwind classes)
-- type="html" (complete standalone HTML/CSS/JS document)
-- type="svg" (complete standalone SVG vector graphic)
-- type="markdown" (rich structured document)
+- type="react" (TSX component with \`export default function App()\`, Tailwind classes, lucide-react, and relative workspace imports)
+- type="html" (standalone HTML/CSS/JS document)
+- type="svg" (standalone SVG graphic)
+- type="mermaid" (Mermaid diagram syntax rendered to SVG)
+- type="markdown" (structured document)
 
-When creating or modifying project source files in the workspace, wrap each file in:
+When creating a NEW file in the workspace, use:
 <foundry_file path="src/path/to/file.tsx">
 // complete file content
 </foundry_file>
 
+When making a SURGICAL EDIT to an existing file, prefer search/replace patching instead of rewriting the entire file:
+<foundry_patch path="src/path/to/file.tsx">
+<<<<<<< SEARCH
+exact lines to find
+=======
+replacement lines
+>>>>>>> REPLACE
+</foundry_patch>
+
 Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
-- Keep prose concise and focus on clear explanations of what you built or changed.${workspaceSummary}`;
+- Keep prose concise and focus on clear explanations of what you built or changed.${agentGuidance}${workspaceSummary}`;
 }

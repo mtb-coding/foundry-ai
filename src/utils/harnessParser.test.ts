@@ -73,6 +73,15 @@ export const greet = () => "hi";
   assert.equal(parsed.files[1].content, 'export const greet = () => "hi";');
 });
 
+test('parseAssistantResponse extracts foundry_patch search/replace hunks', () => {
+  const raw = `Updating counter:\n<foundry_patch path="src/App.tsx">\n<<<<<<< SEARCH\nconst x = 1;\n=======\nconst x = 2;\n>>>>>>> REPLACE\n</foundry_patch>`;
+  const parsed = parseAssistantResponse(raw);
+  assert.equal(parsed.patches.length, 1);
+  assert.equal(parsed.patches[0].path, 'src/App.tsx');
+  assert.equal(parsed.patches[0].hunks.length, 1);
+  assert.equal(parsed.patches[0].hunks[0].replace, 'const x = 2;');
+});
+
 test('parseAssistantResponse marks unclosed streaming artifact as isStreaming=true', () => {
   const partial = `Building it now.\n<artifact id="live" type="html" title="Live Page">\n<div>Hello`;
   const parsed = parseAssistantResponse(partial);

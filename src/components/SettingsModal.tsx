@@ -1,7 +1,18 @@
-import React, { useState } from 'react';
-import { Check, Download, RefreshCw, Server, X } from 'lucide-react';
-import type { InferenceSettings, SystemPreset } from '../types/harness';
-import { pullOllamaModel } from '../utils/ollamaClient';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Check, Cpu, Download, PowerOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
+import type {
+  InferenceSettings,
+  OllamaModelInfo,
+  RunningOllamaModel,
+  SystemPreset,
+} from '../types/harness';
+import {
+  deleteOllamaModel,
+  fetchRunningModels,
+  pullOllamaModel,
+  unloadOllamaModel,
+} from '../utils/ollamaClient';
+import { formatBytes } from '../utils/workspaceTree';
 
 interface SettingsModalProps {
   open: boolean;
@@ -15,6 +26,7 @@ interface SettingsModalProps {
     checking: boolean;
   };
   onTestConnection: () => void;
+  models?: OllamaModelInfo[];
 }
 
 const PRESET_OPTIONS: Array<{ id: SystemPreset; label: string; desc: string }> = [
@@ -32,11 +44,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChange,
   connectionStatus,
   onTestConnection,
+  models = [],
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
   const [pullStatus, setPullStatus] = useState<string | null>(null);
   const [pullPercent, setPullPercent] = useState<number | null>(null);
+  const [runningModels, setRunningModels] = useState<RunningOllamaModel[]>([]);
+  const [loadingPs, setLoadingPs] = useState(false);
+  const [confirmDeleteModel, setConfirmDeleteModel] = useState<string | null>(null);
+
+  const refreshRunning = useCallback(async () => {
+    if (settings.demoMode) {
+      setRunningModels([]);
+      return;
+    }
+    setLoadingPs(true);
+    const list = await fetchRunningModels(settings.endpoint, settings.transport);
+    setRunningModels(list);
+    setLoadingPs(false);
+  }, [settings.demoMode, settings.endpoint, settings.transport]);
+
+  useEffect(() => {
+    if (open && !settings.demoMode) {
+      refreshRunning();
+    }
+  }, [open, settings.demoMode, refreshRunning]);
 
   if (!open) return null;
 
@@ -67,6 +100,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setPullStatus(err instanceof Error ? err.message : 'Model pull failed');
     } finally {
       setPulling(false);
+    }
+  };
+
+  const handleUnload = async (name: string) => {
+    await unloadOllamaModel(name, settings.endpoint, settings.transport);
+    await refreshRunning();
+  };
+
+  const handleDelete = async (name: string) => {
+    const ok = await deleteOllamaModel(name, settings.endpoint, settings.transport);
+    setConfirmDeleteModel(null);
+    if (ok) {
+      onTestConnection();
+      await refreshRunning();
     }
   };
 
@@ -134,7 +181,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             {!settings.demoMode && (
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3.5">
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
                     <label
@@ -188,7 +235,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={onTestConnection}
+                    onClick={() => {
+                      onTestConnection();
+                      refreshRunning();
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171B24] text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`} />
@@ -207,8 +257,105 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
 
+                {/* VRAM & Loaded Models (/api/ps) */}
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <Cpu className="w-3.5 h-3.5 text-blue-500" />
+                      Active VRAM & Loaded Models (/api/ps)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={refreshRunning}
+                      className="text-[11px] font-mono text-blue-500 hover:underline"
+                    >
+                      {loadingPs ? 'Checking...' : 'Refresh VRAM'}
+                    </button>
+                  </div>
+
+                  {runningModels.length === 0 ? (
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      No models currently resident in VRAM.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {runningModels.map((rm) => (
+                        <div
+                          key={rm.name}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141821] text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono font-medium text-slate-900 dark:text-white truncate">
+                              {rm.name}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              VRAM {formatBytes(rm.sizeVramBytes)} · Total {formatBytes(rm.sizeBytes)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleUnload(rm.name)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 shrink-0"
+                          >
+                            <PowerOff className="w-3 h-3" />
+                            Unload
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Installed Models Delete Manager */}
+                {connectionStatus.ok && models.length > 0 && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Installed Local Models ({models.length})
+                    </div>
+                    <div className="max-h-32 overflow-y-auto space-y-1">
+                      {models.map((m) => (
+                        <div
+                          key={m.name}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white dark:bg-[#141821] border border-slate-200/80 dark:border-slate-800 text-xs"
+                        >
+                          <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                            {m.name} · {m.parameterSize} · {formatBytes(m.sizeBytes)}
+                          </span>
+                          {confirmDeleteModel === m.name ? (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(m.name)}
+                                className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-medium"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteModel(null)}
+                                className="px-1.5 py-0.5 text-[11px] text-slate-400"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteModel(m.name)}
+                              aria-label={`Delete model ${m.name}`}
+                              className="p-1 text-slate-400 hover:text-red-500 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Model Pull */}
-                <form onSubmit={handlePullModel} className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <form onSubmit={handlePullModel} className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                   <label
                     htmlFor="pull-model-name"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-300"
@@ -242,8 +389,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </section>
 
+          {/* Agent & Surgical Patching */}
+          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Agentic Tools & Surgical Patching
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Allow models to inspect files, search code, run commands, and apply surgical diffs.
+                </p>
+              </div>
+              <select
+                aria-label="Max agent steps"
+                value={settings.maxAgentSteps}
+                onChange={(e) => update('maxAgentSteps', Number(e.target.value))}
+                className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+              >
+                <option value={3}>Max 3 steps</option>
+                <option value={6}>Max 6 steps</option>
+                <option value={10}>Max 10 steps</option>
+              </select>
+            </div>
+
+            <div className="space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Enable Autonomous Agent Mode (list, read, search, patch, run_command)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.agentMode}
+                  onChange={(e) => update('agentMode', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Require approval before executing shell commands
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.requireCommandApproval}
+                  onChange={(e) => update('requireCommandApproval', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Require approval before applying &lt;foundry_patch&gt; diffs
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.requirePatchApproval}
+                  onChange={(e) => update('requirePatchApproval', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+            </div>
+          </section>
+
           {/* Sampling & Context Parameters */}
-          <section className="space-y-3">
+          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               Inference Parameters
             </h3>

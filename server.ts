@@ -1,13 +1,35 @@
+import { exec } from 'child_process';
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
 
+const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+
+const IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  '.next',
+  '__pycache__',
+  '.venv',
+  'venv',
+  '.playwright-cli',
+]);
+
+const BINARY_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.tar', '.gz',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.woff', '.woff2', '.ttf', '.mp3', '.mp4',
+]);
 
 function normalizeOllamaBase(rawUrl: string | undefined): string | null {
   const candidate = (rawUrl || DEFAULT_OLLAMA_URL).trim().replace(/\/+$/, '');
@@ -22,11 +44,62 @@ function normalizeOllamaBase(rawUrl: string | undefined): string | null {
   }
 }
 
+function resolveContainedPath(rootDir: string, relPath: string): string | null {
+  const resolvedRoot = path.resolve(rootDir);
+  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const resolvedTarget = path.resolve(resolvedRoot, cleanRel);
+  if (
+    resolvedTarget !== resolvedRoot &&
+    !resolvedTarget.startsWith(resolvedRoot + path.sep)
+  ) {
+    return null;
+  }
+  return resolvedTarget;
+}
+
+function scanDirectoryFiles(rootDir: string, maxFiles = 400): Record<string, string> {
+  const out: Record<string, string> = {};
+  const resolvedRoot = path.resolve(rootDir);
+
+  const walk = (dir: string) => {
+    if (Object.keys(out).length >= maxFiles) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (Object.keys(out).length >= maxFiles) break;
+      if (IGNORED_DIRS.has(entry.name)) continue;
+
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (BINARY_EXTS.has(ext)) continue;
+        try {
+          const stat = fs.statSync(full);
+          if (stat.size > 512 * 1024) continue;
+          const rel = path.relative(resolvedRoot, full).replace(/\\/g, '/');
+          out[rel] = fs.readFileSync(full, 'utf-8');
+        } catch {
+          // skip unreadable files
+        }
+      }
+    }
+  };
+
+  walk(resolvedRoot);
+  return out;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '50mb' }));
 
-  // Health & version check for local Ollama daemon
   app.get('/api/ollama/health', async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url') || (req.query.url as string | undefined));
     if (!base) {
@@ -44,11 +117,7 @@ async function startServer() {
       clearTimeout(timer);
 
       if (!tagsRes.ok) {
-        res.json({
-          ok: false,
-          endpoint: base,
-          error: `Ollama responded with HTTP ${tagsRes.status}`,
-        });
+        res.json({ ok: false, endpoint: base, error: `Ollama responded with HTTP ${tagsRes.status}` });
         return;
       }
 
@@ -63,16 +132,67 @@ async function startServer() {
       });
     } catch (err) {
       clearTimeout(timer);
-      const message = err instanceof Error ? err.message : 'Unable to reach Ollama daemon';
       res.json({
         ok: false,
         endpoint: base,
-        error: message,
+        error: err instanceof Error ? err.message : 'Unable to reach Ollama daemon',
       });
     }
   });
 
-  // Model metadata inspection (/api/show)
+  app.get('/api/ollama/ps', async (req, res) => {
+    const base = normalizeOllamaBase(req.header('x-ollama-url'));
+    if (!base) {
+      res.status(400).json({ models: [] });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${base}/api/ps`);
+      const text = await upstream.text();
+      res.status(upstream.status).type('application/json').send(text);
+    } catch {
+      res.json({ models: [] });
+    }
+  });
+
+  app.post('/api/ollama/unload', async (req, res) => {
+    const base = normalizeOllamaBase(req.header('x-ollama-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama URL' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${base}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: req.body?.model, keep_alive: 0 }),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status).type('application/json').send(text);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unload failed' });
+    }
+  });
+
+  app.post('/api/ollama/delete', async (req, res) => {
+    const base = normalizeOllamaBase(req.header('x-ollama-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama URL' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${base}/api/delete`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: req.body?.name }),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status).send(text || '{}');
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Delete failed' });
+    }
+  });
+
   app.post('/api/ollama/show', async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
@@ -92,7 +212,6 @@ async function startServer() {
     }
   });
 
-  // Streaming chat proxy (/api/chat)
   app.post('/api/ollama/chat', async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
@@ -141,7 +260,6 @@ async function startServer() {
     }
   });
 
-  // Streaming model pull proxy (/api/pull)
   app.post('/api/ollama/pull', async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
@@ -181,6 +299,116 @@ async function startServer() {
         res.status(502).json({ error: err instanceof Error ? err.message : 'Pull failed' });
       } else {
         res.end();
+      }
+    }
+  });
+
+  // Workspace Local Disk Sync & Command Runner
+  app.post('/api/workspace/bind', (req, res) => {
+    const rawDir = String(req.body?.directory || '').trim();
+    if (!rawDir) {
+      res.status(400).json({ ok: false, error: 'Directory path is required.' });
+      return;
+    }
+    const resolved = path.resolve(rawDir);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      res.status(404).json({ ok: false, error: `Directory not found: ${resolved}` });
+      return;
+    }
+    const files = scanDirectoryFiles(resolved);
+    res.json({ ok: true, directory: resolved, files });
+  });
+
+  app.post('/api/workspace/write', (req, res) => {
+    const directory = String(req.body?.directory || '').trim();
+    const relPath = String(req.body?.path || '').trim();
+    const content = String(req.body?.content ?? '');
+    if (!directory || !relPath) {
+      res.status(400).json({ ok: false, error: 'directory and path are required.' });
+      return;
+    }
+    const target = resolveContainedPath(directory, relPath);
+    if (!target) {
+      res.status(403).json({ ok: false, error: 'Path escapes bound workspace directory.' });
+      return;
+    }
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf-8');
+      res.json({ ok: true, path: relPath });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Write failed' });
+    }
+  });
+
+  app.post('/api/workspace/delete', (req, res) => {
+    const directory = String(req.body?.directory || '').trim();
+    const relPath = String(req.body?.path || '').trim();
+    if (!directory || !relPath) {
+      res.status(400).json({ ok: false, error: 'directory and path are required.' });
+      return;
+    }
+    const target = resolveContainedPath(directory, relPath);
+    if (!target) {
+      res.status(403).json({ ok: false, error: 'Path escapes bound workspace directory.' });
+      return;
+    }
+    try {
+      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+        fs.unlinkSync(target);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Delete failed' });
+    }
+  });
+
+  app.post('/api/workspace/exec', async (req, res) => {
+    const command = String(req.body?.command || '').trim();
+    const directory = req.body?.directory ? String(req.body.directory).trim() : '';
+    const files = (req.body?.files || {}) as Record<string, string>;
+
+    if (!command) {
+      res.status(400).json({ exitCode: 1, stdout: '', stderr: 'Empty command' });
+      return;
+    }
+
+    let cwd = directory ? path.resolve(directory) : '';
+    let tempDir = '';
+
+    try {
+      if (!cwd || !fs.existsSync(cwd)) {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-exec-'));
+        for (const [rel, content] of Object.entries(files)) {
+          const target = resolveContainedPath(tempDir, rel);
+          if (target) {
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, String(content), 'utf-8');
+          }
+        }
+        cwd = tempDir;
+      }
+
+      const { stdout, stderr } = await execAsync(command, {
+        cwd,
+        timeout: 15000,
+        maxBuffer: 1024 * 1024,
+      });
+      res.json({ exitCode: 0, stdout: stdout || '', stderr: stderr || '' });
+    } catch (err: unknown) {
+      const execErr = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+      res.json({
+        exitCode: typeof execErr.code === 'number' ? execErr.code : 1,
+        stdout: execErr.stdout || '',
+        stderr: execErr.stderr || execErr.message || 'Command failed',
+      });
+    } finally {
+      if (tempDir) {
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
       }
     }
   });

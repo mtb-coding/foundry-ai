@@ -1,0 +1,141 @@
+import React, { useEffect, useRef } from 'react';
+import { EditorView, basicSetup } from 'codemirror';
+import { javascript } from '@codemirror/lang-javascript';
+import { python } from '@codemirror/lang-python';
+import { html } from '@codemirror/lang-html';
+import { css } from '@codemirror/lang-css';
+import { json } from '@codemirror/lang-json';
+import { markdown } from '@codemirror/lang-markdown';
+import { oneDark } from '@codemirror/theme-one-dark';
+
+interface CodeEditorProps {
+  value: string;
+  language?: string;
+  filePath?: string;
+  theme?: 'dark' | 'light';
+  readOnly?: boolean;
+  onChange?: (nextValue: string) => void;
+  ariaLabel?: string;
+}
+
+function getLanguageExtension(language?: string, filePath?: string) {
+  const hint = (language || filePath?.split('.').pop() || '').toLowerCase();
+  if (hint === 'ts' || hint === 'typescript') {
+    return javascript({ typescript: true, jsx: false });
+  }
+  if (hint === 'tsx') {
+    return javascript({ typescript: true, jsx: true });
+  }
+  if (hint === 'jsx') {
+    return javascript({ typescript: false, jsx: true });
+  }
+  if (hint === 'js' || hint === 'javascript' || hint === 'mjs') {
+    return javascript({ typescript: false, jsx: true });
+  }
+  if (hint === 'py' || hint === 'python') {
+    return python();
+  }
+  if (hint === 'html' || hint === 'htm' || hint === 'svg' || hint === 'xml') {
+    return html();
+  }
+  if (hint === 'css' || hint === 'scss') {
+    return css();
+  }
+  if (hint === 'json') {
+    return json();
+  }
+  if (hint === 'md' || hint === 'markdown') {
+    return markdown();
+  }
+  return javascript({ typescript: true, jsx: true });
+}
+
+export const CodeEditor: React.FC<CodeEditorProps> = ({
+  value,
+  language,
+  filePath,
+  theme = 'dark',
+  readOnly = false,
+  onChange,
+  ariaLabel,
+}) => {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const latestValueRef = useRef(value);
+  latestValueRef.current = value;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const extensions = [
+      basicSetup,
+      getLanguageExtension(language, filePath),
+      EditorView.lineWrapping,
+      EditorView.editable.of(!readOnly),
+      EditorView.theme({
+        '&': {
+          height: '100%',
+          fontSize: '12.5px',
+          fontFamily:
+            'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+        },
+        '.cm-scroller': {
+          overflow: 'auto',
+          lineHeight: '1.6',
+          paddingTop: '8px',
+          paddingBottom: '12px',
+        },
+        '.cm-content': {
+          minHeight: '100%',
+        },
+        '&.cm-focused': {
+          outline: 'none',
+        },
+      }),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged && onChangeRef.current) {
+          onChangeRef.current(update.state.doc.toString());
+        }
+      }),
+    ];
+
+    if (theme === 'dark') {
+      extensions.push(oneDark);
+    }
+
+    const view = new EditorView({
+      doc: latestValueRef.current,
+      extensions,
+      parent: host,
+    });
+
+    viewRef.current = view;
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, [language, filePath, theme, readOnly]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (current !== value) {
+      view.dispatch({
+        changes: { from: 0, to: current.length, insert: value },
+      });
+    }
+  }, [value]);
+
+  return (
+    <div
+      ref={hostRef}
+      aria-label={ariaLabel}
+      className="h-full w-full overflow-hidden bg-white dark:bg-[#0B0D12]"
+    />
+  );
+};

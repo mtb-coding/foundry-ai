@@ -1,4 +1,11 @@
-import type { ChatMessage, GenerationStats, InferenceSettings, OllamaModelInfo, WorkspaceFile } from '../types/harness';
+import type {
+  ChatMessage,
+  GenerationStats,
+  InferenceSettings,
+  OllamaModelInfo,
+  RunningOllamaModel,
+  WorkspaceFile,
+} from '../types/harness';
 import { buildHarnessSystemPrompt } from './harnessParser';
 
 export interface OllamaHealthResult {
@@ -7,6 +14,20 @@ export interface OllamaHealthResult {
   version: string | null;
   models: OllamaModelInfo[];
   error?: string;
+}
+
+export interface NativeToolCall {
+  function: {
+    name: string;
+    arguments: Record<string, unknown> | string;
+  };
+}
+
+export interface OllamaWireMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  images?: string[];
+  tool_calls?: NativeToolCall[];
 }
 
 interface RawOllamaTag {
@@ -34,11 +55,15 @@ export function mapRawOllamaModel(raw: RawOllamaTag): OllamaModelInfo {
   };
 }
 
+function getCleanEndpoint(endpoint: string): string {
+  return endpoint.trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434';
+}
+
 export async function checkOllamaHealth(
   endpoint: string,
   transport: 'proxy' | 'direct'
 ): Promise<OllamaHealthResult> {
-  const cleanEndpoint = endpoint.trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434';
+  const cleanEndpoint = getCleanEndpoint(endpoint);
 
   if (transport === 'proxy') {
     try {
@@ -64,7 +89,6 @@ export async function checkOllamaHealth(
     }
   }
 
-  // Direct browser fetch
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3500);
   try {
@@ -106,20 +130,89 @@ export async function checkOllamaHealth(
   }
 }
 
+export async function fetchRunningModels(
+  endpoint: string,
+  transport: 'proxy' | 'direct'
+): Promise<RunningOllamaModel[]> {
+  const cleanEndpoint = getCleanEndpoint(endpoint);
+  const url = transport === 'proxy' ? '/api/ollama/ps' : `${cleanEndpoint}/api/ps`;
+  const headers: Record<string, string> = {};
+  if (transport === 'proxy') headers['x-ollama-url'] = cleanEndpoint;
+
+  try {
+    const res = await fetch(url, { headers });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = Array.isArray(data.models) ? data.models : [];
+    return list.map((m: Record<string, unknown>) => ({
+      name: String(m.name || m.model || ''),
+      sizeBytes: Number(m.size || 0),
+      sizeVramBytes: Number(m.size_vram || 0),
+      expiresAt: typeof m.expires_at === 'string' ? m.expires_at : undefined,
+      digest: typeof m.digest === 'string' ? m.digest : undefined,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function unloadOllamaModel(
+  modelName: string,
+  endpoint: string,
+  transport: 'proxy' | 'direct'
+): Promise<boolean> {
+  const cleanEndpoint = getCleanEndpoint(endpoint);
+  const url = transport === 'proxy' ? '/api/ollama/unload' : `${cleanEndpoint}/api/generate`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (transport === 'proxy') headers['x-ollama-url'] = cleanEndpoint;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: modelName, keep_alive: 0 }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteOllamaModel(
+  modelName: string,
+  endpoint: string,
+  transport: 'proxy' | 'direct'
+): Promise<boolean> {
+  const cleanEndpoint = getCleanEndpoint(endpoint);
+  const url = transport === 'proxy' ? '/api/ollama/delete' : `${cleanEndpoint}/api/delete`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (transport === 'proxy') headers['x-ollama-url'] = cleanEndpoint;
+
+  try {
+    const res = await fetch(url, {
+      method: transport === 'proxy' ? 'POST' : 'DELETE',
+      headers,
+      body: JSON.stringify({ name: modelName }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function buildOllamaMessagesPayload(
   messages: ChatMessage[],
   settings: InferenceSettings,
   workspaceFiles: Record<string, WorkspaceFile>
-) {
+): OllamaWireMessage[] {
   const systemContent = buildHarnessSystemPrompt(
     settings.systemPreset,
     settings.customSystemPrompt,
-    workspaceFiles
+    workspaceFiles,
+    settings.agentMode
   );
 
-  const formatted: Array<{ role: string; content: string; images?: string[] }> = [
-    { role: 'system', content: systemContent },
-  ];
+  const formatted: OllamaWireMessage[] = [{ role: 'system', content: systemContent }];
 
   for (const msg of messages) {
     if (msg.role === 'system') continue;
@@ -127,13 +220,12 @@ export function buildOllamaMessagesPayload(
     const images: string[] = [];
 
     if (msg.attachments && msg.attachments.length > 0) {
-      const textAttachments = msg.attachments.filter((a) => a.kind === 'text' && a.textContent !== undefined);
+      const textAttachments = msg.attachments.filter(
+        (a) => a.kind === 'text' && a.textContent !== undefined
+      );
       if (textAttachments.length > 0) {
         const block = textAttachments
-          .map(
-            (a) =>
-              `<attached_file name="${a.name}">\n${a.textContent}\n</attached_file>`
-          )
+          .map((a) => `<attached_file name="${a.name}">\n${a.textContent}\n</attached_file>`)
           .join('\n\n');
         content = `${content}\n\n${block}`;
       }
@@ -154,21 +246,21 @@ export function buildOllamaMessagesPayload(
   return formatted;
 }
 
-export async function streamOllamaChat(params: {
+export async function streamOllamaWireTurn(params: {
   model: string;
-  messages: ChatMessage[];
+  wireMessages: OllamaWireMessage[];
   settings: InferenceSettings;
-  workspaceFiles: Record<string, WorkspaceFile>;
+  tools?: unknown[];
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats) => void;
-}): Promise<{ text: string; stats: GenerationStats }> {
-  const { model, messages, settings, workspaceFiles, signal, onChunk } = params;
-  const cleanEndpoint = settings.endpoint.trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434';
+}): Promise<{ text: string; toolCalls: NativeToolCall[]; stats: GenerationStats }> {
+  const { model, wireMessages, settings, tools, signal, onChunk } = params;
+  const cleanEndpoint = getCleanEndpoint(settings.endpoint);
 
-  const body = {
+  const body: Record<string, unknown> = {
     model,
     stream: true,
-    messages: buildOllamaMessagesPayload(messages, settings, workspaceFiles),
+    messages: wireMessages,
     options: {
       temperature: settings.temperature,
       top_p: settings.topP,
@@ -178,10 +270,12 @@ export async function streamOllamaChat(params: {
     },
   };
 
+  if (tools && tools.length > 0) {
+    body.tools = tools;
+  }
+
   const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (settings.transport === 'proxy') {
     headers['x-ollama-url'] = cleanEndpoint;
   }
@@ -205,6 +299,7 @@ export async function streamOllamaChat(params: {
   const decoder = new TextDecoder();
   let buffer = '';
   let accumulated = '';
+  let toolCalls: NativeToolCall[] = [];
   let finalStats: GenerationStats = {};
 
   while (true) {
@@ -229,6 +324,9 @@ export async function streamOllamaChat(params: {
             ttftMs = Math.round(performance.now() - startedAt);
           }
           accumulated += delta;
+        }
+        if (Array.isArray(parsed.message?.tool_calls) && parsed.message.tool_calls.length > 0) {
+          toolCalls = [...toolCalls, ...parsed.message.tool_calls];
         }
         if (parsed.done) {
           const evalCount = parsed.eval_count as number | undefined;
@@ -257,7 +355,30 @@ export async function streamOllamaChat(params: {
   if (!finalStats.durationMs) {
     finalStats.durationMs = Math.round(performance.now() - startedAt);
   }
-  return { text: accumulated, stats: finalStats };
+  return { text: accumulated, toolCalls, stats: finalStats };
+}
+
+export async function streamOllamaChat(params: {
+  model: string;
+  messages: ChatMessage[];
+  settings: InferenceSettings;
+  workspaceFiles: Record<string, WorkspaceFile>;
+  signal: AbortSignal;
+  onChunk: (accumulatedText: string, stats?: GenerationStats) => void;
+}): Promise<{ text: string; stats: GenerationStats }> {
+  const wireMessages = buildOllamaMessagesPayload(
+    params.messages,
+    params.settings,
+    params.workspaceFiles
+  );
+  const res = await streamOllamaWireTurn({
+    model: params.model,
+    wireMessages,
+    settings: params.settings,
+    signal: params.signal,
+    onChunk: params.onChunk,
+  });
+  return { text: res.text, stats: res.stats };
 }
 
 export async function pullOllamaModel(params: {
@@ -268,7 +389,7 @@ export async function pullOllamaModel(params: {
   onProgress: (status: string, percent: number | null) => void;
 }): Promise<void> {
   const { modelName, endpoint, transport, signal, onProgress } = params;
-  const cleanEndpoint = endpoint.trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434';
+  const cleanEndpoint = getCleanEndpoint(endpoint);
   const url = transport === 'proxy' ? '/api/ollama/pull' : `${cleanEndpoint}/api/pull`;
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };

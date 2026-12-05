@@ -16,10 +16,23 @@ export interface ParsedFileOp {
   isStreaming: boolean;
 }
 
+export interface PatchHunk {
+  search: string;
+  replace: string;
+}
+
+export interface ParsedPatchOp {
+  path: string;
+  hunks: PatchHunk[];
+  rawContent: string;
+  isStreaming: boolean;
+}
+
 export type MessageSegment =
   | { kind: 'text'; text: string }
   | { kind: 'artifact'; artifact: ParsedArtifact }
-  | { kind: 'file'; file: ParsedFileOp };
+  | { kind: 'file'; file: ParsedFileOp }
+  | { kind: 'patch'; patch: ParsedPatchOp };
 
 export interface ParsedAssistantPayload {
   thinking: string | null;
@@ -27,6 +40,7 @@ export interface ParsedAssistantPayload {
   segments: MessageSegment[];
   artifacts: ParsedArtifact[];
   files: ParsedFileOp[];
+  patches: ParsedPatchOp[];
 }
 
 export interface WorkspaceFile {
@@ -34,7 +48,7 @@ export interface WorkspaceFile {
   content: string;
   language: string;
   updatedAt: number;
-  createdBy: 'user' | 'model' | 'upload';
+  createdBy: 'user' | 'model' | 'upload' | 'disk';
   previousContent?: string;
 }
 
@@ -58,6 +72,15 @@ export interface GenerationStats {
   durationMs?: number;
 }
 
+export interface AgentToolStep {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  status: 'pending' | 'awaiting_approval' | 'running' | 'completed' | 'rejected' | 'error';
+  output?: string;
+  durationMs?: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -67,6 +90,7 @@ export interface ChatMessage {
   model?: string;
   stats?: GenerationStats;
   error?: string;
+  agentSteps?: AgentToolStep[];
 }
 
 export interface ArtifactVersion {
@@ -88,6 +112,14 @@ export interface OllamaModelInfo {
   contextLength?: number;
 }
 
+export interface RunningOllamaModel {
+  name: string;
+  sizeBytes: number;
+  sizeVramBytes: number;
+  expiresAt?: string;
+  digest?: string;
+}
+
 export type SystemPreset =
   | 'vibe_coder'
   | 'architect'
@@ -99,6 +131,10 @@ export interface InferenceSettings {
   endpoint: string;
   transport: 'proxy' | 'direct';
   demoMode: boolean;
+  agentMode: boolean;
+  maxAgentSteps: number;
+  requirePatchApproval: boolean;
+  requireCommandApproval: boolean;
   temperature: number;
   topP: number;
   topK: number;
@@ -115,6 +151,8 @@ export interface StudioSession {
   title: string;
   updatedAt: number;
   model: string;
+  diskRoot?: string;
+  parentSessionId?: string;
   messages: ChatMessage[];
   files: Record<string, WorkspaceFile>;
   artifactVersions: Record<string, ArtifactVersion[]>;

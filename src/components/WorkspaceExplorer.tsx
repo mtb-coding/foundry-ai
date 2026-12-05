@@ -11,14 +11,19 @@ import {
   FilePlus,
   Folder,
   FolderOpen,
+  FolderSync,
+  HardDrive,
   Paperclip,
+  RefreshCw,
   Trash2,
+  Unlink,
   Upload,
 } from 'lucide-react';
 import JSZip from 'jszip';
 import type { WorkspaceFile } from '../types/harness';
 import { buildFileTree, computeLineDiff, type FileTreeNode } from '../utils/workspaceTree';
 import { inferLanguageFromPath } from '../utils/harnessParser';
+import { CodeEditor } from './CodeEditor';
 
 interface WorkspaceExplorerProps {
   files: Record<string, WorkspaceFile>;
@@ -28,6 +33,12 @@ interface WorkspaceExplorerProps {
   onDeleteFile: (path: string) => void;
   onAttachFileToChat: (file: WorkspaceFile) => void;
   onUploadFiles: (fileList: FileList) => void;
+  theme?: 'dark' | 'light';
+  diskRoot?: string;
+  onBindDiskDirectory?: (
+    directory: string
+  ) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  onUnbindDisk?: () => void;
 }
 
 export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
@@ -38,12 +49,20 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   onDeleteFile,
   onAttachFileToChat,
   onUploadFiles,
+  theme = 'dark',
+  diskRoot,
+  onBindDiskDirectory,
+  onUnbindDisk,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({ src: true });
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
   const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
   const [copied, setCopied] = useState(false);
+  const [bindPanelOpen, setBindPanelOpen] = useState(false);
+  const [bindInput, setBindInput] = useState(diskRoot || '');
+  const [bindBusy, setBindBusy] = useState(false);
+  const [bindStatus, setBindStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const tree = useMemo(() => buildFileTree(files), [files]);
@@ -62,6 +81,33 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
     onSelectPath(clean);
     setNewFilePath('');
     setCreatingFile(false);
+  };
+
+  const handleBindSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onBindDiskDirectory || !bindInput.trim() || bindBusy) return;
+    setBindBusy(true);
+    setBindStatus(null);
+    const res = await onBindDiskDirectory(bindInput.trim());
+    setBindBusy(false);
+    if (res.ok) {
+      setBindStatus(`Synced ${res.count ?? 0} files from local folder`);
+      setBindPanelOpen(false);
+    } else {
+      setBindStatus(res.error || 'Failed to bind directory');
+    }
+  };
+
+  const handleResync = async () => {
+    if (!onBindDiskDirectory || !diskRoot || bindBusy) return;
+    setBindBusy(true);
+    const res = await onBindDiskDirectory(diskRoot);
+    setBindBusy(false);
+    if (res.ok) {
+      setBindStatus(`Re-synced ${res.count ?? 0} files`);
+    } else {
+      setBindStatus(res.error || 'Re-sync failed');
+    }
   };
 
   const handleExportZip = async () => {
@@ -166,7 +212,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   return (
     <div className="h-full flex flex-col bg-white dark:bg-[#0D1016]">
       {/* Workspace Action Bar */}
-      <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11141C]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11141C]">
         <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
           <span>Workspace Files</span>
           <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
@@ -174,7 +220,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -187,6 +233,20 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               }
             }}
           />
+          {onBindDiskDirectory && (
+            <button
+              type="button"
+              onClick={() => setBindPanelOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                diskRoot
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              {diskRoot ? 'Disk Linked' : 'Link Folder'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCreatingFile((v) => !v)}
@@ -217,6 +277,70 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
         </div>
       </div>
 
+      {/* Local Disk Sync Panel / Active Link Banner */}
+      {(bindPanelOpen || diskRoot || bindStatus) && onBindDiskDirectory && (
+        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F1219] space-y-2">
+          {diskRoot && (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <FolderSync className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                  {diskRoot}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleResync}
+                  disabled={bindBusy}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171B24] text-slate-700 dark:text-slate-200 hover:border-slate-300"
+                >
+                  <RefreshCw className={`w-3 h-3 ${bindBusy ? 'animate-spin' : ''}`} />
+                  Re-sync
+                </button>
+                {onUnbindDisk && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUnbindDisk();
+                      setBindStatus(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-500 hover:text-red-500"
+                  >
+                    <Unlink className="w-3 h-3" />
+                    Unlink
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {bindPanelOpen && (
+            <form onSubmit={handleBindSubmit} className="flex flex-wrap items-center gap-2">
+              <input
+                value={bindInput}
+                onChange={(e) => setBindInput(e.target.value)}
+                placeholder="Absolute local folder path (e.g. D:\Projects\my-app or /tmp/demo)"
+                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={bindBusy || !bindInput.trim()}
+                className="px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white whitespace-nowrap"
+              >
+                {bindBusy ? 'Syncing...' : 'Sync Local Folder'}
+              </button>
+            </form>
+          )}
+
+          {bindStatus && (
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+              {bindStatus}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Split Tree + Editor */}
       <div className="flex-1 min-h-0 flex">
         {/* Left Tree */}
@@ -235,7 +359,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
           {tree.length === 0 ? (
             <div className="p-4 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              No files in workspace yet. Ask the model to create files or upload code from your machine.
+              No files in workspace yet. Ask the model to create files, upload code, or link a local project folder.
             </div>
           ) : (
             <div className="py-1.5">{tree.map((node) => renderNode(node, 0))}</div>
@@ -247,16 +371,16 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           {activeFile ? (
             <>
               <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1016]">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
                     {activeFile.path}
                   </span>
-                  <span className="text-[11px] font-mono text-slate-400">
+                  <span className="hidden xl:inline text-[11px] font-mono text-slate-400 shrink-0">
                     {activeFile.language || inferLanguageFromPath(activeFile.path)}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {activeFile.previousContent !== undefined && (
                     <div className="inline-flex p-0.5 rounded-md bg-slate-100 dark:bg-[#171B24] mr-1">
                       <button
@@ -288,10 +412,11 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   <button
                     type="button"
                     onClick={() => onAttachFileToChat(activeFile)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors whitespace-nowrap shrink-0"
+                    title="Attach file to prompt"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors whitespace-nowrap shrink-0"
                   >
                     <Paperclip className="w-3 h-3" />
-                    Attach to Chat
+                    Attach
                   </button>
                   <button
                     type="button"
@@ -333,13 +458,16 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   ))}
                 </div>
               ) : (
-                <textarea
-                  aria-label={`Edit ${activeFile.path}`}
-                  value={activeFile.content}
-                  onChange={(e) => onUpsertFile(activeFile.path, e.target.value, 'user')}
-                  spellCheck={false}
-                  className="flex-1 w-full p-4 bg-white dark:bg-[#0B0D12] text-slate-800 dark:text-slate-200 font-mono text-[13px] leading-6 resize-none focus:outline-none"
-                />
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  <CodeEditor
+                    ariaLabel={`Edit ${activeFile.path}`}
+                    value={activeFile.content}
+                    language={activeFile.language || inferLanguageFromPath(activeFile.path)}
+                    filePath={activeFile.path}
+                    theme={theme}
+                    onChange={(nextVal) => onUpsertFile(activeFile.path, nextVal, 'user')}
+                  />
+                </div>
               )}
             </>
           ) : (

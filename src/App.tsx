@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Columns2,
   FileCode2,
+  GitBranch,
   Layers,
   MessageSquare,
   Moon,
@@ -13,12 +14,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  AgentToolStep,
   ArtifactVersion,
   ChatMessage,
+  GenerationStats,
   InferenceSettings,
   OllamaModelInfo,
   ParsedArtifact,
   ParsedFileOp,
+  ParsedPatchOp,
   StudioSession,
   UploadedAttachment,
   WorkspaceFile,
@@ -27,11 +31,20 @@ import { inferLanguageFromPath, parseAssistantResponse } from './utils/harnessPa
 import { normalizeFilePath } from './utils/workspaceTree';
 import { checkOllamaHealth, streamOllamaChat } from './utils/ollamaClient';
 import { DEMO_LOCAL_MODELS, streamDemoResponse } from './utils/demoResponder';
+import { runLiveOllamaAgentLoop } from './utils/agentRunner';
+import { applySurgicalPatch } from './utils/surgicalPatch';
+import {
+  bindLocalDirectory,
+  deleteDiskFile,
+  execWorkspaceCommand,
+  writeDiskFile,
+} from './utils/workspaceApi';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
 import { VibeComposer } from './components/VibeComposer';
 import { SettingsModal } from './components/SettingsModal';
+import { CommandPalette } from './components/CommandPalette';
 
 const STORAGE_SESSIONS_KEY = 'foundry_sessions_v1';
 const STORAGE_ACTIVE_ID_KEY = 'foundry_active_session_v1';
@@ -42,6 +55,10 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   endpoint: 'http://127.0.0.1:11434',
   transport: 'proxy',
   demoMode: true,
+  agentMode: true,
+  maxAgentSteps: 6,
+  requirePatchApproval: false,
+  requireCommandApproval: true,
   temperature: 0.4,
   topP: 0.9,
   topK: 40,
@@ -56,7 +73,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
 const STARTER_CARDS = [
   {
     title: 'Sprint Kanban Board',
-    subtitle: 'Interactive columns, inline task creation, and search filter',
+    subtitle: 'Multi-file React + TypeScript board with live workspace imports',
     prompt: 'Build an interactive Sprint Kanban Board app in React with columns, task creation, and search.',
   },
   {
@@ -65,9 +82,9 @@ const STARTER_CARDS = [
     prompt: 'Create a 16-step Web Audio synthesizer and drum sequencer with live BPM control.',
   },
   {
-    title: 'Compute Cost Ledger',
-    subtitle: 'Clean tabular ledger with live totals and line-item controls',
-    prompt: 'Build a sleek interactive cloud compute cost ledger with live totals.',
+    title: 'Architecture Diagram',
+    subtitle: 'Live Mermaid flowchart rendered straight to SVG in Studio',
+    prompt: 'Create a Mermaid architecture diagram showing the local Ollama harness and surgical patch loop.',
   },
 ];
 
@@ -159,6 +176,7 @@ export default function App() {
   const [mobileTab, setMobileTab] = useState<'chat' | 'studio'>('chat');
   const [splitPercent, setSplitPercent] = useState(44);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
@@ -167,11 +185,15 @@ export default function App() {
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [selectedVersionMap, setSelectedVersionMap] = useState<Record<string, number>>({});
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [appliedPatchStatuses, setAppliedPatchStatuses] = useState<
+    Record<string, { status: 'applied' | 'failed'; detail?: string }>
+  >({});
 
   const abortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const isResizingRef = useRef(false);
+  const pendingCommandApprovalsRef = useRef<Record<string, (approved: boolean) => void>>({});
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -187,6 +209,18 @@ export default function App() {
       // ignore
     }
   }, [theme]);
+
+  // Global Ctrl+K / Cmd+K command palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Persist settings & sessions
   useEffect(() => {
@@ -279,7 +313,7 @@ export default function App() {
     [activeSession.id]
   );
 
-  // Derive all artifacts from session artifactVersions (plus live streaming artifact)
+  // Derive all artifacts from session artifactVersions
   const allArtifacts = useMemo(() => {
     const map = new Map<string, ParsedArtifact>();
     for (const [id, list] of Object.entries(activeSession.artifactVersions)) {
@@ -292,9 +326,10 @@ export default function App() {
 
   const currentArtifact = useMemo(() => {
     if (allArtifacts.length === 0) return null;
-    const targetId = activeArtifactId && activeSession.artifactVersions[activeArtifactId]
-      ? activeArtifactId
-      : allArtifacts[allArtifacts.length - 1].id;
+    const targetId =
+      activeArtifactId && activeSession.artifactVersions[activeArtifactId]
+        ? activeArtifactId
+        : allArtifacts[allArtifacts.length - 1].id;
     const versions = activeSession.artifactVersions[targetId] || [];
     if (versions.length === 0) return null;
     const idx = selectedVersionMap[targetId] ?? versions.length - 1;
@@ -335,6 +370,9 @@ export default function App() {
               ? prev.content
               : prev?.previousContent,
         };
+        if (sess.diskRoot && createdBy !== 'disk') {
+          writeDiskFile(sess.diskRoot, path, content).catch(() => {});
+        }
         return {
           ...sess,
           updatedAt: Date.now(),
@@ -350,6 +388,9 @@ export default function App() {
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
         delete nextFiles[path];
+        if (sess.diskRoot) {
+          deleteDiskFile(sess.diskRoot, path).catch(() => {});
+        }
         return { ...sess, updatedAt: Date.now(), files: nextFiles };
       });
       if (selectedFilePath === path) {
@@ -358,6 +399,108 @@ export default function App() {
     },
     [updateActiveSession, selectedFilePath]
   );
+
+  const handleRevertFile = useCallback(
+    (path: string) => {
+      const clean = normalizeFilePath(path);
+      updateActiveSession((sess) => {
+        const existing = sess.files[clean];
+        if (!existing || existing.previousContent === undefined) return sess;
+        const revertedContent = existing.previousContent;
+        if (sess.diskRoot) {
+          writeDiskFile(sess.diskRoot, clean, revertedContent).catch(() => {});
+        }
+        return {
+          ...sess,
+          updatedAt: Date.now(),
+          files: {
+            ...sess.files,
+            [clean]: {
+              ...existing,
+              content: revertedContent,
+              previousContent: undefined,
+              updatedAt: Date.now(),
+            },
+          },
+        };
+      });
+    },
+    [updateActiveSession]
+  );
+
+  const handleApplyPatch = useCallback(
+    (patch: ParsedPatchOp, patchKey: string) => {
+      const clean = normalizeFilePath(patch.path);
+      const target = activeSession.files[clean];
+      if (!target) {
+        setAppliedPatchStatuses((prev) => ({
+          ...prev,
+          [patchKey]: { status: 'failed', detail: `Missing ${clean}` },
+        }));
+        return;
+      }
+      const res = applySurgicalPatch(target.content, patch.hunks);
+      if (!res.success) {
+        setAppliedPatchStatuses((prev) => ({
+          ...prev,
+          [patchKey]: {
+            status: 'failed',
+            detail: res.hunkResults.find((h) => !h.applied)?.error || 'Match failed',
+          },
+        }));
+        return;
+      }
+      handleUpsertFile(clean, res.patchedContent, 'model');
+      setSelectedFilePath(clean);
+      setAppliedPatchStatuses((prev) => ({
+        ...prev,
+        [patchKey]: {
+          status: 'applied',
+          detail: `line ${res.hunkResults[0]?.lineStart || 1}`,
+        },
+      }));
+    },
+    [activeSession.files, handleUpsertFile]
+  );
+
+  const handleBindDiskDirectory = useCallback(
+    async (directory: string) => {
+      const res = await bindLocalDirectory(directory);
+      if (!res.ok || !res.directory || !res.files) {
+        return { ok: false, error: res.error || 'Failed to bind directory' };
+      }
+      const syncedFiles: Record<string, WorkspaceFile> = {};
+      for (const [p, content] of Object.entries(res.files)) {
+        const clean = normalizeFilePath(p);
+        syncedFiles[clean] = {
+          path: clean,
+          content,
+          language: inferLanguageFromPath(clean),
+          updatedAt: Date.now(),
+          createdBy: 'disk',
+        };
+      }
+      const keys = Object.keys(syncedFiles).sort();
+      updateActiveSession((sess) => ({
+        ...sess,
+        diskRoot: res.directory,
+        updatedAt: Date.now(),
+        files: syncedFiles,
+      }));
+      if (keys.length > 0) {
+        setSelectedFilePath(keys[0]);
+      }
+      return { ok: true, count: keys.length };
+    },
+    [updateActiveSession]
+  );
+
+  const handleUnbindDisk = useCallback(() => {
+    updateActiveSession((sess) => ({
+      ...sess,
+      diskRoot: undefined,
+    }));
+  }, [updateActiveSession]);
 
   const handleUploadFiles = useCallback(
     async (fileList: FileList) => {
@@ -382,7 +525,6 @@ export default function App() {
             base64,
           });
         } else {
-          // Read text/code file
           const textContent = await file.text();
           const relativePath =
             (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
@@ -396,7 +538,6 @@ export default function App() {
             textContent,
             lineCount: textContent.split('\n').length,
           });
-          // Also add uploaded text/code file directly into workspace files
           handleUpsertFile(cleanPath, textContent, 'upload');
           setSelectedFilePath(cleanPath);
         }
@@ -427,12 +568,73 @@ export default function App() {
     });
   }, []);
 
+  const activeSessionRef = useRef(activeSession);
+  activeSessionRef.current = activeSession;
+
   const syncParsedOutputToSession = useCallback(
     (assistantMsgId: string, content: string, isFinal: boolean) => {
       const parsed = parseAssistantResponse(content);
+      const patchUpdates: Record<string, { status: 'applied' | 'failed'; detail?: string }> = {};
+
+      // Compute file writes & surgical patch results synchronously against latest session files
+      const baseFiles = { ...activeSessionRef.current.files };
+      const diskRoot = activeSessionRef.current.diskRoot;
+
+      if (settings.autoApplyFiles || isFinal) {
+        for (const f of parsed.files) {
+          if (!f.isStreaming || isFinal) {
+            const p = normalizeFilePath(f.path);
+            const existing = baseFiles[p];
+            baseFiles[p] = {
+              path: p,
+              content: f.content,
+              language: f.language || inferLanguageFromPath(p),
+              updatedAt: Date.now(),
+              createdBy: 'model',
+              previousContent:
+                existing && existing.content !== f.content
+                  ? existing.content
+                  : existing?.previousContent,
+            };
+          }
+        }
+      }
+
+      if (isFinal && !settings.requirePatchApproval) {
+        parsed.segments.forEach((seg, segIdx) => {
+          if (seg.kind !== 'patch' || seg.patch.isStreaming) return;
+          const patchKey = `${assistantMsgId}:${seg.patch.path}:${segIdx}`;
+          const p = normalizeFilePath(seg.patch.path);
+          const target = baseFiles[p];
+          if (!target) {
+            patchUpdates[patchKey] = { status: 'failed', detail: `Missing ${p}` };
+            return;
+          }
+          const res = applySurgicalPatch(target.content, seg.patch.hunks);
+          if (res.success) {
+            baseFiles[p] = {
+              ...target,
+              content: res.patchedContent,
+              updatedAt: Date.now(),
+              createdBy: 'model',
+              previousContent: target.content,
+            };
+            patchUpdates[patchKey] = {
+              status: 'applied',
+              detail: `line ${res.hunkResults[0]?.lineStart || 1}`,
+            };
+          } else {
+            patchUpdates[patchKey] = {
+              status: 'failed',
+              detail: res.hunkResults.find((h) => !h.applied)?.error || 'Match failed',
+            };
+          }
+        });
+      }
 
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
+
         if (settings.autoApplyFiles || isFinal) {
           for (const f of parsed.files) {
             if (!f.isStreaming || isFinal) {
@@ -449,8 +651,33 @@ export default function App() {
                     ? existing.content
                     : existing?.previousContent,
               };
+              if (diskRoot && (!existing || existing.content !== f.content)) {
+                writeDiskFile(diskRoot, p, f.content).catch(() => {});
+              }
             }
           }
+        }
+
+        if (isFinal && !settings.requirePatchApproval) {
+          parsed.segments.forEach((seg) => {
+            if (seg.kind !== 'patch' || seg.patch.isStreaming) return;
+            const p = normalizeFilePath(seg.patch.path);
+            const target = nextFiles[p];
+            if (!target) return;
+            const res = applySurgicalPatch(target.content, seg.patch.hunks);
+            if (res.success) {
+              nextFiles[p] = {
+                ...target,
+                content: res.patchedContent,
+                updatedAt: Date.now(),
+                createdBy: 'model',
+                previousContent: target.content,
+              };
+              if (diskRoot) {
+                writeDiskFile(diskRoot, p, res.patchedContent).catch(() => {});
+              }
+            }
+          });
         }
 
         const nextArtifactVersions = { ...sess.artifactVersions };
@@ -482,6 +709,10 @@ export default function App() {
         };
       });
 
+      if (Object.keys(patchUpdates).length > 0) {
+        setAppliedPatchStatuses((prev) => ({ ...prev, ...patchUpdates }));
+      }
+
       if (parsed.artifacts.length > 0 && settings.autoOpenArtifact) {
         const latest = parsed.artifacts[parsed.artifacts.length - 1];
         setActiveArtifactId(latest.id);
@@ -491,12 +722,148 @@ export default function App() {
           delete copy[latest.id];
           return copy;
         });
-      } else if (isFinal && parsed.files.length > 0 && parsed.artifacts.length === 0) {
-        setSelectedFilePath(normalizeFilePath(parsed.files[0].path));
+      } else if (
+        isFinal &&
+        parsed.artifacts.length === 0 &&
+        (parsed.files.length > 0 || parsed.patches.length > 0)
+      ) {
+        const firstPath = parsed.files[0]?.path || parsed.patches[0]?.path;
+        if (firstPath) {
+          setSelectedFilePath(normalizeFilePath(firstPath));
+        }
         setStudioTab('files');
       }
     },
-    [settings.autoApplyFiles, settings.autoOpenArtifact, updateActiveSession]
+    [
+      settings.autoApplyFiles,
+      settings.autoOpenArtifact,
+      settings.requirePatchApproval,
+      updateActiveSession,
+    ]
+  );
+
+  const executeAssistantTurn = useCallback(
+    async (
+      historyForModel: ChatMessage[],
+      assistantMsgId: string,
+      workspaceSnapshot: Record<string, WorkspaceFile>,
+      diskRoot?: string
+    ) => {
+      setIsStreaming(true);
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+
+      try {
+        if (settings.demoMode) {
+          const result = await streamDemoResponse({
+            messages: historyForModel,
+            workspaceFiles: workspaceSnapshot,
+            agentMode: settings.agentMode,
+            signal: controller.signal,
+            onChunk: (accumulated, stats, steps) => {
+              updateActiveSession((sess) => ({
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, content: accumulated, stats, agentSteps: steps }
+                    : m
+                ),
+              }));
+              syncParsedOutputToSession(assistantMsgId, accumulated, false);
+            },
+          });
+
+          updateActiveSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, content: result.text, stats: result.stats, agentSteps: result.steps }
+                : m
+            ),
+          }));
+          syncParsedOutputToSession(assistantMsgId, result.text, true);
+        } else if (settings.agentMode) {
+          const result = await runLiveOllamaAgentLoop({
+            model: activeModel,
+            messages: historyForModel,
+            settings,
+            workspaceFiles: workspaceSnapshot,
+            diskRoot,
+            signal: controller.signal,
+            onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats) => {
+              updateActiveSession((sess) => ({
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, content: accumulated, stats, agentSteps: steps }
+                    : m
+                ),
+              }));
+              syncParsedOutputToSession(assistantMsgId, accumulated, false);
+            },
+            onUpsertFile: (path, content) => {
+              handleUpsertFile(path, content, 'model');
+            },
+            execCommand: execWorkspaceCommand,
+            requestCommandApproval: (_command, stepId) =>
+              new Promise<boolean>((resolve) => {
+                pendingCommandApprovalsRef.current[stepId] = resolve;
+              }),
+          });
+
+          updateActiveSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, content: result.text, stats: result.stats, agentSteps: result.steps }
+                : m
+            ),
+          }));
+          syncParsedOutputToSession(assistantMsgId, result.text, true);
+        } else {
+          const result = await streamOllamaChat({
+            model: activeModel,
+            messages: historyForModel,
+            settings,
+            workspaceFiles: workspaceSnapshot,
+            signal: controller.signal,
+            onChunk: (accumulated, stats) => {
+              updateActiveSession((sess) => ({
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === assistantMsgId ? { ...m, content: accumulated, stats } : m
+                ),
+              }));
+              syncParsedOutputToSession(assistantMsgId, accumulated, false);
+            },
+          });
+
+          updateActiveSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId ? { ...m, content: result.text, stats: result.stats } : m
+            ),
+          }));
+          syncParsedOutputToSession(assistantMsgId, result.text, true);
+        }
+      } catch (err) {
+        if ((err as Error)?.name !== 'AbortError') {
+          const message = err instanceof Error ? err.message : 'Request failed';
+          updateActiveSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId ? { ...m, error: message } : m
+            ),
+          }));
+        }
+      } finally {
+        setIsStreaming(false);
+        abortRef.current = null;
+      }
+    },
+    [activeModel, handleUpsertFile, settings, syncParsedOutputToSession, updateActiveSession]
   );
 
   const handleSubmit = useCallback(
@@ -537,53 +904,13 @@ export default function App() {
 
       if (!overridePrompt) setPrompt('');
       setAttachments([]);
-      setIsStreaming(true);
 
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
-
-      try {
-        const runner = settings.demoMode ? streamDemoResponse : streamOllamaChat;
-        const result = await runner({
-          model: activeModel,
-          messages: historyForModel,
-          settings,
-          workspaceFiles: activeSession.files,
-          signal: controller.signal,
-          onChunk: (accumulated, stats) => {
-            updateActiveSession((sess) => ({
-              ...sess,
-              messages: sess.messages.map((m) =>
-                m.id === assistantMsgId ? { ...m, content: accumulated, stats } : m
-              ),
-            }));
-            syncParsedOutputToSession(assistantMsgId, accumulated, false);
-          },
-        });
-
-        updateActiveSession((sess) => ({
-          ...sess,
-          messages: sess.messages.map((m) =>
-            m.id === assistantMsgId ? { ...m, content: result.text, stats: result.stats } : m
-          ),
-        }));
-        syncParsedOutputToSession(assistantMsgId, result.text, true);
-      } catch (err) {
-        if ((err as Error)?.name !== 'AbortError') {
-          const message = err instanceof Error ? err.message : 'Request failed';
-          updateActiveSession((sess) => ({
-            ...sess,
-            messages: sess.messages.map((m) =>
-              m.id === assistantMsgId ? { ...m, error: message } : m
-            ),
-          }));
-        }
-      } finally {
-        setIsStreaming(false);
-        abortRef.current = null;
-      }
+      await executeAssistantTurn(
+        historyForModel,
+        assistantMsgId,
+        activeSession.files,
+        activeSession.diskRoot
+      );
     },
     [
       prompt,
@@ -593,13 +920,89 @@ export default function App() {
       activeSession.messages,
       activeSession.title,
       activeSession.files,
-      settings,
+      activeSession.diskRoot,
       updateActiveSession,
-      syncParsedOutputToSession,
+      executeAssistantTurn,
     ]
   );
 
+  const handleEditAndRegenerate = useCallback(
+    async (messageId: string, newContent: string) => {
+      if (isStreaming) return;
+      const idx = activeSession.messages.findIndex((m) => m.id === messageId);
+      if (idx < 0) return;
+
+      const editedUserMsg: ChatMessage = {
+        ...activeSession.messages[idx],
+        content: newContent,
+      };
+      const historyPrefix = [...activeSession.messages.slice(0, idx), editedUserMsg];
+      const assistantMsgId = `msg-a-${Date.now() + 1}`;
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        model: activeModel,
+      };
+
+      updateActiveSession((sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        messages: [...historyPrefix, assistantPlaceholder],
+      }));
+
+      await executeAssistantTurn(
+        historyPrefix,
+        assistantMsgId,
+        activeSession.files,
+        activeSession.diskRoot
+      );
+    },
+    [
+      activeModel,
+      activeSession.diskRoot,
+      activeSession.files,
+      activeSession.messages,
+      executeAssistantTurn,
+      isStreaming,
+      updateActiveSession,
+    ]
+  );
+
+  const handleForkFromMessage = useCallback(
+    (messageId: string) => {
+      const idx = activeSession.messages.findIndex((m) => m.id === messageId);
+      if (idx < 0) return;
+      const forked: StudioSession = {
+        ...activeSession,
+        id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: `${activeSession.title.slice(0, 24)} (Branch)`,
+        updatedAt: Date.now(),
+        parentSessionId: activeSession.id,
+        messages: activeSession.messages.slice(0, idx + 1).map((m) => ({ ...m })),
+        files: { ...activeSession.files },
+        artifactVersions: { ...activeSession.artifactVersions },
+      };
+      setSessions((prev) => [forked, ...prev]);
+      setActiveSessionId(forked.id);
+    },
+    [activeSession]
+  );
+
+  const handleApproveCommand = useCallback((stepId: string, approved: boolean) => {
+    const resolver = pendingCommandApprovalsRef.current[stepId];
+    if (resolver) {
+      resolver(approved);
+      delete pendingCommandApprovalsRef.current[stepId];
+    }
+  }, []);
+
   const handleStop = () => {
+    for (const [id, resolver] of Object.entries(pendingCommandApprovalsRef.current)) {
+      resolver(false);
+      delete pendingCommandApprovalsRef.current[id];
+    }
     abortRef.current?.abort();
     setIsStreaming(false);
   };
@@ -636,15 +1039,20 @@ export default function App() {
     if (layoutMode === 'chat') setLayoutMode('split');
   };
 
+  const handleOpenFilePath = (rawPath: string) => {
+    const clean = normalizeFilePath(rawPath);
+    setSelectedFilePath(clean);
+    setStudioTab('files');
+    setMobileTab('studio');
+    if (layoutMode === 'chat') setLayoutMode('split');
+  };
+
   const handleOpenFileOp = (fileOp: ParsedFileOp) => {
     const clean = normalizeFilePath(fileOp.path);
     if (!activeSession.files[clean]) {
       handleUpsertFile(clean, fileOp.content, 'model');
     }
-    setSelectedFilePath(clean);
-    setStudioTab('files');
-    setMobileTab('studio');
-    if (layoutMode === 'chat') setLayoutMode('split');
+    handleOpenFilePath(clean);
   };
 
   const handleSaveArtifactToWorkspace = (art: ParsedArtifact) => {
@@ -655,6 +1063,8 @@ export default function App() {
         ? 'html'
         : art.type === 'svg'
         ? 'svg'
+        : art.type === 'mermaid'
+        ? 'mmd'
         : art.type === 'markdown'
         ? 'md'
         : art.language || 'txt';
@@ -724,7 +1134,10 @@ export default function App() {
                     }}
                     className="flex-1 min-w-0 text-left"
                   >
-                    <div className="text-xs font-medium truncate">{sess.title}</div>
+                    <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                      {sess.parentSessionId && <GitBranch className="w-3 h-3 text-blue-500 shrink-0" />}
+                      <span className="truncate">{sess.title}</span>
+                    </div>
                     <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums mt-0.5">
                       {sess.messages.length} msgs · {fCount} files
                     </div>
@@ -903,7 +1316,7 @@ export default function App() {
                       Build locally with Ollama
                     </h1>
                     <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                      Prompt any local model, generate live interactive React and HTML artifacts, create multi-file projects, or drop files and folders straight into context.
+                      Prompt local models with autonomous workspace tools, surgical patching, live multi-file React preview, Mermaid diagrams, and local folder sync.
                     </p>
                   </div>
 
@@ -937,12 +1350,19 @@ export default function App() {
                         isStreaming={isLastStreaming}
                         activeArtifactId={currentArtifact?.id || null}
                         appliedFiles={activeSession.files}
+                        appliedPatchStatuses={appliedPatchStatuses}
                         onOpenArtifact={handleOpenArtifact}
                         onOpenFile={handleOpenFileOp}
+                        onOpenFilePath={handleOpenFilePath}
                         onApplyFile={(fileOp) => {
                           handleUpsertFile(fileOp.path, fileOp.content, 'model');
                           setSelectedFilePath(normalizeFilePath(fileOp.path));
                         }}
+                        onApplyPatch={handleApplyPatch}
+                        onRevertFile={handleRevertFile}
+                        onApproveCommand={handleApproveCommand}
+                        onEditAndRegenerate={handleEditAndRegenerate}
+                        onForkFromMessage={handleForkFromMessage}
                       />
                     );
                   })}
@@ -988,6 +1408,11 @@ export default function App() {
                   numCtx={settings.numCtx}
                   hasActiveArtifact={Boolean(currentArtifact)}
                   demoMode={settings.demoMode}
+                  agentMode={settings.agentMode}
+                  onToggleAgentMode={() =>
+                    setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
+                  }
+                  onOpenCommandPalette={() => setPaletteOpen(true)}
                 />
               </div>
             </div>
@@ -1074,6 +1499,8 @@ export default function App() {
                   onSaveToWorkspace={handleSaveArtifactToWorkspace}
                   onFixErrorInChat={handleFixErrorInChat}
                   activeModel={activeModel}
+                  workspaceFiles={activeSession.files}
+                  theme={theme}
                 />
               ) : (
                 <WorkspaceExplorer
@@ -1086,6 +1513,10 @@ export default function App() {
                   onDeleteFile={handleDeleteFile}
                   onAttachFileToChat={handleAttachWorkspaceFile}
                   onUploadFiles={handleUploadFiles}
+                  theme={theme}
+                  diskRoot={activeSession.diskRoot}
+                  onBindDiskDirectory={handleBindDiskDirectory}
+                  onUnbindDisk={handleUnbindDisk}
                 />
               )}
             </div>
@@ -1100,6 +1531,36 @@ export default function App() {
         onChange={setSettings}
         connectionStatus={connectionStatus}
         onTestConnection={() => testOllamaConnection(false)}
+        models={availableModels}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        models={availableModels}
+        activeModel={activeModel}
+        files={activeSession.files}
+        artifacts={allArtifacts}
+        sessions={sessions}
+        activeSessionId={activeSession.id}
+        agentMode={settings.agentMode}
+        theme={theme}
+        onNewSession={handleNewSession}
+        onSelectSession={(id) => {
+          setActiveSessionId(id);
+          setActiveArtifactId(null);
+          setSelectedFilePath(null);
+        }}
+        onSelectModel={(model) =>
+          updateActiveSession((sess) => ({ ...sess, model }))
+        }
+        onOpenFile={handleOpenFilePath}
+        onOpenArtifact={handleOpenArtifact}
+        onToggleAgentMode={() =>
+          setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
+        }
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
     </div>
   );
