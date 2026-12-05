@@ -191,3 +191,52 @@ test('system prompt describes automatic semantic search even when agent tools ar
   assert.match(withAgent, /Use delete_file to remove a file inside the workspace/);
 });
 
+
+test('system prompt overflow notes differ between chat and Agent mode', () => {
+  const memories = Array.from({ length: 40 }, (_, i) => ({
+    id: `mem-${i}`,
+    scope: 'global' as const,
+    title: `Note ${i}`,
+    content: `Stored memory ${i} is padded so the collection exceeds the prompt budget. `.repeat(3),
+    createdAt: 1000 - i,
+    updatedAt: 1000 - i,
+    source: 'user' as const,
+  }));
+  const chat = buildHarnessSystemPrompt('standard', '', {}, false, {
+    memories,
+    sessionId: 'sess-1',
+    memoryEnabled: true,
+  });
+  const agent = buildHarnessSystemPrompt('standard', '', {}, true, {
+    memories,
+    sessionId: 'sess-1',
+    memoryEnabled: true,
+  });
+  assert.match(chat, /\d+ more saved memories not shown.\n<\/persistent_memory>/);
+  assert.doesNotMatch(chat, /memory_read to search them/);
+  assert.match(agent, /\d+ more saved memories not shown. Use memory_read to search them.\n<\/persistent_memory>/);
+});
+
+test('system prompt memory block is unchanged when memories fit', () => {
+  const memories = [
+    {
+      id: 'mem-1',
+      scope: 'global' as const,
+      title: 'Style Guide',
+      content: 'Use strict TypeScript types.',
+      createdAt: 1,
+      updatedAt: 2,
+      source: 'user' as const,
+    },
+  ];
+  const prompt = buildHarnessSystemPrompt('standard', '', {}, false, {
+    memories,
+    sessionId: 'sess-1',
+    memoryEnabled: true,
+  });
+  assert.match(
+    prompt,
+    /<persistent_memory>\nSaved user & project memory across sessions:\n- \[global\] \*\*Style Guide\*\* \(id: mem-1\): Use strict TypeScript types.\n<\/persistent_memory>/
+  );
+  assert.doesNotMatch(prompt, /more saved memories/);
+});

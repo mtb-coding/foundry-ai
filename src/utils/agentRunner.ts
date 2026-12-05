@@ -239,7 +239,7 @@ export interface ToolExecutionContext {
   onDeleteFile?: (path: string) => void | Promise<void>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: {
-    read: (query?: string) => MemoryEntry[];
+    read: (query?: string) => MemoryEntry[] | Promise<MemoryEntry[]>;
     write: (title: string, content: string, scope: 'global' | 'session') => MemoryEntry;
     remove: (target: string) => boolean;
   };
@@ -430,7 +430,7 @@ export async function executeWorkspaceTool(
         return { status: 'error', output: 'Persistent memory is disabled.' };
       }
       const query = typeof args.query === 'string' ? args.query : undefined;
-      const list = ctx.memoryActions.read(query);
+      const list = await ctx.memoryActions.read(query);
       if (list.length === 0) {
         return { status: 'completed', output: 'No saved memories found.' };
       }

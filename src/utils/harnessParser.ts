@@ -9,7 +9,7 @@ import type {
   SystemPreset,
   WorkspaceFile,
 } from '../types/harness';
-import { formatMemoriesForSystemPrompt } from './memoryStore';
+import { formatMemoriesForSystemPrompt, MEMORY_PROMPT_MAX_CHARS } from './memoryStore';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
 export function inferLanguageFromPath(filePath: string): string {
@@ -313,6 +313,8 @@ export interface HarnessPromptOptions {
   sessionId?: string;
   compactedSummary?: string;
   memoryEnabled?: boolean;
+  rankedMemories?: MemoryEntry[];
+  relevantMemoryIds?: string[];
 }
 
 export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer working inside Foundry, a local development workspace.
@@ -377,7 +379,11 @@ You have access to workspace tools: ${toolNames.join(', ')}.
 
   const memoryBlock =
     memoryEnabled && memories.length > 0
-      ? `\n\n${formatMemoriesForSystemPrompt(memories, sessionId)}`
+      ? `\n\n${formatMemoriesForSystemPrompt(memories, sessionId, MEMORY_PROMPT_MAX_CHARS, {
+          agentMode,
+          ranked: options.rankedMemories,
+          relevantIds: options.relevantMemoryIds,
+        })}`
       : '';
 
   const compactionBlock =

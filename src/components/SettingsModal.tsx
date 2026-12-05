@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   InferenceSettings,
+  MemoryEntry,
   OllamaModelInfo,
   RunningOllamaModel,
 } from '../types/harness';
@@ -44,6 +45,8 @@ interface SettingsModalProps {
   };
   onTestConnection: () => void;
   models?: OllamaModelInfo[];
+  memories?: MemoryEntry[];
+  sessionId?: string;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -54,6 +57,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   connectionStatus,
   onTestConnection,
   models = [],
+  memories = [],
+  sessionId = '',
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -134,6 +139,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     {
       activeEmbeddingModel: resolvedEmbedding || undefined,
       memoryEnabled: settings.memoryEnabled,
+      memories,
+      sessionId,
     }
   );
 

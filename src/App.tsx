@@ -48,9 +48,9 @@ import { applySurgicalPatch } from './utils/surgicalPatch';
 import { planContextCompaction } from './utils/contextCompaction';
 import {
   filterActiveMemories,
-  searchMemories,
   upsertMemoryEntry,
 } from './utils/memoryStore';
+import { resolveMemoryRanking, searchMemoriesRanked } from './utils/memoryRanking';
 import {
   formatRagContextBlock,
   generateLocalDemoEmbedding,
@@ -569,7 +569,13 @@ export default function App() {
   const memoryActions = useMemo(
     () => ({
       read: (query?: string) =>
-        searchMemories(memoriesRef.current, activeSessionRef.current.id, query),
+        searchMemoriesRanked({
+          memories: memoriesRef.current,
+          sessionId: activeSessionRef.current.id,
+          query,
+          embeddingModel: activeEmbeddingModel || undefined,
+          embed: activeEmbeddingModel ? (texts, signal) => embedTexts(texts, signal) : undefined,
+        }),
       write: (title: string, content: string, scope: 'global' | 'session') => {
         const res = upsertMemoryEntry(memoriesRef.current, {
           title,
@@ -593,7 +599,7 @@ export default function App() {
         return true;
       },
     }),
-    []
+    [activeEmbeddingModel, embedTexts]
   );
 
   const handleSaveMemoryFromModal = useCallback(
@@ -1110,18 +1116,22 @@ export default function App() {
         }
       }
 
-      const promptOptions = {
-        activeEmbeddingModel: activeEmbeddingModel || undefined,
-        memories: memoriesRef.current,
-        sessionId: activeSessionRef.current.id,
-        compactedSummary: effectiveCompactedSummary,
-        memoryEnabled: settings.memoryEnabled,
-      };
+      const latestUserText =
+        [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
+
+      const memoryRankingPromise = settings.memoryEnabled
+        ? resolveMemoryRanking({
+            memories: memoriesRef.current,
+            sessionId: activeSessionRef.current.id,
+            query: latestUserText,
+            embeddingModel: activeEmbeddingModel || undefined,
+            embed: (texts, signal) => embedTexts(texts, signal),
+            signal: controller.signal,
+          })
+        : Promise.resolve(undefined);
 
       let ragHits: RagChunkHit[] = [];
       let ragContextBlock = '';
-      const latestUserText =
-        [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
 
       if (
         settings.ragEnabled &&
@@ -1159,6 +1169,17 @@ export default function App() {
           // Gracefully fall back without RAG if embedding model fails or aborts
         }
       }
+
+      const memoryRanking = await memoryRankingPromise;
+      const promptOptions = {
+        activeEmbeddingModel: activeEmbeddingModel || undefined,
+        memories: memoriesRef.current,
+        sessionId: activeSessionRef.current.id,
+        compactedSummary: effectiveCompactedSummary,
+        memoryEnabled: settings.memoryEnabled,
+        rankedMemories: memoryRanking?.ranked,
+        relevantMemoryIds: memoryRanking?.relevantIds,
+      };
 
       try {
         if (settings.demoMode) {
@@ -2112,6 +2133,8 @@ export default function App() {
         connectionStatus={connectionStatus}
         onTestConnection={() => testOllamaConnection(false)}
         models={availableModels}
+        memories={memories}
+        sessionId={activeSession.id}
       />
 
       <MemoryModal

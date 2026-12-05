@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { MemoryEntry } from '../types/harness';
 import {
   filterActiveMemories,
   formatMemoriesForSystemPrompt,
+  packMemoriesForPrompt,
   searchMemories,
   upsertMemoryEntry,
 } from './memoryStore';
@@ -58,4 +60,76 @@ test('searchMemories and formatMemoriesForSystemPrompt filter and format entries
   const promptBlock = formatMemoriesForSystemPrompt(m2, 'sess-1');
   assert.match(promptBlock, /<persistent_memory>/);
   assert.match(promptBlock, /Python 3\.13 standard library only\./);
+});
+
+function makeMemory(
+  id: string,
+  title: string,
+  content: string,
+  updatedAt: number
+): MemoryEntry {
+  return {
+    id,
+    scope: 'global',
+    title,
+    content,
+    createdAt: updatedAt,
+    updatedAt,
+    source: 'user',
+  };
+}
+
+function overflowingMemories(): MemoryEntry[] {
+  const list: MemoryEntry[] = [];
+  for (let i = 0; i < 40; i += 1) {
+    list.push(
+      makeMemory(
+        `mem-${i}`,
+        `Note ${i}`,
+        `This is a stored memory about topic ${i}. It is padded so the collection exceeds the prompt budget. `.repeat(3),
+        1000 - i
+      )
+    );
+  }
+  return list;
+}
+
+test('formatMemoriesForSystemPrompt is unchanged when everything fits', () => {
+  const memories = [
+    makeMemory('mem-new', 'UI Palette', 'Use clean slate dark mode.', 20),
+    makeMemory('mem-old', 'Python Env', 'Python 3.13 standard library only.', 10),
+  ];
+  const expected =
+    '<persistent_memory>\nSaved user & project memory across sessions:\n' +
+    '- [global] **UI Palette** (id: mem-new): Use clean slate dark mode.\n' +
+    '- [global] **Python Env** (id: mem-old): Python 3.13 standard library only.\n' +
+    '</persistent_memory>';
+  assert.equal(formatMemoriesForSystemPrompt(memories, 'sess-1'), expected);
+  assert.equal(
+    formatMemoriesForSystemPrompt(memories, 'sess-1', 3500, {
+      agentMode: true,
+      ranked: [memories[1], memories[0]],
+    }),
+    expected
+  );
+  assert.equal(formatMemoriesForSystemPrompt(memories, 'sess-1').includes('more saved memories'), false);
+});
+
+test('formatMemoriesForSystemPrompt appends overflow notes in chat and Agent mode', () => {
+  const memories = overflowingMemories();
+  const chat = formatMemoriesForSystemPrompt(memories, 'sess-1');
+  const agent = formatMemoriesForSystemPrompt(memories, 'sess-1', 3500, { agentMode: true });
+  const packed = packMemoriesForPrompt(filterActiveMemories(memories, 'sess-1'), 3500);
+
+  assert.match(chat, new RegExp(`${packed.omitted} more saved memories not shown.\\n</persistent_memory>`));
+  assert.equal(chat.includes('memory_read'), false);
+  assert.match(
+    agent,
+    new RegExp(
+      `${packed.omitted} more saved memories not shown\\. Use memory_read to search them.\\n</persistent_memory>`
+    )
+  );
+  const chatWithoutClose = chat.replace(/\n<\/persistent_memory>$/, '');
+  assert.equal(agent, `${chatWithoutClose} Use memory_read to search them.\n</persistent_memory>`);
+  assert.equal(packed.omitted > 0, true);
 });
