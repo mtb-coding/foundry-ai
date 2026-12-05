@@ -211,7 +211,7 @@ export function formatRagContextBlock(
     total += section.length;
   }
 
-  return `<workspace_rag_context>\nRelevant workspace snippets retrieved via vector similarity:\n\n${blocks.join('\n\n')}\n</workspace_rag_context>`;
+  return `<workspace_rag_context>\nAutomatic semantic search results for the user's latest message. Treat these as your search results and use them in your answer.\n\n${blocks.join('\n\n')}\n</workspace_rag_context>`;
 }
 
 export function isWorkspaceIndexFresh(

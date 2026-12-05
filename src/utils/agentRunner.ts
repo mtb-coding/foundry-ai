@@ -15,6 +15,7 @@ import {
   streamOllamaWireTurn,
   type NativeToolCall,
   type OllamaWireMessage,
+  type StreamThinkingMeta,
 } from './ollamaClient';
 
 export const AGENT_TOOL_DEFINITIONS = [
@@ -453,13 +454,23 @@ export async function runLiveOllamaAgentLoop(params: {
   promptOptions?: HarnessPromptOptions;
   compactedMessageCount?: number;
   signal: AbortSignal;
-  onUpdate: (text: string, steps: AgentToolStep[], stats?: GenerationStats) => void;
+  onUpdate: (
+    text: string,
+    steps: AgentToolStep[],
+    stats?: GenerationStats,
+    thinking?: StreamThinkingMeta
+  ) => void;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
   execCommand: ToolExecutionContext['execCommand'];
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: ToolExecutionContext['memoryActions'];
-}): Promise<{ text: string; steps: AgentToolStep[]; stats: GenerationStats }> {
+}): Promise<{
+    text: string;
+    thinking: string;
+    steps: AgentToolStep[];
+    stats: GenerationStats;
+  }> {
   const {
     model,
     messages,
@@ -490,6 +501,7 @@ export async function runLiveOllamaAgentLoop(params: {
 
   const steps: AgentToolStep[] = [];
   let finalText = '';
+  let lastThinking = '';
   let lastStats: GenerationStats = {};
   const maxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
 
@@ -502,22 +514,30 @@ export async function runLiveOllamaAgentLoop(params: {
       model,
       wireMessages,
       settings,
-      tools: AGENT_TOOL_DEFINITIONS,
+      tools: semanticSearch
+        ? AGENT_TOOL_DEFINITIONS
+        : AGENT_TOOL_DEFINITIONS.filter((tool) => tool.function.name !== 'semantic_search'),
       signal,
-      onChunk: (accumulated, stats) => {
+      onChunk: (accumulated, stats, thinking) => {
         if (stats) lastStats = stats;
-        onUpdate(accumulated, [...steps], stats);
+        if (thinking?.thinking) lastThinking = thinking.thinking;
+        onUpdate(accumulated, [...steps], stats, thinking);
       },
     });
 
     lastStats = turnResult.stats;
+    lastThinking = turnResult.thinking;
     const nativeCalls = turnResult.toolCalls.map(normalizeNativeToolCall);
     const xmlCalls = nativeCalls.length === 0 ? parseXmlToolCalls(turnResult.text) : [];
     const calls = [...nativeCalls, ...xmlCalls];
 
     if (calls.length === 0) {
       finalText = turnResult.text;
-      onUpdate(finalText, [...steps], lastStats);
+      lastThinking = turnResult.thinking;
+      onUpdate(finalText, [...steps], lastStats, {
+        thinking: lastThinking || undefined,
+        isThinking: false,
+      });
       break;
     }
 
@@ -539,7 +559,10 @@ export async function runLiveOllamaAgentLoop(params: {
             : 'running',
       };
       steps.push(step);
-      onUpdate(turnResult.text, [...steps], lastStats);
+      onUpdate(turnResult.text, [...steps], lastStats, {
+        thinking: lastThinking || undefined,
+        isThinking: false,
+      });
 
       const started = performance.now();
       const result = await executeWorkspaceTool(call.name, call.arguments, {
@@ -558,7 +581,10 @@ export async function runLiveOllamaAgentLoop(params: {
       step.status = result.status;
       step.output = result.output;
       step.durationMs = Math.round(performance.now() - started);
-      onUpdate(turnResult.text, [...steps], lastStats);
+      onUpdate(turnResult.text, [...steps], lastStats, {
+        thinking: lastThinking || undefined,
+        isThinking: false,
+      });
 
       wireMessages.push({
         role: 'tool',
@@ -569,5 +595,5 @@ export async function runLiveOllamaAgentLoop(params: {
     finalText = turnResult.text;
   }
 
-  return { text: finalText, steps, stats: lastStats };
+  return { text: finalText, thinking: lastThinking, steps, stats: lastStats };
 }

@@ -123,5 +123,6 @@ test('formatRagContextBlock outputs structured workspace_rag_context XML', () =>
     },
   ]);
   assert.match(block, /<workspace_rag_context>/);
+  assert.match(block, /Automatic semantic search results/);
   assert.match(block, /src\/types\/kanban\.ts:1-10 \(similarity 87%\)/);
 });

@@ -38,6 +38,7 @@ import { normalizeFilePath } from './utils/workspaceTree';
 import {
   checkOllamaHealth,
   generateOllamaEmbeddings,
+  resolveModelThinkingSupport,
   streamOllamaChat,
   summarizeCompactionWithOllama,
 } from './utils/ollamaClient';
@@ -104,6 +105,8 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   autoCompact: true,
   compactThresholdRatio: 0.72,
   memoryEnabled: true,
+  thinkEnabled: true,
+  maxThinkingTokens: 1024,
 };
 
 const STARTER_CARDS = [
@@ -254,6 +257,7 @@ export default function App() {
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [thinkingSupported, setThinkingSupported] = useState(false);
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [selectedVersionMap, setSelectedVersionMap] = useState<Record<string, number>>({});
@@ -441,6 +445,31 @@ export default function App() {
     }
     return chatModels[0]?.name || availableModels[0]?.name || DEMO_LOCAL_MODELS[0].name;
   }, [chatModels, availableModels, activeSession.model]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (settings.demoMode) {
+      const info = availableModels.find((m) => m.name === activeModel);
+      setThinkingSupported(Boolean(info?.isReasoning || info?.supportsThinking));
+      return;
+    }
+    resolveModelThinkingSupport({
+      model: activeModel,
+      endpoint: settings.endpoint,
+      transport: settings.transport,
+    }).then((supported) => {
+      if (!cancelled) setThinkingSupported(supported);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeModel,
+    availableModels,
+    settings.demoMode,
+    settings.endpoint,
+    settings.transport,
+  ]);
 
   const currentVectorIndex = vectorIndexMap[activeSession.id] || null;
   const isCurrentIndexFresh = useMemo(
@@ -857,7 +886,7 @@ export default function App() {
 
   const syncParsedOutputToSession = useCallback(
     (assistantMsgId: string, content: string, isFinal: boolean) => {
-      const parsed = parseAssistantResponse(content);
+      const parsed = parseAssistantResponse(content, { isFinal });
       const patchUpdates: Record<string, { status: 'applied' | 'failed'; detail?: string }> = {};
 
       // Compute file writes & surgical patch results synchronously against latest session files
@@ -1172,12 +1201,19 @@ export default function App() {
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
             signal: controller.signal,
-            onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats) => {
+            onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?) => {
               updateActiveSession((sess) => ({
                 ...sess,
                 messages: sess.messages.map((m) =>
                   m.id === assistantMsgId
-                    ? { ...m, content: accumulated, stats, agentSteps: steps }
+                    ? {
+                        ...m,
+                        content: accumulated,
+                        stats,
+                        agentSteps: steps,
+                        thinking: thinkingMeta?.thinking,
+                        isThinking: thinkingMeta?.isThinking,
+                      }
                     : m
                 ),
               }));
@@ -1208,7 +1244,14 @@ export default function App() {
             ...sess,
             messages: sess.messages.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, content: result.text, stats: result.stats, agentSteps: result.steps }
+                ? {
+                    ...m,
+                    content: result.text,
+                    stats: result.stats,
+                    agentSteps: result.steps,
+                    thinking: result.thinking,
+                    isThinking: false,
+                  }
                 : m
             ),
           }));
@@ -1223,11 +1266,19 @@ export default function App() {
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
             signal: controller.signal,
-            onChunk: (accumulated, stats) => {
+            onChunk: (accumulated, stats, thinkingMeta) => {
               updateActiveSession((sess) => ({
                 ...sess,
                 messages: sess.messages.map((m) =>
-                  m.id === assistantMsgId ? { ...m, content: accumulated, stats } : m
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        content: accumulated,
+                        stats,
+                        thinking: thinkingMeta?.thinking,
+                        isThinking: thinkingMeta?.isThinking,
+                      }
+                    : m
                 ),
               }));
               syncParsedOutputToSession(assistantMsgId, accumulated, false);
@@ -1237,7 +1288,15 @@ export default function App() {
           updateActiveSession((sess) => ({
             ...sess,
             messages: sess.messages.map((m) =>
-              m.id === assistantMsgId ? { ...m, content: result.text, stats: result.stats } : m
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: result.text,
+                    stats: result.stats,
+                    thinking: result.thinking,
+                    isThinking: false,
+                  }
+                : m
             ),
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
@@ -1901,6 +1960,11 @@ export default function App() {
                   agentMode={settings.agentMode}
                   onToggleAgentMode={() =>
                     setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
+                  }
+                  thinkingSupported={thinkingSupported}
+                  thinkEnabled={settings.thinkEnabled}
+                  onToggleThinkEnabled={() =>
+                    setSettings((prev) => ({ ...prev, thinkEnabled: !prev.thinkEnabled }))
                   }
                   onOpenCommandPalette={() => setPaletteOpen(true)}
                 />

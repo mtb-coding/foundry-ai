@@ -6,7 +6,7 @@ import type {
   RunningOllamaModel,
   WorkspaceFile,
 } from '../types/harness';
-import { buildHarnessSystemPrompt, type HarnessPromptOptions } from './harnessParser';
+import { buildHarnessSystemPrompt, estimateTokens, type HarnessPromptOptions } from './harnessParser';
 import {
   buildCompactionPrompt,
   buildExtractiveCompactionSummary,
@@ -33,6 +33,7 @@ export interface NativeToolCall {
 export interface OllamaWireMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  thinking?: string;
   images?: string[];
   tool_calls?: NativeToolCall[];
 }
@@ -59,13 +60,150 @@ export function mapRawOllamaModel(raw: RawOllamaTag): OllamaModelInfo {
     family,
     modifiedAt: raw.modified_at,
     isVision: /llava|vision|vl|gemma3|minicpm-v|moondream/.test(nameLower),
-    isReasoning: /r1|qwq|thinking|reason|o1/.test(nameLower),
+    isReasoning: isReasoningModelName(raw.name),
     isEmbedding: isLikelyEmbeddingModel(raw.name, family),
   };
 }
 
 function getCleanEndpoint(endpoint: string): string {
   return endpoint.trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434';
+}
+
+
+export function isReasoningModelName(name: string): boolean {
+  return /r1|qwq|thinking|reason|o1/.test(name.toLowerCase());
+}
+
+export interface ChatDeltaState {
+  content: string;
+  thinking: string;
+}
+
+export interface StreamThinkingMeta {
+  thinking?: string;
+  isThinking: boolean;
+}
+
+const thinkingSupportCache = new Map<string, boolean>();
+
+function thinkingCacheKey(endpoint: string, transport: string, model: string): string {
+  return `${transport}::${getCleanEndpoint(endpoint)}::${model}`;
+}
+
+export function clearThinkingSupportCache(): void {
+  thinkingSupportCache.clear();
+}
+
+export function peekThinkingSupport(
+  model: string,
+  endpoint: string,
+  transport: string
+): boolean | undefined {
+  return thinkingSupportCache.get(thinkingCacheKey(endpoint, transport, model));
+}
+
+/** Returns true/false when `capabilities` is present, otherwise null. */
+export function supportsThinkingFromShow(payload: unknown): boolean | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const caps = (payload as { capabilities?: unknown }).capabilities;
+  if (!Array.isArray(caps)) return null;
+  return caps.some((cap) => String(cap).toLowerCase() === 'thinking');
+}
+
+export function thinkRequestValue(
+  model: string,
+  settings: Pick<InferenceSettings, 'thinkEnabled' | 'endpoint' | 'transport'>
+): boolean | undefined {
+  const cached = peekThinkingSupport(model, settings.endpoint, settings.transport);
+  const supported = cached ?? isReasoningModelName(model);
+  if (!supported) return undefined;
+  return settings.thinkEnabled !== false;
+}
+
+
+export const THINKING_ANSWER_RESERVE_RATIO = 0.25;
+export const THINKING_ANSWER_RESERVE_MIN = 256;
+
+/** Caps thinking so it cannot consume the entire num_predict budget. 0 means unlimited up to that cap. */
+export function resolveThinkingBudget(maxThinkingTokens: number, maxTokens: number): number {
+  const output = Math.max(1, maxTokens || 1);
+  const reserve = Math.min(
+    Math.max(THINKING_ANSWER_RESERVE_MIN, Math.floor(output * THINKING_ANSWER_RESERVE_RATIO)),
+    output - 1
+  );
+  const hardCap = Math.max(1, output - reserve);
+  if (!maxThinkingTokens || maxThinkingTokens <= 0) return hardCap;
+  return Math.min(maxThinkingTokens, hardCap);
+}
+
+export function shouldCutThinking(thinkingText: string, budget: number): boolean {
+  return Boolean(thinkingText) && estimateTokens(thinkingText) >= budget;
+}
+
+export function buildThinkCutoffRetryMessages(
+  wireMessages: OllamaWireMessage[],
+  thinking: string
+): OllamaWireMessage[] {
+  const trimmed = thinking.trim();
+  if (!trimmed) return [...wireMessages];
+  return [
+    ...wireMessages,
+    {
+      role: 'user',
+      content: `<thinking_so_far>\n${trimmed}\n</thinking_so_far>`,
+    },
+  ];
+}
+
+export function accumulateChatDeltas(
+  prev: ChatDeltaState,
+  message: { content?: string; thinking?: string } | undefined
+): ChatDeltaState & { isThinking: boolean } {
+  const content = prev.content + (message?.content || '');
+  const thinking = prev.thinking + (message?.thinking || '');
+  return {
+    content,
+    thinking,
+    isThinking: thinking.length > 0 && content.length === 0,
+  };
+}
+
+export async function resolveModelThinkingSupport(params: {
+  model: string;
+  endpoint: string;
+  transport: 'proxy' | 'direct';
+}): Promise<boolean> {
+  const { model, endpoint, transport } = params;
+  const key = thinkingCacheKey(endpoint, transport, model);
+  const cached = thinkingSupportCache.get(key);
+  if (cached !== undefined) return cached;
+
+  const cleanEndpoint = getCleanEndpoint(endpoint);
+  const url = transport === 'proxy' ? '/api/ollama/show' : `${cleanEndpoint}/api/show`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model, name: model }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const fromShow = supportsThinkingFromShow(data);
+      if (fromShow !== null) {
+        thinkingSupportCache.set(key, fromShow);
+        return fromShow;
+      }
+    }
+  } catch {
+    // Fall back to the model-name heuristic when /api/show is unavailable.
+  }
+
+  return isReasoningModelName(model);
 }
 
 export async function checkOllamaHealth(
@@ -337,28 +475,15 @@ export async function streamOllamaWireTurn(params: {
   settings: InferenceSettings;
   tools?: unknown[];
   signal: AbortSignal;
-  onChunk: (accumulatedText: string, stats?: GenerationStats) => void;
-}): Promise<{ text: string; toolCalls: NativeToolCall[]; stats: GenerationStats }> {
+  onChunk: (accumulatedText: string, stats?: GenerationStats, thinking?: StreamThinkingMeta) => void;
+}): Promise<{
+  text: string;
+  thinking: string;
+  toolCalls: NativeToolCall[];
+  stats: GenerationStats;
+}> {
   const { model, wireMessages, settings, tools, signal, onChunk } = params;
   const cleanEndpoint = getCleanEndpoint(settings.endpoint);
-
-  const body: Record<string, unknown> = {
-    model,
-    stream: true,
-    messages: wireMessages,
-    options: {
-      temperature: settings.temperature,
-      top_p: settings.topP,
-      top_k: settings.topK,
-      num_ctx: settings.numCtx,
-      num_predict: settings.maxTokens,
-    },
-  };
-
-  if (tools && tools.length > 0) {
-    body.tools = tools;
-  }
-
   const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (settings.transport === 'proxy') {
@@ -367,49 +492,76 @@ export async function streamOllamaWireTurn(params: {
 
   const startedAt = performance.now();
   let ttftMs: number | undefined;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  });
-
-  if (!res.ok || !res.body) {
-    const errText = await res.text().catch(() => `HTTP ${res.status}`);
-    throw new Error(errText || `Ollama returned ${res.status}`);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let accumulated = '';
+  let deltas: ChatDeltaState = { content: '', thinking: '' };
   let toolCalls: NativeToolCall[] = [];
   let finalStats: GenerationStats = {};
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  const runPass = async (pass: {
+    messages: OllamaWireMessage[];
+    think: boolean | undefined;
+    numPredict: number;
+    budget: number | null;
+  }): Promise<'ok' | 'budget'> => {
+    const body: Record<string, unknown> = {
+      model,
+      stream: true,
+      messages: pass.messages,
+      options: {
+        temperature: settings.temperature,
+        top_p: settings.topP,
+        top_k: settings.topK,
+        num_ctx: settings.numCtx,
+        num_predict: pass.numPredict,
+      },
+    };
+    if (pass.think !== undefined) {
+      body.think = pass.think;
+    }
+    if (tools && tools.length > 0) {
+      body.tools = tools;
+    }
 
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+    const turnAbort = new AbortController();
+    const onUserAbort = () => turnAbort.abort();
+    if (signal.aborted) {
+      turnAbort.abort();
+    } else {
+      signal.addEventListener('abort', onUserAbort, { once: true });
+    }
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
+    let cutByBudget = false;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: turnAbort.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        const errText = await res.text().catch(() => `HTTP ${res.status}`);
+        throw new Error(errText || `Ollama returned ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      const consumeLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
         const parsed = JSON.parse(trimmed);
         if (parsed.error) {
           throw new Error(parsed.error);
         }
-        const delta = parsed.message?.content || '';
-        if (delta) {
-          if (ttftMs === undefined) {
-            ttftMs = Math.round(performance.now() - startedAt);
-          }
-          accumulated += delta;
+        const next = accumulateChatDeltas(deltas, parsed.message);
+        if (
+          (next.content !== deltas.content || next.thinking !== deltas.thinking) &&
+          ttftMs === undefined
+        ) {
+          ttftMs = Math.round(performance.now() - startedAt);
         }
+        deltas = next;
         if (Array.isArray(parsed.message?.tool_calls) && parsed.message.tool_calls.length > 0) {
           toolCalls = [...toolCalls, ...parsed.message.tool_calls];
         }
@@ -421,26 +573,104 @@ export async function streamOllamaWireTurn(params: {
             evalCount && evalDuration && evalDuration > 0
               ? Number((evalCount / (evalDuration / 1e9)).toFixed(1))
               : undefined;
+          const prevEval = finalStats.evalCount || 0;
+          const prevPrompt = finalStats.promptEvalCount || 0;
           finalStats = {
-            evalCount,
-            promptEvalCount,
+            evalCount: evalCount !== undefined || prevEval ? (evalCount || 0) + prevEval : undefined,
+            promptEvalCount:
+              promptEvalCount !== undefined || prevPrompt
+                ? (promptEvalCount || 0) + prevPrompt
+                : undefined,
             tokPerSec,
             ttftMs,
             durationMs: Math.round(performance.now() - startedAt),
           };
         }
-        onChunk(accumulated, finalStats);
+        onChunk(deltas.content, finalStats, {
+          thinking: deltas.thinking || undefined,
+          isThinking: deltas.thinking.length > 0 && deltas.content.length === 0 && !parsed.done,
+        });
+        if (
+          pass.budget !== null &&
+          deltas.content.length === 0 &&
+          shouldCutThinking(deltas.thinking, pass.budget)
+        ) {
+          cutByBudget = true;
+          turnAbort.abort();
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            try {
+              consumeLine(line);
+            } catch (e) {
+              if (e instanceof SyntaxError) continue;
+              throw e;
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            consumeLine(buffer);
+          } catch (e) {
+            if (!(e instanceof SyntaxError)) throw e;
+          }
+        }
       } catch (e) {
-        if (e instanceof SyntaxError) continue;
+        if (cutByBudget && (e as Error)?.name === 'AbortError') {
+          return 'budget';
+        }
         throw e;
       }
+    } catch (e) {
+      if (cutByBudget && (e as Error)?.name === 'AbortError') {
+        return 'budget';
+      }
+      throw e;
+    } finally {
+      signal.removeEventListener('abort', onUserAbort);
     }
+
+    return cutByBudget ? 'budget' : 'ok';
+  };
+
+  const thinkValue = thinkRequestValue(model, settings);
+  const thinkingBudget =
+    thinkValue === true ? resolveThinkingBudget(settings.maxThinkingTokens, settings.maxTokens) : null;
+
+  const first = await runPass({
+    messages: wireMessages,
+    think: thinkValue,
+    numPredict: settings.maxTokens,
+    budget: thinkingBudget,
+  });
+
+  if (first === 'budget' && !signal.aborted && !deltas.content) {
+    const reserved = Math.max(1, settings.maxTokens - estimateTokens(deltas.thinking));
+    const retry = await runPass({
+      messages: buildThinkCutoffRetryMessages(wireMessages, deltas.thinking),
+      think: false,
+      numPredict: reserved,
+      budget: null,
+    });
+    void retry;
+    onChunk(deltas.content, finalStats, {
+      thinking: deltas.thinking || undefined,
+      isThinking: false,
+    });
   }
 
   if (!finalStats.durationMs) {
     finalStats.durationMs = Math.round(performance.now() - startedAt);
   }
-  return { text: accumulated, toolCalls, stats: finalStats };
+  return { text: deltas.content, thinking: deltas.thinking, toolCalls, stats: finalStats };
 }
 
 export async function streamOllamaChat(params: {
@@ -452,8 +682,8 @@ export async function streamOllamaChat(params: {
   promptOptions?: HarnessPromptOptions;
   compactedMessageCount?: number;
   signal: AbortSignal;
-  onChunk: (accumulatedText: string, stats?: GenerationStats) => void;
-}): Promise<{ text: string; stats: GenerationStats }> {
+  onChunk: (accumulatedText: string, stats?: GenerationStats, thinking?: StreamThinkingMeta) => void;
+}): Promise<{ text: string; thinking: string; stats: GenerationStats }> {
   const wireMessages = buildOllamaMessagesPayload(
     params.messages,
     params.settings,
@@ -469,7 +699,7 @@ export async function streamOllamaChat(params: {
     signal: params.signal,
     onChunk: params.onChunk,
   });
-  return { text: res.text, stats: res.stats };
+  return { text: res.text, thinking: res.thinking, stats: res.stats };
 }
 
 export async function summarizeCompactionWithOllama(params: {

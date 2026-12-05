@@ -140,3 +140,52 @@ test('buildHarnessSystemPrompt includes workspace files, embedding tool, memorie
   assert.doesNotMatch(prompt, /vibe-code/i);
 });
 
+test('extractThinking at end of stream keeps unclosed think body for artifact parsing', () => {
+  const raw = 'Intro\n<think>Planning the script\n<artifact id="hello" type="code" title="Hello" language="python">\nprint("hi")';
+  const streaming = extractThinking(raw);
+  assert.equal(streaming.isThinking, true);
+  assert.equal(streaming.body, 'Intro');
+  assert.match(streaming.thinking || '', /Planning the script/);
+
+  const finished = extractThinking(raw, { isFinal: true });
+  assert.equal(finished.isThinking, false);
+  assert.match(finished.thinking || '', /Planning the script/);
+  assert.match(finished.body, /print\("hi"\)/);
+  assert.match(finished.body, /<artifact/);
+});
+
+test('parseAssistantResponse on a finished unclosed think extracts artifacts and clears isStreaming', () => {
+  const raw = `<think>I will write a small script
+<artifact id="hello-py" type="code" title="Hello" language="python">
+print("hello")
+`;
+  const streaming = parseAssistantResponse(raw);
+  assert.equal(streaming.isThinking, true);
+  assert.equal(streaming.artifacts.length, 0);
+
+  const finished = parseAssistantResponse(raw, { isFinal: true });
+  assert.equal(finished.isThinking, false);
+  assert.match(finished.thinking || '', /small script/);
+  assert.equal(finished.artifacts.length, 1);
+  assert.equal(finished.artifacts[0].id, 'hello-py');
+  assert.equal(finished.artifacts[0].isStreaming, false);
+  assert.match(finished.artifacts[0].content, /print\("hello"\)/);
+});
+test('system prompt describes automatic semantic search even when agent tools are off', () => {
+  const withoutAgent = buildHarnessSystemPrompt('standard', '', {}, false, {
+    activeEmbeddingModel: 'nomic-embed-text:latest',
+  });
+  assert.match(withoutAgent, /Semantic search is enabled \(embedding model: nomic-embed-text:latest\)/);
+  assert.match(withoutAgent, /<workspace_rag_context>/);
+  assert.match(withoutAgent, /Treat those snippets as your search results/);
+  assert.doesNotMatch(withoutAgent, /Agent Tools Enabled/);
+  assert.doesNotMatch(withoutAgent, /You can also call the semantic_search tool/);
+
+  const withAgent = buildHarnessSystemPrompt('standard', '', {}, true, {
+    activeEmbeddingModel: 'nomic-embed-text:latest',
+  });
+  assert.match(withAgent, /Semantic search is enabled/);
+  assert.match(withAgent, /You can also call the semantic_search tool/);
+  assert.match(withAgent, /Agent Tools Enabled/);
+});
+

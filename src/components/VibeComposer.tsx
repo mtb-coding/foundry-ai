@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Bot,
+  Brain,
   Command,
   FileText,
   FolderUp,
@@ -33,6 +34,9 @@ interface VibeComposerProps {
   demoMode: boolean;
   agentMode: boolean;
   onToggleAgentMode: () => void;
+  thinkingSupported: boolean;
+  thinkEnabled: boolean;
+  onToggleThinkEnabled: () => void;
   onOpenCommandPalette?: () => void;
 }
 
@@ -62,6 +66,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   demoMode,
   agentMode,
   onToggleAgentMode,
+  thinkingSupported,
+  thinkEnabled,
+  onToggleThinkEnabled,
   onOpenCommandPalette,
 }) => {
   const [dragging, setDragging] = useState(false);
@@ -289,6 +296,23 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               <Bot className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Agent</span>
             </button>
+
+            {thinkingSupported && (
+              <button
+                type="button"
+                onClick={onToggleThinkEnabled}
+                aria-pressed={thinkEnabled}
+                aria-label="Thinking"
+                title="Thinking"
+                className={`inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                  thinkEnabled
+                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/30'
+                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Brain className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
 
