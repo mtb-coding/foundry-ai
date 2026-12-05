@@ -111,6 +111,20 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'delete_file',
+      description: 'Delete a single file in the workspace. Cannot delete directories or files outside the workspace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Workspace-relative file path' },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'run_command',
       description: 'Run a shell command (e.g. tests, linter, python script) in the workspace directory.',
       parameters: {
@@ -221,6 +235,8 @@ export interface ToolExecutionContext {
     stderr: string;
   }>;
   requestCommandApproval?: (command: string) => Promise<boolean>;
+  requestDeleteApproval?: (path: string) => Promise<boolean>;
+  onDeleteFile?: (path: string) => void | Promise<void>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: {
     read: (query?: string) => MemoryEntry[];
@@ -362,6 +378,27 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'delete_file') {
+      const path = normalizeFilePath(String(args.path || ''));
+      if (!path || path.split('/').includes('..')) {
+        return { status: 'error', output: 'Invalid file path.' };
+      }
+      if (!ctx.files[path]) {
+        return { status: 'error', output: `File not found: ${path}` };
+      }
+      if (ctx.requestDeleteApproval) {
+        const approved = await ctx.requestDeleteApproval(path);
+        if (!approved) {
+          return { status: 'rejected', output: 'Delete rejected by user.' };
+        }
+      }
+      delete ctx.files[path];
+      if (ctx.onDeleteFile) {
+        await ctx.onDeleteFile(path);
+      }
+      return { status: 'completed', output: `Deleted ${path}.` };
+    }
+
     if (name === 'run_command') {
       const command = String(args.command || '').trim();
       if (!command) return { status: 'error', output: 'Empty command.' };
@@ -461,10 +498,13 @@ export async function runLiveOllamaAgentLoop(params: {
     thinking?: StreamThinkingMeta
   ) => void;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onDeleteFile?: (path: string) => void | Promise<void>;
   execCommand: ToolExecutionContext['execCommand'];
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
+  requestDeleteApproval?: (path: string, stepId: string) => Promise<boolean>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: ToolExecutionContext['memoryActions'];
+  streamTurn?: typeof streamOllamaWireTurn;
 }): Promise<{
     text: string;
     thinking: string;
@@ -483,10 +523,13 @@ export async function runLiveOllamaAgentLoop(params: {
     signal,
     onUpdate,
     onUpsertFile,
+    onDeleteFile,
     execCommand,
     requestCommandApproval,
+    requestDeleteApproval,
     semanticSearch,
     memoryActions,
+    streamTurn = streamOllamaWireTurn,
   } = params;
 
   const localFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
@@ -510,7 +553,7 @@ export async function runLiveOllamaAgentLoop(params: {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const turnResult = await streamOllamaWireTurn({
+    const turnResult = await streamTurn({
       model,
       wireMessages,
       settings,
@@ -554,7 +597,8 @@ export async function runLiveOllamaAgentLoop(params: {
         name: call.name,
         arguments: call.arguments,
         status:
-          call.name === 'run_command' && settings.requireCommandApproval
+          (call.name === 'run_command' && settings.requireCommandApproval) ||
+          (call.name === 'delete_file' && settings.requireDeleteApproval)
             ? 'awaiting_approval'
             : 'running',
       };
@@ -569,10 +613,15 @@ export async function runLiveOllamaAgentLoop(params: {
         files: localFiles,
         diskRoot,
         onUpsertFile,
+        onDeleteFile,
         execCommand,
         requestCommandApproval:
           call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
             ? (cmd) => requestCommandApproval(cmd, stepId)
+            : undefined,
+        requestDeleteApproval:
+          call.name === 'delete_file' && settings.requireDeleteApproval && requestDeleteApproval
+            ? (filePath) => requestDeleteApproval(filePath, stepId)
             : undefined,
         semanticSearch,
         memoryActions,

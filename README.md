@@ -89,9 +89,10 @@ Toggle **Agent** in the prompt composer (enabled by default) to let your model i
 - **`write_file`**: Create new files cleanly.
 - **`patch_file`**: Apply targeted search-and-replace edits.
 - **`run_command`**: Execute shell commands (tests, Python scripts, linters) inside your linked folder or sandbox.
+- **`delete_file`**: Delete a single file inside the workspace. Directories, path traversal, and files outside the workspace are rejected.
 - **`memory_read` / `memory_write` / `memory_delete`**: Read, save, and manage persistent cross-session facts and project conventions.
 
-An **Agent Tool Steps** timeline appears inside the assistant message showing arguments, execution duration, and stdout/stderr. When **Require approval before executing shell commands** is enabled in Engine Settings, commands pause with **Run Command** and **Reject** buttons before running.
+An **Agent Tool Steps** timeline appears inside the assistant message showing arguments, execution duration, and stdout/stderr. When **Require approval before executing shell commands** or **Require approval before deleting workspace files** is enabled in Engine Settings, those actions pause with confirm and reject buttons before running.
 
 ---
 
@@ -144,10 +145,10 @@ Open the **Files** tab in the Studio pane to manage project files:
 
 Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent tool runner, renderables, embeddings, context compaction, persistent memory):
 ```bash
-npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts localSecurity.test.ts
+npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts localSecurity.test.ts workspacePaths.test.ts
 ```
 
-Python backend tests (Ollama proxy endpoints, path containment, workspace write/exec):
+Python backend tests (Ollama proxy endpoints, path containment, workspace write/exec/delete):
 ```bash
 python -m unittest -v backend_test.py
 ```
