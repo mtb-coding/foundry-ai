@@ -5,6 +5,7 @@ import type {
   ParsedArtifact,
   ParsedAssistantPayload,
   ParsedFileOp,
+  ParsedMemoryOp,
   ParsedPatchOp,
   SystemPreset,
   WorkspaceFile,
@@ -153,6 +154,7 @@ function extractPathFromFirstCodeLine(
  * - <artifact ...>...</artifact> (or <antArtifact ...>)
  * - <foundry_file path="...">...</foundry_file> (or <file path="...">...</file>)
  * - <foundry_patch path="...">...</foundry_patch> (search/replace surgical diffs)
+ * - <foundry_memory title="..." scope="global|session">...</foundry_memory>
  * - Annotated or filename-hinted fenced code blocks
  */
 export function parseAssistantResponse(
@@ -164,9 +166,10 @@ export function parseAssistantResponse(
   const artifacts: ParsedArtifact[] = [];
   const files: ParsedFileOp[] = [];
   const patches: ParsedPatchOp[] = [];
+  const memories: ParsedMemoryOp[] = [];
 
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -230,11 +233,29 @@ export function parseAssistantResponse(
       };
       patches.push(patchOp);
       segments.push({ kind: 'patch', patch: patchOp });
-    } else if (match[13] !== undefined) {
-      const lang = (match[13] || '').toLowerCase();
-      let filePath = (match[14] || match[15] || '').replace(/^\/+/, '');
-      let content = (match[16] || '').replace(/\n$/, '');
-      const isStreaming = streamFlag(match[17] === '');
+    } else if (match[13]) {
+      if (precedingText.trim()) {
+        segments.push({ kind: 'text', text: precedingText.trim() });
+      }
+      const attrs = parseAttributes(match[14] || '');
+      const content = (match[15] || '').trim();
+      const isStreaming = streamFlag(match[16] === '');
+      const scope: 'global' | 'session' =
+        attrs.scope?.toLowerCase() === 'session' ? 'session' : 'global';
+      const title = (attrs.title || attrs.name || 'Saved Memory').trim() || 'Saved Memory';
+      const memoryOp: ParsedMemoryOp = {
+        title,
+        content,
+        scope,
+        isStreaming,
+      };
+      memories.push(memoryOp);
+      segments.push({ kind: 'memory', memory: memoryOp });
+    } else if (match[17] !== undefined) {
+      const lang = (match[17] || '').toLowerCase();
+      let filePath = (match[18] || match[19] || '').replace(/^\/+/, '');
+      let content = (match[20] || '').replace(/\n$/, '');
+      const isStreaming = streamFlag(match[21] === '');
 
       if (!filePath && precedingText.trim()) {
         const lines = precedingText.trimEnd().split('\n');
@@ -299,6 +320,7 @@ export function parseAssistantResponse(
     artifacts,
     files,
     patches,
+    memories,
   };
 }
 
@@ -328,10 +350,6 @@ export function buildHarnessSystemPrompt(
   agentMode = false,
   options: HarnessPromptOptions = {}
 ): string {
-  if (preset === 'custom' && customPrompt.trim()) {
-    return customPrompt.trim();
-  }
-
   const {
     activeEmbeddingModel,
     memories = [],
@@ -339,6 +357,11 @@ export function buildHarnessSystemPrompt(
     compactedSummary,
     memoryEnabled = true,
   } = options;
+
+  const customInstructionsBlock =
+    preset === 'custom' && customPrompt.trim()
+      ? `\n\n<custom_instructions>\nAdditional user instructions (apply these on top of the built-in workspace guidelines while keeping all workspace tools, artifact/file/patch/memory formats, and context active):\n${customPrompt.trim()}\n</custom_instructions>`
+      : '';
 
   const fileList = Object.keys(workspaceFiles).sort();
   const workspaceSummary =
@@ -366,13 +389,17 @@ export function buildHarnessSystemPrompt(
       }`
     : '';
 
+  const memoryTagGuidance = memoryEnabled
+    ? `\n\nWhen the user asks you to remember a preference, rule, or project fact for future turns or sessions, save it using:\n<foundry_memory title="Short Title" scope="global">\nConcise fact or convention to remember.\n</foundry_memory>\nUse scope="global" for cross-session conventions or scope="session" for notes specific to the current session.`
+    : '';
+
   const agentGuidance = agentMode
     ? `\n\nAgent Tools Enabled:
 You have access to workspace tools: ${toolNames.join(', ')}.
 - Inspect files with read_file, search_code${activeEmbeddingModel ? ', or semantic_search (vector retrieval via the active embedding model)' : ''} before editing existing code.
 - Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
         memoryEnabled
-          ? '\n- Use memory_write to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
+          ? '\n- Use memory_write (or <foundry_memory title="..." scope="global|session">...</foundry_memory>) to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
           : ''
       }`
     : '';
@@ -391,7 +418,7 @@ You have access to workspace tools: ${toolNames.join(', ')}.
       ? `\n\n<compacted_history_summary>\nSummary of earlier turns in this session:\n${compactedSummary.trim()}\n</compacted_history_summary>`
       : '';
 
-  return `${STANDARD_ENGINEER_INTRO}
+  return `${STANDARD_ENGINEER_INTRO}${customInstructionsBlock}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 
@@ -418,7 +445,7 @@ exact lines to find
 =======
 replacement lines
 >>>>>>> REPLACE
-</foundry_patch>
+</foundry_patch>${memoryTagGuidance}
 
 Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".

@@ -17,6 +17,7 @@ import type {
   MemoryEntry,
   OllamaModelInfo,
   RunningOllamaModel,
+  WorkspaceFile,
 } from '../types/harness';
 import {
   deleteOllamaModel,
@@ -47,6 +48,8 @@ interface SettingsModalProps {
   models?: OllamaModelInfo[];
   memories?: MemoryEntry[];
   sessionId?: string;
+  workspaceFiles?: Record<string, WorkspaceFile>;
+  compactedSummary?: string;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -59,6 +62,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   models = [],
   memories = [],
   sessionId = '',
+  workspaceFiles = {},
+  compactedSummary,
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -134,13 +139,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const effectivePromptPreview = buildHarnessSystemPrompt(
     settings.systemPreset,
     settings.customSystemPrompt,
-    {},
+    workspaceFiles,
     settings.agentMode,
     {
       activeEmbeddingModel: resolvedEmbedding || undefined,
       memoryEnabled: settings.memoryEnabled,
       memories,
       sessionId,
+      compactedSummary,
     }
   );
 
@@ -851,7 +857,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Custom Instructions
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Override the default harness instructions with your own system prompt.
+                  Layer your own instructions on top of built-in tools, memory, and workspace context.
                 </div>
               </button>
             </div>
@@ -862,7 +868,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 rows={4}
                 value={settings.customSystemPrompt}
                 onChange={(e) => update('customSystemPrompt', e.target.value)}
-                placeholder="Write custom system instructions..."
+                placeholder="Add custom instructions layered on top of Foundry's built-in tools, memory, and workspace context..."
                 className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
             )}

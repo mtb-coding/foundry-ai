@@ -557,13 +557,24 @@ export async function runLiveOllamaAgentLoop(params: {
       throw new DOMException('Aborted', 'AbortError');
     }
 
+    const activeTools = AGENT_TOOL_DEFINITIONS.filter((tool) => {
+      if (!semanticSearch && tool.function.name === 'semantic_search') return false;
+      if (
+        !memoryActions &&
+        (tool.function.name === 'memory_read' ||
+          tool.function.name === 'memory_write' ||
+          tool.function.name === 'memory_delete')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
     const turnResult = await streamTurn({
       model,
       wireMessages,
       settings,
-      tools: semanticSearch
-        ? AGENT_TOOL_DEFINITIONS
-        : AGENT_TOOL_DEFINITIONS.filter((tool) => tool.function.name !== 'semantic_search'),
+      tools: activeTools,
       signal,
       onChunk: (accumulated, stats, thinking) => {
         if (stats) lastStats = stats;

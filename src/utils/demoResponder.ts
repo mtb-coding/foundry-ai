@@ -457,8 +457,23 @@ export async function streamDemoResponse(params: {
     /^(explain|where|how|find|what|which)\b/i.test(lower) &&
     !/\b(build|create|make|generate|patch|edit|add|fix|refine)\b/i.test(lower);
 
+  const rememberMatch = prompt.match(
+    /^(?:please\s+)?(?:remember(?:\s+that|\s+to)?|save(?:\s+this)?\s+to\s+memory(?:\s*:|\s+that)?)\s+(.+)/i
+  );
+
   // Demonstrate real multi-step tool calling + surgical patching when Agent Mode is enabled on existing files
-  if (
+  if (rememberMatch && rememberMatch[1]?.trim()) {
+    const fact = rememberMatch[1].trim().replace(/[.]+$/, '');
+    const isSession = /\b(this session|for now|temporarily)\b/i.test(lower);
+    const scope = isSession ? 'session' : 'global';
+    const rawTitle = fact.split(/\s+/).slice(0, 5).join(' ');
+    const title = rawTitle.charAt(0).toUpperCase() + rawTitle.slice(1);
+    fullResponse = `Saved to persistent ${scope} memory.
+
+<foundry_memory title="${title.replace(/"/g, "'")}" scope="${scope}">
+${fact}
+</foundry_memory>`;
+  } else if (
     agentMode &&
     hasKanban &&
     !isExplanatoryQuestion &&

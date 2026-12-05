@@ -28,11 +28,19 @@ export interface ParsedPatchOp {
   isStreaming: boolean;
 }
 
+export interface ParsedMemoryOp {
+  title: string;
+  content: string;
+  scope: 'global' | 'session';
+  isStreaming: boolean;
+}
+
 export type MessageSegment =
   | { kind: 'text'; text: string }
   | { kind: 'artifact'; artifact: ParsedArtifact }
   | { kind: 'file'; file: ParsedFileOp }
-  | { kind: 'patch'; patch: ParsedPatchOp };
+  | { kind: 'patch'; patch: ParsedPatchOp }
+  | { kind: 'memory'; memory: ParsedMemoryOp };
 
 export interface ParsedAssistantPayload {
   thinking: string | null;
@@ -41,6 +49,7 @@ export interface ParsedAssistantPayload {
   artifacts: ParsedArtifact[];
   files: ParsedFileOp[];
   patches: ParsedPatchOp[];
+  memories: ParsedMemoryOp[];
 }
 
 export interface WorkspaceFile {

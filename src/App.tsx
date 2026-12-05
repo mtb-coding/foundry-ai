@@ -286,6 +286,7 @@ export default function App() {
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const isResizingRef = useRef(false);
   const autoOpenedKeyRef = useRef<string | null>(null);
+  const appliedMemoryOpsRef = useRef<Set<string>>(new Set());
   const pendingCommandApprovalsRef = useRef<Record<string, (approved: boolean) => void>>({});
 
   // Sync theme class on <html>
@@ -1038,6 +1039,16 @@ export default function App() {
         };
       });
 
+      if (isFinal && settings.memoryEnabled && parsed.memories.length > 0) {
+        parsed.memories.forEach((mem, idx) => {
+          if (!mem.content.trim()) return;
+          const memKey = `${assistantMsgId}:${idx}:${mem.scope}:${mem.title}:${mem.content}`;
+          if (appliedMemoryOpsRef.current.has(memKey)) return;
+          appliedMemoryOpsRef.current.add(memKey);
+          memoryActions.write(mem.title, mem.content, mem.scope);
+        });
+      }
+
       if (Object.keys(patchUpdates).length > 0) {
         setAppliedPatchStatuses((prev) => ({ ...prev, ...patchUpdates }));
       }
@@ -1068,8 +1079,10 @@ export default function App() {
       }
     },
     [
+      memoryActions,
       settings.autoApplyFiles,
       settings.autoOpenArtifact,
+      settings.memoryEnabled,
       settings.requirePatchApproval,
       updateActiveSession,
     ]
@@ -1943,6 +1956,8 @@ export default function App() {
                         onApproveCommand={handleApproveCommand}
                         onEditAndRegenerate={handleEditAndRegenerate}
                         onForkFromMessage={handleForkFromMessage}
+                        memoryEnabled={settings.memoryEnabled}
+                        onOpenMemory={() => setMemoryOpen(true)}
                       />
                     );
                   })}
@@ -2167,6 +2182,8 @@ export default function App() {
         models={availableModels}
         memories={memories}
         sessionId={activeSession.id}
+        workspaceFiles={activeSession.files}
+        compactedSummary={activeSession.compactedSummary}
       />
 
       <MemoryModal

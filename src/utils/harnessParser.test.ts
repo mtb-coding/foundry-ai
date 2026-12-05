@@ -240,3 +240,101 @@ test('system prompt memory block is unchanged when memories fit', () => {
   );
   assert.doesNotMatch(prompt, /more saved memories/);
 });
+
+test('parseAssistantResponse extracts completed and streaming foundry_memory blocks', () => {
+  const raw = `I will remember that.
+
+<foundry_memory title="Package Manager" scope="global">
+Always use pnpm instead of npm.
+</foundry_memory>
+
+<foundry_memory title="Current Refactor" scope="session">
+Keep API routes under /api/v2.
+</foundry_memory>`;
+
+  const parsed = parseAssistantResponse(raw);
+  assert.equal(parsed.memories.length, 2);
+  assert.deepEqual(parsed.memories[0], {
+    title: 'Package Manager',
+    scope: 'global',
+    content: 'Always use pnpm instead of npm.',
+    isStreaming: false,
+  });
+  assert.deepEqual(parsed.memories[1], {
+    title: 'Current Refactor',
+    scope: 'session',
+    content: 'Keep API routes under /api/v2.',
+    isStreaming: false,
+  });
+  assert.equal(parsed.segments.filter((s) => s.kind === 'memory').length, 2);
+
+  const partial = `Saving...\n<foundry_memory title="Default Scope">\nPrefer strict mode`;
+  const streaming = parseAssistantResponse(partial);
+  assert.equal(streaming.memories.length, 1);
+  assert.equal(streaming.memories[0].scope, 'global');
+  assert.equal(streaming.memories[0].isStreaming, true);
+
+  const finalized = parseAssistantResponse(partial, { isFinal: true });
+  assert.equal(finalized.memories[0].isStreaming, false);
+});
+
+test('buildHarnessSystemPrompt layers custom instructions on top of built-in tools, memory, and context', () => {
+  const prompt = buildHarnessSystemPrompt(
+    'custom',
+    'Respond in concise bullet points and prefer Rust examples.',
+    {
+      'src/main.rs': {
+        path: 'src/main.rs',
+        content: 'fn main() {}',
+        language: 'rust',
+        updatedAt: 1,
+        createdBy: 'user',
+      },
+    },
+    true,
+    {
+      activeEmbeddingModel: 'nomic-embed-text:latest',
+      sessionId: 'sess-custom',
+      memoryEnabled: true,
+      memories: [
+        {
+          id: 'mem-1',
+          scope: 'global',
+          title: 'Package Manager',
+          content: 'Always use pnpm.',
+          createdAt: 1,
+          updatedAt: 2,
+          source: 'user',
+        },
+      ],
+      compactedSummary: 'Initialized Cargo workspace.',
+    }
+  );
+
+  assert.match(prompt, /<custom_instructions>/);
+  assert.match(prompt, /Respond in concise bullet points and prefer Rust examples\./);
+  assert.match(prompt, /<artifact/);
+  assert.match(prompt, /<foundry_file/);
+  assert.match(prompt, /<foundry_patch/);
+  assert.match(prompt, /<foundry_memory/);
+  assert.match(prompt, /Agent Tools Enabled:/);
+  assert.match(prompt, /semantic_search \(embedding model: nomic-embed-text:latest\)/);
+  assert.match(prompt, /<persistent_memory>/);
+  assert.match(prompt, /Always use pnpm\./);
+  assert.match(prompt, /<compacted_history_summary>/);
+  assert.match(prompt, /Initialized Cargo workspace\./);
+  assert.match(prompt, /src\/main\.rs/);
+});
+
+test('buildHarnessSystemPrompt includes foundry_memory syntax when Agent Mode is off and omits it when memory is disabled', () => {
+  const chatWithMemory = buildHarnessSystemPrompt('standard', '', {}, false, {
+    memoryEnabled: true,
+  });
+  assert.match(chatWithMemory, /<foundry_memory title="Short Title" scope="global">/);
+
+  const chatWithoutMemory = buildHarnessSystemPrompt('standard', '', {}, false, {
+    memoryEnabled: false,
+  });
+  assert.doesNotMatch(chatWithoutMemory, /<foundry_memory/);
+});
+
