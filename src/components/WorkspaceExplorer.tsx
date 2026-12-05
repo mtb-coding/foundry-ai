@@ -5,7 +5,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Database,
   Download,
+  Eye,
   FileCode2,
   FileDiff,
   FilePlus,
@@ -15,15 +17,24 @@ import {
   HardDrive,
   Paperclip,
   RefreshCw,
+  Search,
   Trash2,
   Unlink,
   Upload,
 } from 'lucide-react';
 import JSZip from 'jszip';
-import type { WorkspaceFile } from '../types/harness';
+import type { OllamaModelInfo, WorkspaceFile } from '../types/harness';
+import {
+  isLikelyEmbeddingModel,
+  type SemanticSearchHit,
+  type WorkspaceVectorIndex,
+} from '../utils/embeddings';
 import { buildFileTree, computeLineDiff, type FileTreeNode } from '../utils/workspaceTree';
 import { inferLanguageFromPath } from '../utils/harnessParser';
+import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import { CodeEditor } from './CodeEditor';
+import { InlineRenderablePreview } from './InlineRenderablePreview';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface WorkspaceExplorerProps {
   files: Record<string, WorkspaceFile>;
@@ -39,6 +50,17 @@ interface WorkspaceExplorerProps {
     directory: string
   ) => Promise<{ ok: boolean; error?: string; count?: number }>;
   onUnbindDisk?: () => void;
+  models?: OllamaModelInfo[];
+  configuredEmbeddingModel?: string;
+  activeEmbeddingModel?: string;
+  onSelectEmbeddingModel?: (model: string) => void;
+  vectorIndex?: WorkspaceVectorIndex | null;
+  indexFresh?: boolean;
+  isIndexing?: boolean;
+  indexProgress?: { done: number; total: number } | null;
+  indexError?: string | null;
+  onReindexWorkspace?: () => Promise<WorkspaceVectorIndex | null> | void;
+  onSemanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
 }
 
 export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
@@ -53,21 +75,38 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   diskRoot,
   onBindDiskDirectory,
   onUnbindDisk,
+  models = [],
+  configuredEmbeddingModel = 'auto',
+  activeEmbeddingModel = '',
+  onSelectEmbeddingModel,
+  vectorIndex = null,
+  indexFresh = false,
+  isIndexing = false,
+  indexProgress = null,
+  indexError = null,
+  onReindexWorkspace,
+  onSemanticSearch,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({ src: true });
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
-  const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
+  const [editorMode, setEditorMode] = useState<'edit' | 'preview' | 'diff'>('edit');
   const [copied, setCopied] = useState(false);
   const [bindPanelOpen, setBindPanelOpen] = useState(false);
   const [bindInput, setBindInput] = useState(diskRoot || '');
   const [bindBusy, setBindBusy] = useState(false);
   const [bindStatus, setBindStatus] = useState<string | null>(null);
+  const [semanticOpen, setSemanticOpen] = useState(false);
+  const [semanticQuery, setSemanticQuery] = useState('');
+  const [semanticSearching, setSemanticSearching] = useState(false);
+  const [semanticHits, setSemanticHits] = useState<SemanticSearchHit[] | null>(null);
+  const [semanticSearchError, setSemanticSearchError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const tree = useMemo(() => buildFileTree(files), [files]);
   const fileCount = Object.keys(files).length;
   const activeFile = selectedPath ? files[selectedPath] || null : null;
+  const activeRenderableKind = activeFile ? getRenderableKindFromPath(activeFile.path) : null;
 
   const toggleFolder = (folderPath: string) => {
     setExpandedFolders((prev) => ({ ...prev, [folderPath]: !(prev[folderPath] ?? true) }));
@@ -141,6 +180,30 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
+
+  const handleSemanticSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSemanticSearch || !semanticQuery.trim() || semanticSearching) return;
+    setSemanticSearching(true);
+    setSemanticSearchError(null);
+    try {
+      const hits = await onSemanticSearch(semanticQuery.trim(), 6);
+      setSemanticHits(hits);
+    } catch (err) {
+      setSemanticSearchError(err instanceof Error ? err.message : 'Semantic search failed');
+    } finally {
+      setSemanticSearching(false);
+    }
+  };
+
+  const embeddingModels = useMemo(
+    () => models.filter((m) => m.isEmbedding || isLikelyEmbeddingModel(m.name, m.family)),
+    [models]
+  );
+  const nonEmbeddingModels = useMemo(
+    () => models.filter((m) => !(m.isEmbedding || isLikelyEmbeddingModel(m.name, m.family))),
+    [models]
+  );
 
   const renderNode = (node: FileTreeNode, depth = 0): React.ReactNode => {
     if (node.kind === 'folder') {
@@ -233,6 +296,21 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               }
             }}
           />
+          {onSemanticSearch && (
+            <button
+              type="button"
+              onClick={() => setSemanticOpen((v) => !v)}
+              aria-expanded={semanticOpen}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                semanticOpen
+                  ? 'border-blue-500/50 bg-blue-500/12 text-blue-600 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5" />
+              Semantic
+            </button>
+          )}
           {onBindDiskDirectory && (
             <button
               type="button"
@@ -276,6 +354,134 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           )}
         </div>
       </div>
+
+      {/* Semantic Search & Embedding Index Drawer */}
+      {semanticOpen && onSemanticSearch && (
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0F1219] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {onSelectEmbeddingModel && (
+                <select
+                  aria-label="Workspace embedding model"
+                  value={configuredEmbeddingModel}
+                  onChange={(e) => onSelectEmbeddingModel(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-800 dark:text-slate-200 max-w-[240px] truncate"
+                >
+                  <option value="auto">
+                    Auto ({activeEmbeddingModel || 'no embedding model'})
+                  </option>
+                  <option value="disabled">Disabled</option>
+                  {embeddingModels.length > 0 && (
+                    <optgroup label="Embedding Models">
+                      {embeddingModels.map((m) => (
+                        <option key={m.name} value={m.name}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {nonEmbeddingModels.length > 0 && (
+                    <optgroup label="Other Installed Models">
+                      {nonEmbeddingModels.map((m) => (
+                        <option key={m.name} value={m.name}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              )}
+
+              {onReindexWorkspace && (
+                <button
+                  type="button"
+                  disabled={isIndexing || !activeEmbeddingModel || fileCount === 0}
+                  onClick={() => onReindexWorkspace()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-blue-500 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isIndexing ? 'animate-spin' : ''}`} />
+                  {isIndexing
+                    ? `Indexing ${indexProgress ? `${indexProgress.done}/${indexProgress.total}` : '...'}`
+                    : indexFresh && vectorIndex
+                    ? 'Re-index'
+                    : 'Index Workspace'}
+                </button>
+              )}
+            </div>
+
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+              {!activeEmbeddingModel
+                ? 'Select an embedding model'
+                : vectorIndex
+                ? `${vectorIndex.entries.length} ${vectorIndex.entries.length === 1 ? 'chunk' : 'chunks'} · ${vectorIndex.dimensions}d${indexFresh ? ' · Ready' : ' · Needs re-index'}`
+                : fileCount === 0
+                ? 'No files to index'
+                : 'Not indexed yet'}
+            </div>
+          </div>
+
+          <form onSubmit={handleSemanticSubmit} className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                aria-label="Semantic workspace search"
+                value={semanticQuery}
+                onChange={(e) => setSemanticQuery(e.target.value)}
+                placeholder="Search workspace by meaning (e.g. task priority types, oscillator frequency)..."
+                disabled={!activeEmbeddingModel || fileCount === 0}
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!activeEmbeddingModel || !semanticQuery.trim() || semanticSearching || fileCount === 0}
+              className="px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white whitespace-nowrap"
+            >
+              {semanticSearching ? 'Searching...' : 'Search'}
+            </button>
+          </form>
+
+          {(indexError || semanticSearchError) && (
+            <div className="text-xs font-mono text-red-500">
+              {indexError || semanticSearchError}
+            </div>
+          )}
+
+          {semanticHits !== null && (
+            <div className="max-h-40 overflow-y-auto space-y-1 pt-0.5">
+              {semanticHits.length === 0 ? (
+                <div className="text-xs text-slate-500 py-1">
+                  No matching semantic chunks found.
+                </div>
+              ) : (
+                semanticHits.map((hit, idx) => (
+                  <button
+                    key={`${hit.path}-${hit.startLine}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      onSelectPath(hit.path);
+                      setEditorMode('edit');
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141821] hover:border-blue-500/60 transition-colors flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {hit.path}:{hit.startLine}-{hit.endLine}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {hit.snippet}
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
+                      {Math.round(hit.score * 100)}%
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Local Disk Sync Panel / Active Link Banner */}
       {(bindPanelOpen || diskRoot || bindStatus) && onBindDiskDirectory && (
@@ -381,7 +587,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {activeFile.previousContent !== undefined && (
+                  {(activeRenderableKind || activeFile.previousContent !== undefined) && (
                     <div className="inline-flex p-0.5 rounded-md bg-slate-100 dark:bg-[#171B24] mr-1">
                       <button
                         type="button"
@@ -394,18 +600,34 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                       >
                         Editor
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditorMode('diff')}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded ${
-                          editorMode === 'diff'
-                            ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                            : 'text-slate-500'
-                        }`}
-                      >
-                        <FileDiff className="w-3 h-3" />
-                        Diff
-                      </button>
+                      {activeRenderableKind && (
+                        <button
+                          type="button"
+                          onClick={() => setEditorMode('preview')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded ${
+                            editorMode === 'preview'
+                              ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3" />
+                          Preview
+                        </button>
+                      )}
+                      {activeFile.previousContent !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => setEditorMode('diff')}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded ${
+                            editorMode === 'diff'
+                              ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          <FileDiff className="w-3 h-3" />
+                          Diff
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -437,7 +659,24 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                 </div>
               </div>
 
-              {editorMode === 'diff' && activeFile.previousContent !== undefined ? (
+              {editorMode === 'preview' && activeRenderableKind ? (
+                activeRenderableKind === 'markdown' ? (
+                  <div className="flex-1 overflow-auto p-6 bg-white dark:bg-[#0D1016]">
+                    <div className="max-w-2xl mx-auto">
+                      <MarkdownRenderer text={activeFile.content} theme={theme} />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex-1 min-h-0 overflow-auto">
+                    <InlineRenderablePreview
+                      kind={activeRenderableKind}
+                      content={activeFile.content}
+                      title={activeFile.path}
+                      theme={theme}
+                    />
+                  </div>
+                )
+              ) : editorMode === 'diff' && activeFile.previousContent !== undefined ? (
                 <div className="flex-1 overflow-auto p-4 font-mono text-[12.5px] leading-6">
                   {diffLines.map((line, idx) => (
                     <div

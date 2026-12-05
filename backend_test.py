@@ -37,7 +37,20 @@ class FakeOllamaHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_POST(self) -> None:
-        if self.path == "/api/chat":
+        if self.path == "/api/embed":
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads((self.rfile.read(length) if length > 0 else b"{}").decode("utf-8"))
+            inputs = body.get("input", [])
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            vectors = [[0.25, 0.5, 0.75] for _ in inputs]
+            data = json.dumps({"model": body.get("model", "nomic-embed-text"), "embeddings": vectors}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif self.path == "/api/chat":
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.end_headers()
@@ -72,6 +85,20 @@ class BackendTest(unittest.TestCase):
             with urllib.request.urlopen(ps_req, timeout=3) as ps_res:
                 ps_data = json.loads(ps_res.read().decode("utf-8"))
             self.assertEqual(ps_data["models"][0]["size_vram"], 4000)
+
+            embed_req = urllib.request.Request(
+                f"http://127.0.0.1:{proxy_port}/api/ollama/embed",
+                data=json.dumps({"model": "nomic-embed-text", "input": ["hello", "world"]}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "x-ollama-url": f"http://127.0.0.1:{ollama_port}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(embed_req, timeout=3) as emb_res:
+                emb_data = json.loads(emb_res.read().decode("utf-8"))
+            self.assertEqual(len(emb_data["embeddings"]), 2)
+            self.assertEqual(emb_data["embeddings"][0], [0.25, 0.5, 0.75])
 
             with tempfile.TemporaryDirectory() as ws:
                 write_req = urllib.request.Request(

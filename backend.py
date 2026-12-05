@@ -156,6 +156,10 @@ class FoundryHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/ollama/show":
             self._handle_ollama_forward("/api/show", "POST")
+        elif parsed.path == "/api/ollama/embed":
+            self._handle_ollama_forward("/api/embed", "POST", timeout=60.0)
+        elif parsed.path == "/api/ollama/embeddings":
+            self._handle_ollama_forward("/api/embeddings", "POST", timeout=60.0)
         elif parsed.path == "/api/ollama/unload":
             self._handle_ollama_unload()
         elif parsed.path == "/api/ollama/delete":
@@ -254,7 +258,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
         except Exception as err:
             self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(err)})
 
-    def _handle_ollama_forward(self, upstream_path: str, method: str) -> None:
+    def _handle_ollama_forward(self, upstream_path: str, method: str, timeout: float = 10.0) -> None:
         base = self._get_ollama_base()
         if not base:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Ollama URL"})
@@ -268,7 +272,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
             method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=10.0) as res:
+            with urllib.request.urlopen(req, timeout=timeout) as res:
                 raw = res.read() or b"{}"
                 self.send_response(res.status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")

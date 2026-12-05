@@ -98,17 +98,45 @@ test('inferLanguageFromPath and estimateTokens behave deterministically', () => 
   assert.ok(estimateTokens('hello world test string') > 3);
 });
 
-test('buildHarnessSystemPrompt includes workspace files summary', () => {
-  const prompt = buildHarnessSystemPrompt('vibe_coder', '', {
-    'src/App.tsx': {
-      path: 'src/App.tsx',
-      content: 'export default function App() {}',
-      language: 'tsx',
-      updatedAt: 1,
-      createdBy: 'user',
+test('buildHarnessSystemPrompt includes workspace files, embedding tool, memories, and compaction summary cleanly', () => {
+  const prompt = buildHarnessSystemPrompt(
+    'standard',
+    '',
+    {
+      'src/App.tsx': {
+        path: 'src/App.tsx',
+        content: 'export default function App() {}',
+        language: 'tsx',
+        updatedAt: 1,
+        createdBy: 'user',
+      },
     },
-  });
+    true,
+    {
+      activeEmbeddingModel: 'nomic-embed-text:latest',
+      sessionId: 'sess-1',
+      memoryEnabled: true,
+      memories: [
+        {
+          id: 'mem-1',
+          scope: 'global',
+          title: 'Style Guide',
+          content: 'Use strict TypeScript types.',
+          createdAt: 1,
+          updatedAt: 2,
+          source: 'user',
+        },
+      ],
+      compactedSummary: 'User set up Vite + Tailwind project.',
+    }
+  );
   assert.match(prompt, /src\/App\.tsx/);
   assert.match(prompt, /<artifact/);
   assert.match(prompt, /<foundry_file/);
+  assert.match(prompt, /semantic_search \(embedding model: nomic-embed-text:latest\)/);
+  assert.match(prompt, /<persistent_memory>/);
+  assert.match(prompt, /Style Guide/);
+  assert.match(prompt, /<compacted_history_summary>/);
+  assert.doesNotMatch(prompt, /vibe-code/i);
 });
+

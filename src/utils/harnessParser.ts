@@ -1,5 +1,6 @@
 import type {
   ArtifactType,
+  MemoryEntry,
   MessageSegment,
   ParsedArtifact,
   ParsedAssistantPayload,
@@ -8,6 +9,7 @@ import type {
   SystemPreset,
   WorkspaceFile,
 } from '../types/harness';
+import { formatMemoriesForSystemPrompt } from './memoryStore';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
 export function inferLanguageFromPath(filePath: string): string {
@@ -287,26 +289,36 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 3.8));
 }
 
+export interface HarnessPromptOptions {
+  activeEmbeddingModel?: string;
+  memories?: MemoryEntry[];
+  sessionId?: string;
+  compactedSummary?: string;
+  memoryEnabled?: boolean;
+}
+
+export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer working inside Foundry, a local development workspace.
+Be direct, concise, and technical. Never ask the user to choose between brainstormed themes or concepts, never invent startup/marketing branding unless requested, and never summarize features instead of writing code.
+When the user asks you to build, modify, or fix software, start implementing immediately using workspace tools or <artifact> / <foundry_file> / <foundry_patch> blocks. If minor details are unspecified, choose sensible engineering defaults and produce complete, runnable code.`;
+
 export function buildHarnessSystemPrompt(
   preset: SystemPreset,
   customPrompt: string,
   workspaceFiles: Record<string, WorkspaceFile>,
-  agentMode = false
+  agentMode = false,
+  options: HarnessPromptOptions = {}
 ): string {
   if (preset === 'custom' && customPrompt.trim()) {
     return customPrompt.trim();
   }
 
-  const presetIntro: Record<Exclude<SystemPreset, 'custom'>, string> = {
-    vibe_coder:
-      'You are an elite product engineer and creative technologist helping the user vibe-code software quickly, cleanly, and iteratively.',
-    architect:
-      'You are a principal systems architect focused on modular TypeScript, clear boundaries, reliability, and maintainable multi-file engineering.',
-    ui_designer:
-      'You are a staff design engineer obsessed with typography, clean spacing, accessible controls, and high-craft interactive interfaces.',
-    reviewer:
-      'You are a rigorous senior code reviewer identifying edge cases, bugs, security gaps, and concrete refactoring patches.',
-  };
+  const {
+    activeEmbeddingModel,
+    memories = [],
+    sessionId = '',
+    compactedSummary,
+    memoryEnabled = true,
+  } = options;
 
   const fileList = Object.keys(workspaceFiles).sort();
   const workspaceSummary =
@@ -314,15 +326,39 @@ export function buildHarnessSystemPrompt(
       ? `\n\nCurrent workspace files (${fileList.length}):\n${fileList.map((f) => `- ${f}`).join('\n')}`
       : '\n\nThe workspace currently has no files yet.';
 
-  const intro = preset === 'custom' ? presetIntro.vibe_coder : presetIntro[preset];
+  const toolNames = [
+    'list_files',
+    'read_file',
+    'search_code',
+    ...(activeEmbeddingModel ? [`semantic_search (embedding model: ${activeEmbeddingModel})`] : []),
+    'write_file',
+    'patch_file',
+    'run_command',
+    ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
+  ];
 
   const agentGuidance = agentMode
     ? `\n\nAgent Tools Enabled:
-You have access to workspace tools: list_files, read_file, search_code, write_file, patch_file, and run_command.
-Prefer read_file / search_code before editing existing files, and prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire large files.`
+You have access to workspace tools: ${toolNames.join(', ')}.
+- Inspect files with read_file, search_code${activeEmbeddingModel ? ', or semantic_search (vector retrieval via the active embedding model)' : ''} before editing existing code.
+- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.${
+        memoryEnabled
+          ? '\n- Use memory_write to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
+          : ''
+      }`
     : '';
 
-  return `${intro}
+  const memoryBlock =
+    memoryEnabled && memories.length > 0
+      ? `\n\n${formatMemoriesForSystemPrompt(memories, sessionId)}`
+      : '';
+
+  const compactionBlock =
+    compactedSummary && compactedSummary.trim()
+      ? `\n\n<compacted_history_summary>\nSummary of earlier turns in this session:\n${compactedSummary.trim()}\n</compacted_history_summary>`
+      : '';
+
+  return `${STANDARD_ENGINEER_INTRO}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 
@@ -353,5 +389,5 @@ replacement lines
 
 Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
-- Keep prose concise and focus on clear explanations of what you built or changed.${agentGuidance}${workspaceSummary}`;
+- Keep prose concise and focus strictly on technical changes or answers.${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
 }

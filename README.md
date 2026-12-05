@@ -16,6 +16,8 @@ ollama pull qwen2.5-coder:7b
 # or larger / reasoning models:
 ollama pull qwen2.5-coder:32b
 ollama pull deepseek-r1:14b
+# optional embedding model for semantic search & RAG:
+ollama pull nomic-embed-text
 ```
 
 ---
@@ -70,7 +72,7 @@ npm run dev
   - Change the Ollama endpoint URL or switch between **Server Proxy (`/api/ollama`)** and **Direct Browser Fetch** (direct fetch requires `OLLAMA_ORIGINS="*" ollama serve`).
   - **Pull** new models from the Ollama library with live progress.
   - **Monitor VRAM (`/api/ps`)** and **Unload** models from GPU memory or delete unused local models.
-  - Tune `Temperature`, `Top P`, `num_ctx`, `Max Output Tokens`, and system harness personas (**Vibe Coder**, **Systems Architect**, **UI Designer**, **Code Reviewer**, or **Custom**).
+  - Tune `Temperature`, `Top P`, `num_ctx`, `Max Output Tokens`, auto context compaction, persistent memory, and inspect or customize **System Instructions** directly.
 
 > **Note:** Demo Mode provides deterministic offline previews for testing the UI without Ollama running.
 
@@ -83,9 +85,11 @@ Toggle **Agent** in the prompt composer (enabled by default) to let your model i
 - **`list_files`**: Browse files in the workspace.
 - **`read_file`**: Read line-numbered source slices.
 - **`search_code`**: Search across workspace files for symbols or patterns.
+- **`semantic_search`**: Search indexed workspace files by natural language meaning using your selected Ollama embedding model.
 - **`write_file`**: Create new files cleanly.
 - **`patch_file`**: Apply targeted search-and-replace edits.
 - **`run_command`**: Execute shell commands (tests, Python scripts, linters) inside your linked folder or sandbox.
+- **`memory_read` / `memory_write` / `memory_delete`**: Read, save, and manage persistent cross-session facts and project conventions.
 
 An **Agent Tool Steps** timeline appears inside the assistant message showing arguments, execution duration, and stdout/stderr. When **Require approval before executing shell commands** is enabled in Engine Settings, commands pause with **Run Command** and **Reject** buttons before running.
 
@@ -119,25 +123,28 @@ Open the **Files** tab in the Studio pane to manage project files:
 
 - **CodeMirror 6 Editor**: Syntax-highlighted editing for TypeScript, TSX, JavaScript, Python, HTML, CSS, JSON, and Markdown, plus a **Diff** view comparing against previous versions.
 - **Link Local Folder**: Click **Link Folder** and enter an absolute path (e.g., `D:\Projects\my-app` or `/home/user/project`) to load files from disk. Edits, model writes, surgical patches, and file deletes sync back to that directory (with strict path-containment safety).
+- **Semantic Search & Embeddings (RAG)**: Open **Semantic** inside **Files** (or **Engine Settings**) to choose any installed Ollama embedding model (`nomic-embed-text`, `mxbai-embed-large`, `bge-m3`, etc.), index workspace files incrementally, search your codebase by natural language meaning, and auto-inject top matching code chunks into prompts as well as expose `semantic_search` to the running coding model.
 - **Import & Export**: Drag-and-drop files/folders onto the composer, upload individual files, or export the workspace as `foundry-workspace.zip`.
 
 ---
 
-### 6. Context, Branching & Keyboard Shortcuts
+### 6. Context Compaction, Persistent Memory & Shortcuts
 
+- **Auto Context Compaction**: When conversation history approaches `num_ctx` (configurable at 60%, 72%, or 85%), Foundry automatically summarizes older turns into a compact technical state block while keeping recent turns verbatim. You can also trigger **Compact Context** manually above the composer or inspect/reset the summary banner at the top of chat.
+- **Cross-Session Model Memory**: Click **Memory** in the left sidebar to save `global` (all sessions) or `session`-scoped conventions. Active memories are automatically injected into the system prompt and accessible to the coding model via `memory_read`, `memory_write`, and `memory_delete`.
 - **`@` File Mentions**: Type `@` in the prompt box to fuzzy-search and attach workspace files directly to your turn.
 - **Multimodal Vision**: Drop, paste, or upload images when using vision-capable Ollama models (e.g., `gemma3`, `llava`, `qwen2.5vl`).
 - **Edit & Branch Conversations**: Hover any user prompt and click **Edit** (save & regenerate from that turn) or **Branch** (clone history and workspace files into a new session).
-- **Command Palette (`Ctrl+K` / `Cmd+K`)**: Quickly switch models, open files or artifacts, toggle Agent Mode, switch themes, or open Engine Settings.
+- **Command Palette (`Ctrl+K` / `Cmd+K`)**: Quickly switch models, open files/artifacts/memory, compact context, toggle Agent Mode, switch themes, or open Engine Settings.
 - **`Enter` / `Shift+Enter`**: Send prompt / insert newline.
 
 ---
 
 ## Running Tests
 
-Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent tool runner):
+Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent tool runner, renderables, embeddings, context compaction, persistent memory):
 ```bash
-npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts
+npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts
 ```
 
 Python backend tests (Ollama proxy endpoints, path containment, workspace write/exec):

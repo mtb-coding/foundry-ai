@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Database,
   FileCode2,
   FileDiff,
   FileText,
@@ -28,10 +29,13 @@ import type {
 } from '../types/harness';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
+import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { InlineRenderablePreview } from './InlineRenderablePreview';
 
 interface ChatMessageCardProps {
   message: ChatMessage;
+  theme?: 'dark' | 'light';
   isStreaming?: boolean;
   activeArtifactId: string | null;
   appliedFiles: Record<string, { content: string; previousContent?: string }>;
@@ -58,6 +62,7 @@ function summarizeStepArgs(step: AgentToolStep): string {
 
 export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   message,
+  theme = 'dark',
   isStreaming = false,
   activeArtifactId,
   appliedFiles,
@@ -74,6 +79,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
 }) => {
   const [thinkExpanded, setThinkExpanded] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(false);
+  const [ragExpanded, setRagExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(message.content);
 
@@ -237,6 +243,55 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         )}
       </div>
 
+      {/* Semantic RAG Context Disclosure */}
+      {message.ragHits && message.ragHits.length > 0 && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
+          <button
+            type="button"
+            onClick={() => setRagExpanded((v) => !v)}
+            aria-expanded={ragExpanded}
+            className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <Database className="w-3.5 h-3.5 text-blue-500" />
+              <span>
+                Semantic Context · {message.ragHits.length} chunk{message.ragHits.length === 1 ? '' : 's'}
+              </span>
+              {message.ragModel && (
+                <span className="text-[11px] font-mono text-slate-400">
+                  ({message.ragModel})
+                </span>
+              )}
+            </span>
+            {ragExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            )}
+          </button>
+
+          {ragExpanded && (
+            <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-1.5">
+              {message.ragHits.map((hit, idx) => (
+                <button
+                  key={`${hit.path}-${hit.startLine}-${idx}`}
+                  type="button"
+                  onClick={() => onOpenFilePath?.(hit.path)}
+                  className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] hover:border-blue-500/50 text-xs transition-colors"
+                >
+                  <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                    {hit.path}:{hit.startLine}-{hit.endLine}
+                  </span>
+                  <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
+                    {Math.round(hit.score * 100)}%
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Agent Tool Execution Timeline */}
       {steps.length > 0 && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
@@ -382,44 +437,63 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       <div className="space-y-3">
         {parsed.segments.map((seg, i) => {
           if (seg.kind === 'text') {
-            return <MarkdownRenderer key={i} text={seg.text} />;
+            return <MarkdownRenderer key={i} text={seg.text} theme={theme} />;
           }
 
           if (seg.kind === 'artifact') {
             const art = seg.artifact;
             const isActive = activeArtifactId === art.id;
             const lineCount = art.content.split('\n').length;
+            const showInlineArtifact =
+              !art.isStreaming && (art.type === 'svg' || art.type === 'mermaid');
+
             return (
-              <button
+              <div
                 key={`${art.id}-${i}`}
-                type="button"
-                onClick={() => onOpenArtifact(art)}
-                className={`w-full text-left flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-colors ${
+                className={`rounded-xl border overflow-hidden transition-colors ${
                   isActive
                     ? 'border-blue-500/60 bg-blue-500/8 dark:bg-blue-500/10'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13161E] hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1B202C] border border-slate-200 dark:border-slate-700/80 flex items-center justify-center shrink-0">
-                    <Layers className="w-4 h-4 text-blue-500" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                      {art.title}
+                <button
+                  type="button"
+                  onClick={() => onOpenArtifact(art)}
+                  className="w-full text-left flex items-center justify-between gap-3 p-3.5"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1B202C] border border-slate-200 dark:border-slate-700/80 flex items-center justify-center shrink-0">
+                      <Layers className="w-4 h-4 text-blue-500" />
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 font-mono tabular-nums">
-                      <span>{art.type === 'react' ? 'React Component' : art.type.toUpperCase()}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{art.isStreaming ? 'Streaming...' : `${lineCount} lines`}</span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {art.title}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 font-mono tabular-nums">
+                        <span>{art.type === 'react' ? 'React Component' : art.type.toUpperCase()}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{art.isStreaming ? 'Streaming...' : `${lineCount} lines`}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
-                  {isActive ? 'Viewing' : 'Open Studio'}
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </span>
-              </button>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
+                    {isActive ? 'Viewing' : 'Open Studio'}
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+
+                {showInlineArtifact && (
+                  <div className="border-t border-slate-200 dark:border-slate-800">
+                    <InlineRenderablePreview
+                      kind={art.type === 'svg' ? 'svg' : 'mermaid'}
+                      content={art.content}
+                      title={art.title}
+                      theme={theme}
+                      compact
+                    />
+                  </div>
+                )}
+              </div>
             );
           }
 
@@ -428,52 +502,71 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             const existing = appliedFiles[fileOp.path];
             const isApplied = existing && existing.content === fileOp.content;
             const lineCount = fileOp.content.split('\n').length;
+            const renderableKind = !fileOp.isStreaming
+              ? getRenderableKindFromPath(fileOp.path)
+              : null;
+            const showInlineFile =
+              renderableKind === 'svg' || renderableKind === 'mermaid' || renderableKind === 'csv';
 
             return (
               <div
                 key={`${fileOp.path}-${i}`}
-                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B]"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B] overflow-hidden"
               >
-                <button
-                  type="button"
-                  onClick={() => onOpenFile(fileOp)}
-                  className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80 transition-opacity"
-                >
-                  <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
-                      {fileOp.path}
-                    </div>
-                    <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                      {fileOp.isStreaming ? 'Writing...' : `${lineCount} lines · ${fileOp.language}`}
-                    </div>
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <button
                     type="button"
                     onClick={() => onOpenFile(fileOp)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                    className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80 transition-opacity"
                   >
-                    <Code2 className="w-3.5 h-3.5" />
-                    Inspect
+                    <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {fileOp.path}
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                        {fileOp.isStreaming ? 'Writing...' : `${lineCount} lines · ${fileOp.language}`}
+                      </div>
+                    </div>
                   </button>
-                  {!fileOp.isStreaming && (
+
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onApplyFile(fileOp)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                        isApplied
-                          ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
-                          : 'bg-blue-600 hover:bg-blue-500 text-white'
-                      }`}
+                      onClick={() => onOpenFile(fileOp)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
                     >
-                      {isApplied && <Check className="w-3 h-3" />}
-                      {isApplied ? 'Synced' : 'Apply'}
+                      <Code2 className="w-3.5 h-3.5" />
+                      Inspect
                     </button>
-                  )}
+                    {!fileOp.isStreaming && (
+                      <button
+                        type="button"
+                        onClick={() => onApplyFile(fileOp)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                          isApplied
+                            ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                            : 'bg-blue-600 hover:bg-blue-500 text-white'
+                        }`}
+                      >
+                        {isApplied && <Check className="w-3 h-3" />}
+                        {isApplied ? 'Synced' : 'Apply'}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {showInlineFile && renderableKind && (
+                  <div className="border-t border-slate-200 dark:border-slate-800">
+                    <InlineRenderablePreview
+                      kind={renderableKind}
+                      content={fileOp.content}
+                      title={fileOp.path}
+                      theme={theme}
+                      compact
+                    />
+                  </div>
+                )}
               </div>
             );
           }

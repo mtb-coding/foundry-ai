@@ -60,3 +60,82 @@ test('executeWorkspaceTool respects command approval rejection', async () => {
   );
   assert.equal(res.status, 'rejected');
 });
+
+test('executeWorkspaceTool runs semantic_search when semanticSearch callback is provided', async () => {
+  const res = await executeWorkspaceTool(
+    'semantic_search',
+    { query: 'add numbers', top_k: 2 },
+    {
+      files: {},
+      onUpsertFile: () => {},
+      semanticSearch: async () => [
+        {
+          path: 'src/calc.ts',
+          startLine: 1,
+          endLine: 3,
+          score: 0.92,
+          snippet: 'export function add',
+          text: 'export function add(a: number, b: number) { return a + b; }',
+        },
+      ],
+    }
+  );
+  assert.equal(res.status, 'completed');
+  assert.match(res.output, /src\/calc\.ts:1-3 \(92%\)/);
+});
+
+test('executeWorkspaceTool handles memory_write, memory_read, and memory_delete', async () => {
+  const store: import('../types/harness').MemoryEntry[] = [];
+  const memoryActions = {
+    read: (query?: string) =>
+      query
+        ? store.filter((m) =>
+            `${m.title} ${m.content}`.toLowerCase().includes(query.toLowerCase())
+          )
+        : store,
+    write: (title: string, content: string, scope: 'global' | 'session') => {
+      const entry: import('../types/harness').MemoryEntry = {
+        id: `mem-${store.length + 1}`,
+        scope,
+        title,
+        content,
+        createdAt: 1,
+        updatedAt: 1,
+        source: 'model',
+      };
+      store.push(entry);
+      return entry;
+    },
+    remove: (target: string) => {
+      const idx = store.findIndex((m) => m.id === target || m.title === target);
+      if (idx === -1) return false;
+      store.splice(idx, 1);
+      return true;
+    },
+  };
+
+  const writeRes = await executeWorkspaceTool(
+    'memory_write',
+    { title: 'Test Framework', content: 'Always use node:test', scope: 'global' },
+    { files: {}, onUpsertFile: () => {}, memoryActions }
+  );
+  assert.equal(writeRes.status, 'completed');
+  assert.match(writeRes.output, /Saved global memory/);
+
+  const readRes = await executeWorkspaceTool(
+    'memory_read',
+    { query: 'node:test' },
+    { files: {}, onUpsertFile: () => {}, memoryActions }
+  );
+  assert.equal(readRes.status, 'completed');
+  assert.match(readRes.output, /Test Framework/);
+
+  const delRes = await executeWorkspaceTool(
+    'memory_delete',
+    { target: 'Test Framework' },
+    { files: {}, onUpsertFile: () => {}, memoryActions }
+  );
+  assert.equal(delRes.status, 'completed');
+  assert.equal(store.length, 0);
+});
+

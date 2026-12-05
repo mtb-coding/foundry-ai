@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   GenerationStats,
   OllamaModelInfo,
+  RagChunkHit,
   WorkspaceFile,
 } from '../types/harness';
 import { estimateTokens } from './harnessParser';
@@ -47,6 +48,33 @@ export const DEMO_LOCAL_MODELS: OllamaModelInfo[] = [
     isVision: true,
     isReasoning: false,
     contextLength: 131072,
+  },
+  {
+    name: 'nomic-embed-text:latest',
+    sizeBytes: 274302450,
+    parameterSize: '137M',
+    quantization: 'F16',
+    family: 'nomic-bert',
+    isEmbedding: true,
+    contextLength: 8192,
+  },
+  {
+    name: 'mxbai-embed-large:latest',
+    sizeBytes: 669615493,
+    parameterSize: '335M',
+    quantization: 'F16',
+    family: 'bert',
+    isEmbedding: true,
+    contextLength: 512,
+  },
+  {
+    name: 'bge-m3:latest',
+    sizeBytes: 1157627904,
+    parameterSize: '567M',
+    quantization: 'F16',
+    family: 'bert',
+    isEmbedding: true,
+    contextLength: 8192,
   },
 ];
 
@@ -252,6 +280,46 @@ flowchart LR
 </artifact>`;
 }
 
+function buildSvgLogoDemo(): string {
+  return `<think>
+Designing a crisp vector SVG brand mark and saving it both as a workspace file and a live SVG artifact.
+</think>
+
+I've created a geometric **Foundry Vector Mark** SVG rendered directly below and saved to \`assets/foundry-mark.svg\`.
+
+<foundry_file path="assets/foundry-mark.svg">
+<svg viewBox="0 0 320 140" width="320" height="140" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="fg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="304" height="124" rx="18" fill="#0F172A" stroke="#1E293B" stroke-width="2" />
+  <polygon points="44,98 72,38 100,98 84,98 72,70 60,98" fill="url(#fg)" />
+  <circle cx="72" cy="84" r="6" fill="#F8FAFC" />
+  <text x="122" y="68" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700">FOUNDRY</text>
+  <text x="122" y="92" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="12">LOCAL VECTOR STUDIO</text>
+</svg>
+</foundry_file>
+
+<artifact id="foundry-vector-mark" type="svg" title="Foundry Vector Mark" language="svg">
+<svg viewBox="0 0 320 140" width="320" height="140" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="fg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="304" height="124" rx="18" fill="#0F172A" stroke="#1E293B" stroke-width="2" />
+  <polygon points="44,98 72,38 100,98 84,98 72,70 60,98" fill="url(#fg)" />
+  <circle cx="72" cy="84" r="6" fill="#F8FAFC" />
+  <text x="122" y="68" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700">FOUNDRY</text>
+  <text x="122" y="92" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="12">LOCAL VECTOR STUDIO</text>
+</svg>
+</artifact>`;
+}
+
 function buildSynthArtifact(): string {
   return `<think>
 Building a Web Audio API 16-step synthesizer artifact.
@@ -366,10 +434,12 @@ export async function streamDemoResponse(params: {
   messages: ChatMessage[];
   workspaceFiles: Record<string, WorkspaceFile>;
   agentMode?: boolean;
+  ragHits?: RagChunkHit[];
+  ragModel?: string;
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats, steps?: AgentToolStep[]) => void;
 }): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[] }> {
-  const { messages, workspaceFiles, agentMode = false, signal, onChunk } = params;
+  const { messages, workspaceFiles, agentMode = false, ragHits = [], ragModel, signal, onChunk } = params;
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const prompt = (lastUserMsg?.content || '').trim();
   const lower = prompt.toLowerCase();
@@ -379,12 +449,21 @@ export async function streamDemoResponse(params: {
 
   const hasKanban = Boolean(workspaceFiles['src/types/kanban.ts']) || messages.some((m) => m.content.includes('sprint-kanban'));
   const isBuildOrRefineIntent =
-    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor)\b/i.test(
+    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|svg|logo|icon|vector|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor)\b/i.test(
       lower
     );
 
+  const isExplanatoryQuestion =
+    /^(explain|where|how|find|what|which)\b/i.test(lower) &&
+    !/\b(build|create|make|generate|patch|edit|add|fix|refine)\b/i.test(lower);
+
   // Demonstrate real multi-step tool calling + surgical patching when Agent Mode is enabled on existing files
-  if (agentMode && hasKanban && /\b(patch|edit|add|filter|priority|fix|refine)\b/i.test(lower)) {
+  if (
+    agentMode &&
+    hasKanban &&
+    !isExplanatoryQuestion &&
+    /\b(patch|edit|add|filter|priority|fix|refine)\b/i.test(lower)
+  ) {
     const step1: AgentToolStep = {
       id: 'demo-step-1',
       name: 'list_files',
@@ -433,6 +512,20 @@ export interface KanbanTask {
 }
 >>>>>>> REPLACE
 </foundry_patch>`;
+  } else if (
+    ragHits.length > 0 &&
+    /^(explain|where|how|find|what|which)\b/i.test(lower) &&
+    !/\b(build|create|make|generate|patch|edit|add|fix)\b/i.test(lower)
+  ) {
+    const refs = ragHits
+      .map(
+        (h) =>
+          `- \`${h.path}:${h.startLine}-${h.endLine}\` (${Math.round(h.score * 100)}% match): \`${h.snippet}\``
+      )
+      .join('\n');
+    fullResponse = `Using semantic context retrieved via **${ragModel || 'embedding model'}**, here are the most relevant sections in your workspace:\n\n${refs}\n\nWhen connected to your local Ollama server, these exact code chunks are automatically injected into the model's context window so it answers accurately without guessing.`;
+  } else if (lower.includes('svg') || lower.includes('logo') || lower.includes('vector') || lower.includes('icon')) {
+    fullResponse = buildSvgLogoDemo();
   } else if (lower.includes('mermaid') || lower.includes('diagram') || lower.includes('architecture')) {
     fullResponse = buildMermaidArchitectureDemo();
   } else if (lower.includes('kanban') || lower.includes('sprint') || lower.includes('board')) {

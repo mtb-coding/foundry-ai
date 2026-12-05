@@ -21,6 +21,7 @@ import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/ha
 import { computeLineDiff } from '../utils/workspaceTree';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { CodeEditor } from './CodeEditor';
+import { InlineRenderablePreview } from './InlineRenderablePreview';
 
 interface ArtifactStudioProps {
   artifact: ParsedArtifact | null;
@@ -511,11 +512,15 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {artifact.type === 'svg' && (
-              <div className="w-full h-full flex items-center justify-center p-8 overflow-auto">
-                <div
-                  className="max-w-full max-h-full p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C]"
-                  dangerouslySetInnerHTML={{ __html: artifact.content }}
-                />
+              <div className="w-full h-full flex items-center justify-center p-6 overflow-auto">
+                <div className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  <InlineRenderablePreview
+                    kind="svg"
+                    content={artifact.content}
+                    title={artifact.title}
+                    theme={theme}
+                  />
+                </div>
               </div>
             )}
 
@@ -531,12 +536,23 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             {artifact.type === 'markdown' && (
               <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0D1016]">
                 <div className="max-w-2xl mx-auto">
-                  <MarkdownRenderer text={artifact.content} />
+                  <MarkdownRenderer text={artifact.content} theme={theme} />
                 </div>
               </div>
             )}
 
-            {artifact.type === 'code' && (
+            {artifact.type === 'code' && artifact.language.toLowerCase() === 'csv' && (
+              <div className="w-full h-full overflow-hidden">
+                <InlineRenderablePreview
+                  kind="csv"
+                  content={artifact.content}
+                  title={artifact.title}
+                  theme={theme}
+                />
+              </div>
+            )}
+
+            {artifact.type === 'code' && artifact.language.toLowerCase() !== 'csv' && (
               <div className="w-full h-full overflow-hidden">
                 <CodeEditor
                   value={artifact.content}

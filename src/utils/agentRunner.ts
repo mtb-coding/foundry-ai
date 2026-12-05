@@ -3,11 +3,13 @@ import type {
   ChatMessage,
   GenerationStats,
   InferenceSettings,
+  MemoryEntry,
   WorkspaceFile,
 } from '../types/harness';
-import { inferLanguageFromPath } from './harnessParser';
+import { inferLanguageFromPath, type HarnessPromptOptions } from './harnessParser';
 import { applySurgicalPatch } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
+import type { SemanticSearchHit } from './embeddings';
 import {
   buildOllamaMessagesPayload,
   streamOllamaWireTurn,
@@ -62,6 +64,21 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'semantic_search',
+      description: 'Search across indexed workspace files by natural language meaning using vector embeddings.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Natural language concept or question to search for' },
+          top_k: { type: 'number', description: 'Number of top matching code chunks (default 5)' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'write_file',
       description: 'Create a new file or replace a small file in the workspace.',
       parameters: {
@@ -101,6 +118,53 @@ export const AGENT_TOOL_DEFINITIONS = [
           command: { type: 'string', description: 'Command string to execute' },
         },
         required: ['command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'memory_read',
+      description: 'Read saved persistent user/project memories across sessions, optionally filtered by keyword.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional keyword filter' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'memory_write',
+      description: 'Save or update a persistent memory entry across sessions (e.g. stack preference, architecture note, recurring command).',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short concise memory title' },
+          content: { type: 'string', description: 'Fact, rule, or decision to remember' },
+          scope: {
+            type: 'string',
+            enum: ['global', 'session'],
+            description: 'global applies across all projects; session applies to the current session',
+          },
+        },
+        required: ['title', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'memory_delete',
+      description: 'Delete an outdated persistent memory entry by id or exact title.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Memory id or title to remove' },
+        },
+        required: ['target'],
       },
     },
   },
@@ -156,6 +220,12 @@ export interface ToolExecutionContext {
     stderr: string;
   }>;
   requestCommandApproval?: (command: string) => Promise<boolean>;
+  semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
+  memoryActions?: {
+    read: (query?: string) => MemoryEntry[];
+    write: (title: string, content: string, scope: 'global' | 'session') => MemoryEntry;
+    remove: (target: string) => boolean;
+  };
 }
 
 export async function executeWorkspaceTool(
@@ -217,6 +287,29 @@ export async function executeWorkspaceTool(
         status: 'completed',
         output: matches.length > 0 ? matches.join('\n') : `No matches found for "${query}".`,
       };
+    }
+
+    if (name === 'semantic_search') {
+      const query = String(args.query || '').trim();
+      if (!query) return { status: 'error', output: 'Empty semantic search query.' };
+      if (!ctx.semanticSearch) {
+        return {
+          status: 'error',
+          output: 'Semantic embeddings are not enabled or no embedding model is selected.',
+        };
+      }
+      const topK = Math.max(1, Math.min(10, Number(args.top_k || 5)));
+      const hits = await ctx.semanticSearch(query, topK);
+      if (hits.length === 0) {
+        return { status: 'completed', output: `No semantic matches found for "${query}".` };
+      }
+      const out = hits
+        .map(
+          (h) =>
+            `${h.path}:${h.startLine}-${h.endLine} (${Math.round(h.score * 100)}%)\n${h.text}`
+        )
+        .join('\n\n---\n\n');
+      return { status: 'completed', output: out };
     }
 
     if (name === 'write_file') {
@@ -294,6 +387,53 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'memory_read') {
+      if (!ctx.memoryActions) {
+        return { status: 'error', output: 'Persistent memory is disabled.' };
+      }
+      const query = typeof args.query === 'string' ? args.query : undefined;
+      const list = ctx.memoryActions.read(query);
+      if (list.length === 0) {
+        return { status: 'completed', output: 'No saved memories found.' };
+      }
+      return {
+        status: 'completed',
+        output: list
+          .map((m) => `[${m.scope}] ${m.title} (${m.id}): ${m.content}`)
+          .join('\n'),
+      };
+    }
+
+    if (name === 'memory_write') {
+      if (!ctx.memoryActions) {
+        return { status: 'error', output: 'Persistent memory is disabled.' };
+      }
+      const title = String(args.title || '').trim();
+      const content = String(args.content || '').trim();
+      const scope = args.scope === 'session' ? 'session' : 'global';
+      if (!title || !content) {
+        return { status: 'error', output: 'Both title and content are required.' };
+      }
+      const saved = ctx.memoryActions.write(title, content, scope);
+      return {
+        status: 'completed',
+        output: `Saved ${saved.scope} memory "${saved.title}" (${saved.id}).`,
+      };
+    }
+
+    if (name === 'memory_delete') {
+      if (!ctx.memoryActions) {
+        return { status: 'error', output: 'Persistent memory is disabled.' };
+      }
+      const target = String(args.target || '').trim();
+      if (!target) return { status: 'error', output: 'Missing memory id or title.' };
+      const removed = ctx.memoryActions.remove(target);
+      return {
+        status: removed ? 'completed' : 'error',
+        output: removed ? `Deleted memory "${target}".` : `Memory not found: ${target}`,
+      };
+    }
+
     return { status: 'error', output: `Unknown tool: ${name}` };
   } catch (err) {
     return {
@@ -309,11 +449,16 @@ export async function runLiveOllamaAgentLoop(params: {
   settings: InferenceSettings;
   workspaceFiles: Record<string, WorkspaceFile>;
   diskRoot?: string;
+  ragContextBlock?: string;
+  promptOptions?: HarnessPromptOptions;
+  compactedMessageCount?: number;
   signal: AbortSignal;
   onUpdate: (text: string, steps: AgentToolStep[], stats?: GenerationStats) => void;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
   execCommand: ToolExecutionContext['execCommand'];
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
+  semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
+  memoryActions?: ToolExecutionContext['memoryActions'];
 }): Promise<{ text: string; steps: AgentToolStep[]; stats: GenerationStats }> {
   const {
     model,
@@ -321,18 +466,26 @@ export async function runLiveOllamaAgentLoop(params: {
     settings,
     workspaceFiles,
     diskRoot,
+    ragContextBlock,
+    promptOptions,
+    compactedMessageCount,
     signal,
     onUpdate,
     onUpsertFile,
     execCommand,
     requestCommandApproval,
+    semanticSearch,
+    memoryActions,
   } = params;
 
   const localFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
   const wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
     messages,
     settings,
-    localFiles
+    localFiles,
+    ragContextBlock,
+    promptOptions,
+    compactedMessageCount
   );
 
   const steps: AgentToolStep[] = [];
@@ -398,6 +551,8 @@ export async function runLiveOllamaAgentLoop(params: {
           call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
             ? (cmd) => requestCommandApproval(cmd, stepId)
             : undefined,
+        semanticSearch,
+        memoryActions,
       });
 
       step.status = result.status;

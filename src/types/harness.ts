@@ -81,6 +81,14 @@ export interface AgentToolStep {
   durationMs?: number;
 }
 
+export interface RagChunkHit {
+  path: string;
+  startLine: number;
+  endLine: number;
+  score: number;
+  snippet: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -91,6 +99,8 @@ export interface ChatMessage {
   stats?: GenerationStats;
   error?: string;
   agentSteps?: AgentToolStep[];
+  ragHits?: RagChunkHit[];
+  ragModel?: string;
 }
 
 export interface ArtifactVersion {
@@ -109,6 +119,7 @@ export interface OllamaModelInfo {
   modifiedAt?: string;
   isVision?: boolean;
   isReasoning?: boolean;
+  isEmbedding?: boolean;
   contextLength?: number;
 }
 
@@ -120,12 +131,18 @@ export interface RunningOllamaModel {
   digest?: string;
 }
 
-export type SystemPreset =
-  | 'vibe_coder'
-  | 'architect'
-  | 'ui_designer'
-  | 'reviewer'
-  | 'custom';
+export type SystemPreset = 'standard' | 'custom' | 'vibe_coder' | 'architect' | 'ui_designer' | 'reviewer';
+
+export interface MemoryEntry {
+  id: string;
+  scope: 'global' | 'session';
+  sessionId?: string;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+  source: 'user' | 'model';
+}
 
 export interface InferenceSettings {
   endpoint: string;
@@ -144,6 +161,12 @@ export interface InferenceSettings {
   customSystemPrompt: string;
   autoApplyFiles: boolean;
   autoOpenArtifact: boolean;
+  embeddingModel: string;
+  ragEnabled: boolean;
+  ragTopK: number;
+  autoCompact: boolean;
+  compactThresholdRatio: number;
+  memoryEnabled: boolean;
 }
 
 export interface StudioSession {
@@ -153,6 +176,9 @@ export interface StudioSession {
   model: string;
   diskRoot?: string;
   parentSessionId?: string;
+  compactedSummary?: string;
+  compactedMessageCount?: number;
+  compactedAt?: number;
   messages: ChatMessage[];
   files: Record<string, WorkspaceFile>;
   artifactVersions: Record<string, ArtifactVersion[]>;

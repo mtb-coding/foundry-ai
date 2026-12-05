@@ -1,10 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Cpu, Download, PowerOff, RefreshCw, Server, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Database,
+  Download,
+  PowerOff,
+  RefreshCw,
+  Server,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   InferenceSettings,
   OllamaModelInfo,
   RunningOllamaModel,
-  SystemPreset,
 } from '../types/harness';
 import {
   deleteOllamaModel,
@@ -12,6 +23,12 @@ import {
   pullOllamaModel,
   unloadOllamaModel,
 } from '../utils/ollamaClient';
+import {
+  isLikelyEmbeddingModel,
+  RECOMMENDED_EMBEDDING_MODELS,
+  resolveActiveEmbeddingModel,
+} from '../utils/embeddings';
+import { buildHarnessSystemPrompt } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 
 interface SettingsModalProps {
@@ -29,14 +46,6 @@ interface SettingsModalProps {
   models?: OllamaModelInfo[];
 }
 
-const PRESET_OPTIONS: Array<{ id: SystemPreset; label: string; desc: string }> = [
-  { id: 'vibe_coder', label: 'Vibe Coder', desc: 'Fast full-stack React & HTML artifacts' },
-  { id: 'architect', label: 'Systems Architect', desc: 'Modular multi-file TypeScript design' },
-  { id: 'ui_designer', label: 'UI Designer', desc: 'Typography, spacing, and tactile layouts' },
-  { id: 'reviewer', label: 'Code Reviewer', desc: 'Edge cases, refactors, and testability' },
-  { id: 'custom', label: 'Custom Prompt', desc: 'Define your own system instructions' },
-];
-
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onClose,
@@ -53,6 +62,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [runningModels, setRunningModels] = useState<RunningOllamaModel[]>([]);
   const [loadingPs, setLoadingPs] = useState(false);
   const [confirmDeleteModel, setConfirmDeleteModel] = useState<string | null>(null);
+  const [showPromptPreview, setShowPromptPreview] = useState(false);
 
   const refreshRunning = useCallback(async () => {
     if (settings.demoMode) {
@@ -77,15 +87,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onChange({ ...settings, [key]: val });
   };
 
-  const handlePullModel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pullName.trim() || pulling) return;
+  const runPullModel = async (targetName: string) => {
+    const clean = targetName.trim();
+    if (!clean || pulling) return;
     setPulling(true);
-    setPullStatus('Connecting to Ollama...');
+    setPullStatus(`Pulling ${clean}...`);
     setPullPercent(null);
     try {
       await pullOllamaModel({
-        modelName: pullName.trim(),
+        modelName: clean,
         endpoint: settings.endpoint,
         transport: settings.transport,
         onProgress: (status, pct) => {
@@ -93,7 +103,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           setPullPercent(pct);
         },
       });
-      setPullStatus(`Pulled ${pullName.trim()} successfully`);
+      setPullStatus(`Pulled ${clean} successfully`);
       setPullName('');
       onTestConnection();
     } catch (err) {
@@ -102,6 +112,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setPulling(false);
     }
   };
+
+  const handlePullModel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runPullModel(pullName);
+  };
+
+  const embeddingModels = models.filter(
+    (m) => m.isEmbedding || isLikelyEmbeddingModel(m.name, m.family)
+  );
+  const nonEmbeddingModels = models.filter(
+    (m) => !(m.isEmbedding || isLikelyEmbeddingModel(m.name, m.family))
+  );
+  const resolvedEmbedding = resolveActiveEmbeddingModel(settings.embeddingModel, models);
+  const isCustomPromptMode = settings.systemPreset === 'custom';
+  const effectivePromptPreview = buildHarnessSystemPrompt(
+    settings.systemPreset,
+    settings.customSystemPrompt,
+    {},
+    settings.agentMode,
+    {
+      activeEmbeddingModel: resolvedEmbedding || undefined,
+      memoryEnabled: settings.memoryEnabled,
+    }
+  );
 
   const handleUnload = async (name: string) => {
     await unloadOllamaModel(name, settings.endpoint, settings.transport);
@@ -154,11 +188,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Connect to your local Ollama daemon or use Demo Mode to explore the harness offline.
                 </p>
               </div>
-              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#181C26]">
+              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#181C26] shrink-0">
                 <button
                   type="button"
                   onClick={() => update('demoMode', false)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     !settings.demoMode
                       ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-500'
@@ -169,7 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => update('demoMode', true)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     settings.demoMode
                       ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-500'
@@ -389,6 +423,193 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </section>
 
+          {/* Embedding Model & Semantic Search (RAG) */}
+          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Database className="w-4 h-4 text-blue-500" />
+                  Embedding Model &amp; Semantic Search (RAG)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Index workspace files with an installed embedding model. It auto-injects relevant chunks (RAG) and powers the coding model&apos;s semantic_search tool.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="embedding-model-select"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Embedding Model
+                  </label>
+                  <select
+                    id="embedding-model-select"
+                    aria-label="Embedding model"
+                    value={settings.embeddingModel}
+                    onChange={(e) => update('embeddingModel', e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="auto">
+                      Auto ({resolvedEmbedding ? `using ${resolvedEmbedding}` : 'no embedding model installed'})
+                    </option>
+                    <option value="disabled">Disabled (Keyword search only)</option>
+                    {embeddingModels.length > 0 && (
+                      <optgroup label="Installed Embedding Models">
+                        {embeddingModels.map((m) => (
+                          <option key={m.name} value={m.name}>
+                            {m.name} ({m.parameterSize})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {nonEmbeddingModels.length > 0 && (
+                      <optgroup label="Other Installed Models">
+                        {nonEmbeddingModels.map((m) => (
+                          <option key={m.name} value={m.name}>
+                            {m.name} ({m.parameterSize})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="rag-topk-select"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Retrieved Chunks
+                  </label>
+                  <select
+                    id="rag-topk-select"
+                    value={settings.ragTopK}
+                    onChange={(e) => update('ragTopK', Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                  >
+                    <option value={3}>Top 3 chunks</option>
+                    <option value={4}>Top 4 chunks</option>
+                    <option value={6}>Top 6 chunks</option>
+                    <option value={8}>Top 8 chunks</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between cursor-pointer pt-1">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Auto-inject relevant semantic workspace chunks (RAG) into chat turns
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.ragEnabled}
+                  onChange={(e) => update('ragEnabled', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+
+              {!settings.demoMode && connectionStatus.ok && (
+                <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2">
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {embeddingModels.length === 0
+                      ? 'No dedicated embedding model detected locally. One-click pull:'
+                      : 'Install additional Ollama embedding models:'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {RECOMMENDED_EMBEDDING_MODELS.map((rec) => {
+                      const alreadyInstalled = models.some((m) =>
+                        m.name.toLowerCase().startsWith(rec.name)
+                      );
+                      return (
+                        <button
+                          key={rec.name}
+                          type="button"
+                          disabled={pulling || alreadyInstalled}
+                          onClick={() => runPullModel(rec.name)}
+                          title={rec.note}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                            alreadyInstalled
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-700 dark:text-slate-200 hover:border-blue-500'
+                          } disabled:opacity-70`}
+                        >
+                          {alreadyInstalled ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Download className="w-3 h-3" />
+                          )}
+                          {rec.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Context Compaction & Persistent Memory */}
+          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Context Compaction &amp; Persistent Memory
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Keep long coding sessions within num_ctx and allow models to recall project conventions across sessions.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Auto-compact older conversation turns when approaching context limit
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.autoCompact}
+                  onChange={(e) => update('autoCompact', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+
+              {settings.autoCompact && (
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="compact-threshold-select"
+                    className="text-xs text-slate-600 dark:text-slate-300"
+                  >
+                    Auto-compaction threshold
+                  </label>
+                  <select
+                    id="compact-threshold-select"
+                    value={settings.compactThresholdRatio}
+                    onChange={(e) => update('compactThresholdRatio', Number(e.target.value))}
+                    className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                  >
+                    <option value={0.6}>60% of num_ctx</option>
+                    <option value={0.72}>72% of num_ctx (Recommended)</option>
+                    <option value={0.85}>85% of num_ctx</option>
+                  </select>
+                </div>
+              )}
+
+              <label className="flex items-center justify-between cursor-pointer pt-1 border-t border-slate-200/80 dark:border-slate-800/80">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Enable Persistent Model Memory (inject saved memories + memory_read / memory_write tools)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.memoryEnabled}
+                  onChange={(e) => update('memoryEnabled', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+            </div>
+          </section>
+
           {/* Agent & Surgical Patching */}
           <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between">
@@ -415,7 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Enable Autonomous Agent Mode (list, read, search, patch, run_command)
+                  Enable Autonomous Agent Mode (list, read, search, semantic_search, patch, run_command)
                 </span>
                 <input
                   type="checkbox"
@@ -539,30 +760,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* System Prompt Preset */}
-          <section className="space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              System Harness Persona
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {PRESET_OPTIONS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => update('systemPreset', p.id)}
-                  className={`text-left p-3 rounded-xl border transition-colors ${
-                    settings.systemPreset === p.id
-                      ? 'border-blue-500 bg-blue-500/8'
-                      : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
-                >
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">{p.label}</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{p.desc}</div>
-                </button>
-              ))}
+          {/* System Instructions */}
+          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                System Instructions
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPromptPreview((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                {showPromptPreview ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+                View Effective System Prompt
+              </button>
             </div>
 
-            {settings.systemPreset === 'custom' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => update('systemPreset', 'standard')}
+                className={`text-left p-3 rounded-xl border transition-colors ${
+                  !isCustomPromptMode
+                    ? 'border-blue-500 bg-blue-500/8'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Standard Engineer (Default)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Direct technical execution: writes complete code without brainstorm pitches or filler.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => update('systemPreset', 'custom')}
+                className={`text-left p-3 rounded-xl border transition-colors ${
+                  isCustomPromptMode
+                    ? 'border-blue-500 bg-blue-500/8'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Custom Instructions
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Override the default harness instructions with your own system prompt.
+                </div>
+              </button>
+            </div>
+
+            {isCustomPromptMode && (
               <textarea
                 aria-label="Custom system prompt"
                 rows={4}
@@ -572,9 +826,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
             )}
+
+            {showPromptPreview && (
+              <pre className="max-h-52 overflow-y-auto p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0E14] text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+                {effectivePromptPreview}
+              </pre>
+            )}
           </section>
 
-          {/* Vibe Automation */}
+          {/* Workspace Automation */}
           <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-xs text-slate-700 dark:text-slate-300">
@@ -614,3 +874,4 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </div>
   );
 };
+

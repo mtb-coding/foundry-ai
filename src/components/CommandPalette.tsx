@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   Bot,
+  Brain,
   Cpu,
   FileCode2,
   Layers,
@@ -45,6 +47,8 @@ interface CommandPaletteProps {
   onToggleAgentMode: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenMemory?: () => void;
+  onCompactContext?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -66,6 +70,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleAgentMode,
   onToggleTheme,
   onOpenSettings,
+  onOpenMemory,
+  onCompactContext,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -82,7 +88,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'act-new-session',
         category: 'Actions',
-        label: 'New Vibe Session',
+        label: 'New Session',
         hint: 'Workspace',
         onSelect: onNewSession,
       },
@@ -93,6 +99,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: agentMode ? 'Currently On' : 'Currently Off',
         onSelect: onToggleAgentMode,
       },
+      ...(onOpenMemory
+        ? [
+            {
+              id: 'act-memory',
+              category: 'Actions' as const,
+              label: 'Open Persistent Model Memory',
+              hint: 'Cross-session facts',
+              onSelect: onOpenMemory,
+            },
+          ]
+        : []),
+      ...(onCompactContext
+        ? [
+            {
+              id: 'act-compact',
+              category: 'Actions' as const,
+              label: 'Compact Conversation Context',
+              hint: 'Summarize older turns',
+              onSelect: onCompactContext,
+            },
+          ]
+        : []),
       {
         id: 'act-settings',
         category: 'Actions',
@@ -161,6 +189,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     theme,
     onNewSession,
     onToggleAgentMode,
+    onOpenMemory,
+    onCompactContext,
     onOpenSettings,
     onToggleTheme,
     onSelectModel,
@@ -191,6 +221,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const getIcon = (item: PaletteItem) => {
     if (item.id === 'act-new-session') return <Plus className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-toggle-agent') return <Bot className="w-3.5 h-3.5 text-emerald-500" />;
+    if (item.id === 'act-memory') return <Brain className="w-3.5 h-3.5 text-blue-500" />;
+    if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;
     if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />;
     if (item.id === 'act-theme') {
       return theme === 'dark' ? (

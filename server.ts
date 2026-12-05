@@ -212,6 +212,44 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ollama/embed', async (req, res) => {
+    const base = normalizeOllamaBase(req.header('x-ollama-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama URL' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${base}/api/embed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+      });
+      const data = await upstream.text();
+      res.status(upstream.status).type('application/json').send(data);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Embedding request failed' });
+    }
+  });
+
+  app.post('/api/ollama/embeddings', async (req, res) => {
+    const base = normalizeOllamaBase(req.header('x-ollama-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama URL' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${base}/api/embeddings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+      });
+      const data = await upstream.text();
+      res.status(upstream.status).type('application/json').send(data);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Embedding request failed' });
+    }
+  });
+
   app.post('/api/ollama/chat', async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {

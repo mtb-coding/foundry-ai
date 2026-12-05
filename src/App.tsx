@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
+  Brain,
+  ChevronDown,
+  ChevronRight,
   Columns2,
   FileCode2,
   GitBranch,
@@ -19,20 +23,44 @@ import type {
   ChatMessage,
   GenerationStats,
   InferenceSettings,
+  MemoryEntry,
   OllamaModelInfo,
   ParsedArtifact,
   ParsedFileOp,
   ParsedPatchOp,
+  RagChunkHit,
   StudioSession,
   UploadedAttachment,
   WorkspaceFile,
 } from './types/harness';
 import { inferLanguageFromPath, parseAssistantResponse } from './utils/harnessParser';
 import { normalizeFilePath } from './utils/workspaceTree';
-import { checkOllamaHealth, streamOllamaChat } from './utils/ollamaClient';
+import {
+  checkOllamaHealth,
+  generateOllamaEmbeddings,
+  streamOllamaChat,
+  summarizeCompactionWithOllama,
+} from './utils/ollamaClient';
 import { DEMO_LOCAL_MODELS, streamDemoResponse } from './utils/demoResponder';
 import { runLiveOllamaAgentLoop } from './utils/agentRunner';
 import { applySurgicalPatch } from './utils/surgicalPatch';
+import { planContextCompaction } from './utils/contextCompaction';
+import {
+  filterActiveMemories,
+  searchMemories,
+  upsertMemoryEntry,
+} from './utils/memoryStore';
+import {
+  formatRagContextBlock,
+  generateLocalDemoEmbedding,
+  indexWorkspaceFilesIncremental,
+  isLikelyEmbeddingModel,
+  isWorkspaceIndexFresh,
+  resolveActiveEmbeddingModel,
+  searchVectorIndex,
+  type SemanticSearchHit,
+  type WorkspaceVectorIndex,
+} from './utils/embeddings';
 import {
   bindLocalDirectory,
   deleteDiskFile,
@@ -45,11 +73,13 @@ import { WorkspaceExplorer } from './components/WorkspaceExplorer';
 import { VibeComposer } from './components/VibeComposer';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
+import { MemoryModal } from './components/MemoryModal';
 
 const STORAGE_SESSIONS_KEY = 'foundry_sessions_v1';
 const STORAGE_ACTIVE_ID_KEY = 'foundry_active_session_v1';
 const STORAGE_SETTINGS_KEY = 'foundry_settings_v1';
 const STORAGE_THEME_KEY = 'foundry_theme_v1';
+const STORAGE_MEMORIES_KEY = 'foundry_memories_v1';
 
 const DEFAULT_SETTINGS: InferenceSettings = {
   endpoint: 'http://127.0.0.1:11434',
@@ -64,10 +94,16 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   topK: 40,
   numCtx: 32768,
   maxTokens: 4096,
-  systemPreset: 'vibe_coder',
+  systemPreset: 'standard',
   customSystemPrompt: '',
   autoApplyFiles: true,
   autoOpenArtifact: true,
+  embeddingModel: 'auto',
+  ragEnabled: true,
+  ragTopK: 4,
+  autoCompact: true,
+  compactThresholdRatio: 0.72,
+  memoryEnabled: true,
 };
 
 const STARTER_CARDS = [
@@ -91,7 +127,7 @@ const STARTER_CARDS = [
 function createEmptySession(model: string): StudioSession {
   return {
     id: `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    title: 'New Vibe Session',
+    title: 'New Session',
     updatedAt: Date.now(),
     model,
     messages: [],
@@ -104,12 +140,30 @@ function loadInitialSettings(): InferenceSettings {
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
     if (raw) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        systemPreset: parsed.systemPreset === 'custom' ? 'custom' : 'standard',
+      };
     }
   } catch {
     // ignore
   }
   return DEFAULT_SETTINGS;
+}
+
+function loadInitialMemories(): MemoryEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_MEMORIES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
 }
 
 function loadInitialSessions(fallbackModel: string): StudioSession[] {
@@ -151,6 +205,18 @@ export default function App() {
     [settings.demoMode, liveModels]
   );
 
+  const chatModels = useMemo(() => {
+    const filtered = availableModels.filter(
+      (m) => !(m.isEmbedding || isLikelyEmbeddingModel(m.name, m.family))
+    );
+    return filtered.length > 0 ? filtered : availableModels;
+  }, [availableModels]);
+
+  const activeEmbeddingModel = useMemo(
+    () => resolveActiveEmbeddingModel(settings.embeddingModel, availableModels),
+    [settings.embeddingModel, availableModels]
+  );
+
   const [sessions, setSessions] = useState<StudioSession[]>(() =>
     loadInitialSessions(DEMO_LOCAL_MODELS[0].name)
   );
@@ -177,6 +243,13 @@ export default function App() {
   const [splitPercent, setSplitPercent] = useState(44);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
+
+  const [memories, setMemories] = useState<MemoryEntry[]>(loadInitialMemories);
+  const memoriesRef = useRef<MemoryEntry[]>(memories);
+  memoriesRef.current = memories;
 
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
@@ -189,10 +262,18 @@ export default function App() {
     Record<string, { status: 'applied' | 'failed'; detail?: string }>
   >({});
 
+  const [vectorIndexMap, setVectorIndexMap] = useState<Record<string, WorkspaceVectorIndex>>({});
+  const vectorIndexMapRef = useRef<Record<string, WorkspaceVectorIndex>>({});
+  vectorIndexMapRef.current = vectorIndexMap;
+  const [isIndexing, setIsIndexing] = useState(false);
+  const [indexProgress, setIndexProgress] = useState<{ done: number; total: number } | null>(null);
+  const [indexError, setIndexError] = useState<string | null>(null);
+
   const abortRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const isResizingRef = useRef(false);
+  const autoOpenedKeyRef = useRef<string | null>(null);
   const pendingCommandApprovalsRef = useRef<Record<string, (approved: boolean) => void>>({});
 
   // Sync theme class on <html>
@@ -239,6 +320,14 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [sessions, activeSession.id]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_MEMORIES_KEY, JSON.stringify(memories));
+    } catch {
+      // ignore
+    }
+  }, [memories]);
 
   // Check local Ollama daemon health on mount
   const testOllamaConnection = useCallback(
@@ -345,13 +434,208 @@ export default function App() {
     ? selectedVersionMap[currentArtifact.id] ?? Math.max(0, currentArtifactVersions.length - 1)
     : 0;
 
-  // Ensure selected model is valid for availableModels
+  // Ensure selected model is valid for chatModels
   const activeModel = useMemo(() => {
-    if (availableModels.some((m) => m.name === activeSession.model)) {
+    if (chatModels.some((m) => m.name === activeSession.model)) {
       return activeSession.model;
     }
-    return availableModels[0]?.name || DEMO_LOCAL_MODELS[0].name;
-  }, [availableModels, activeSession.model]);
+    return chatModels[0]?.name || availableModels[0]?.name || DEMO_LOCAL_MODELS[0].name;
+  }, [chatModels, availableModels, activeSession.model]);
+
+  const currentVectorIndex = vectorIndexMap[activeSession.id] || null;
+  const isCurrentIndexFresh = useMemo(
+    () =>
+      activeEmbeddingModel
+        ? isWorkspaceIndexFresh(currentVectorIndex, activeSession.files, activeEmbeddingModel)
+        : false,
+    [activeEmbeddingModel, currentVectorIndex, activeSession.files]
+  );
+
+  const embedTexts = useCallback(
+    async (inputs: string[], signal?: AbortSignal): Promise<number[][]> => {
+      if (inputs.length === 0) return [];
+      if (settings.demoMode) {
+        return inputs.map((text) => generateLocalDemoEmbedding(text));
+      }
+      if (!activeEmbeddingModel) {
+        throw new Error('No embedding model selected.');
+      }
+      return generateOllamaEmbeddings({
+        model: activeEmbeddingModel,
+        inputs,
+        endpoint: settings.endpoint,
+        transport: settings.transport,
+        signal,
+      });
+    },
+    [activeEmbeddingModel, settings.demoMode, settings.endpoint, settings.transport]
+  );
+
+  const ensureWorkspaceIndex = useCallback(
+    async (
+      sessionId: string,
+      filesSnapshot: Record<string, WorkspaceFile>,
+      signal?: AbortSignal
+    ): Promise<WorkspaceVectorIndex | null> => {
+      if (!activeEmbeddingModel || Object.keys(filesSnapshot).length === 0) {
+        return null;
+      }
+      const existing = vectorIndexMapRef.current[sessionId] || null;
+      if (isWorkspaceIndexFresh(existing, filesSnapshot, activeEmbeddingModel)) {
+        return existing;
+      }
+
+      setIsIndexing(true);
+      setIndexError(null);
+      setIndexProgress(null);
+      try {
+        const nextIndex = await indexWorkspaceFilesIncremental({
+          files: filesSnapshot,
+          embeddingModel: activeEmbeddingModel,
+          existingIndex: existing,
+          embedBatch: (batch) => embedTexts(batch, signal),
+          onProgress: (done, total) => setIndexProgress({ done, total }),
+        });
+        vectorIndexMapRef.current = {
+          ...vectorIndexMapRef.current,
+          [sessionId]: nextIndex,
+        };
+        setVectorIndexMap((prev) => ({ ...prev, [sessionId]: nextIndex }));
+        return nextIndex;
+      } catch (err) {
+        setIndexError(err instanceof Error ? err.message : 'Indexing failed');
+        throw err;
+      } finally {
+        setIsIndexing(false);
+        setIndexProgress(null);
+      }
+    },
+    [activeEmbeddingModel, embedTexts]
+  );
+
+  const runSemanticQuery = useCallback(
+    async (
+      query: string,
+      filesSnapshot: Record<string, WorkspaceFile>,
+      sessionId: string,
+      topK = 5,
+      signal?: AbortSignal
+    ): Promise<SemanticSearchHit[]> => {
+      const idx = await ensureWorkspaceIndex(sessionId, filesSnapshot, signal);
+      if (!idx || idx.entries.length === 0) return [];
+      const [queryVec] = await embedTexts([query], signal);
+      if (!queryVec || queryVec.length === 0) return [];
+      const minScore = settings.demoMode ? 0.04 : 0.15;
+      return searchVectorIndex(queryVec, idx.entries, topK, minScore);
+    },
+    [embedTexts, ensureWorkspaceIndex, settings.demoMode]
+  );
+
+  const activeSessionMemories = useMemo(
+    () => filterActiveMemories(memories, activeSession.id),
+    [memories, activeSession.id]
+  );
+
+  const memoryActions = useMemo(
+    () => ({
+      read: (query?: string) =>
+        searchMemories(memoriesRef.current, activeSessionRef.current.id, query),
+      write: (title: string, content: string, scope: 'global' | 'session') => {
+        const res = upsertMemoryEntry(memoriesRef.current, {
+          title,
+          content,
+          scope,
+          sessionId: scope === 'session' ? activeSessionRef.current.id : undefined,
+          source: 'model',
+        });
+        memoriesRef.current = res.memories;
+        setMemories(res.memories);
+        return res.saved;
+      },
+      remove: (target: string) => {
+        const clean = target.trim().toLowerCase();
+        const next = memoriesRef.current.filter(
+          (m) => m.id.toLowerCase() !== clean && m.title.toLowerCase() !== clean
+        );
+        if (next.length === memoriesRef.current.length) return false;
+        memoriesRef.current = next;
+        setMemories(next);
+        return true;
+      },
+    }),
+    []
+  );
+
+  const handleSaveMemoryFromModal = useCallback(
+    (input: { id?: string; title: string; content: string; scope: 'global' | 'session' }) => {
+      const res = upsertMemoryEntry(memoriesRef.current, {
+        ...input,
+        sessionId: input.scope === 'session' ? activeSession.id : undefined,
+        source: 'user',
+      });
+      memoriesRef.current = res.memories;
+      setMemories(res.memories);
+    },
+    [activeSession.id]
+  );
+
+  const handleDeleteMemoryById = useCallback((id: string) => {
+    const next = memoriesRef.current.filter((m) => m.id !== id);
+    memoriesRef.current = next;
+    setMemories(next);
+  }, []);
+
+  const contextPlan = useMemo(
+    () =>
+      planContextCompaction({
+        messages: activeSession.messages,
+        compactedMessageCount: activeSession.compactedMessageCount,
+        compactedSummary: activeSession.compactedSummary,
+        numCtx: settings.numCtx,
+        thresholdRatio: settings.compactThresholdRatio,
+        keepRecentCount: 2,
+      }),
+    [
+      activeSession.messages,
+      activeSession.compactedMessageCount,
+      activeSession.compactedSummary,
+      settings.numCtx,
+      settings.compactThresholdRatio,
+    ]
+  );
+
+  const handleCompactContext = useCallback(async () => {
+    if (isStreaming || compacting) return;
+    const plan = planContextCompaction({
+      messages: activeSessionRef.current.messages,
+      compactedMessageCount: activeSessionRef.current.compactedMessageCount,
+      compactedSummary: activeSessionRef.current.compactedSummary,
+      numCtx: settings.numCtx,
+      thresholdRatio: settings.compactThresholdRatio,
+      keepRecentCount: 2,
+    });
+    if (plan.messagesToCompact.length === 0) return;
+
+    setCompacting(true);
+    try {
+      const summary = await summarizeCompactionWithOllama({
+        model: activeModel,
+        previousSummary: activeSessionRef.current.compactedSummary,
+        messagesToCompact: plan.messagesToCompact,
+        settings,
+      });
+      const nextCompactedCount =
+        (activeSessionRef.current.compactedMessageCount || 0) + plan.messagesToCompact.length;
+      updateActiveSession((sess) => ({
+        ...sess,
+        compactedSummary: summary,
+        compactedMessageCount: nextCompactedCount,
+        compactedAt: Date.now(),
+      }));
+    } finally {
+      setCompacting(false);
+    }
+  }, [activeModel, compacting, isStreaming, settings, updateActiveSession]);
 
   const handleUpsertFile = useCallback(
     (rawPath: string, content: string, createdBy: WorkspaceFile['createdBy'] = 'user') => {
@@ -715,13 +999,17 @@ export default function App() {
 
       if (parsed.artifacts.length > 0 && settings.autoOpenArtifact) {
         const latest = parsed.artifacts[parsed.artifacts.length - 1];
-        setActiveArtifactId(latest.id);
-        setStudioTab('artifact');
-        setSelectedVersionMap((prev) => {
-          const copy = { ...prev };
-          delete copy[latest.id];
-          return copy;
-        });
+        const autoKey = `${assistantMsgId}:${latest.id}`;
+        if (autoOpenedKeyRef.current !== autoKey) {
+          autoOpenedKeyRef.current = autoKey;
+          setActiveArtifactId(latest.id);
+          setStudioTab('artifact');
+          setSelectedVersionMap((prev) => {
+            const copy = { ...prev };
+            delete copy[latest.id];
+            return copy;
+          });
+        }
       } else if (
         isFinal &&
         parsed.artifacts.length === 0 &&
@@ -755,12 +1043,101 @@ export default function App() {
 
       setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
 
+      let effectiveCompactedSummary = activeSessionRef.current.compactedSummary;
+      let effectiveCompactedCount = activeSessionRef.current.compactedMessageCount || 0;
+
+      if (settings.autoCompact) {
+        const autoPlan = planContextCompaction({
+          messages: historyForModel,
+          compactedMessageCount: effectiveCompactedCount,
+          compactedSummary: effectiveCompactedSummary,
+          numCtx: settings.numCtx,
+          thresholdRatio: settings.compactThresholdRatio,
+          keepRecentCount: 4,
+        });
+        if (autoPlan.needsCompaction && autoPlan.messagesToCompact.length > 0) {
+          setCompacting(true);
+          try {
+            effectiveCompactedSummary = await summarizeCompactionWithOllama({
+              model: activeModel,
+              previousSummary: effectiveCompactedSummary,
+              messagesToCompact: autoPlan.messagesToCompact,
+              settings,
+              signal: controller.signal,
+            });
+            effectiveCompactedCount += autoPlan.messagesToCompact.length;
+            updateActiveSession((sess) => ({
+              ...sess,
+              compactedSummary: effectiveCompactedSummary,
+              compactedMessageCount: effectiveCompactedCount,
+              compactedAt: Date.now(),
+            }));
+          } catch {
+            // Proceed even if compaction summary failed
+          } finally {
+            setCompacting(false);
+          }
+        }
+      }
+
+      const promptOptions = {
+        activeEmbeddingModel: activeEmbeddingModel || undefined,
+        memories: memoriesRef.current,
+        sessionId: activeSessionRef.current.id,
+        compactedSummary: effectiveCompactedSummary,
+        memoryEnabled: settings.memoryEnabled,
+      };
+
+      let ragHits: RagChunkHit[] = [];
+      let ragContextBlock = '';
+      const latestUserText =
+        [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
+
+      if (
+        settings.ragEnabled &&
+        activeEmbeddingModel &&
+        Object.keys(workspaceSnapshot).length > 0 &&
+        latestUserText.trim()
+      ) {
+        try {
+          const hits = await runSemanticQuery(
+            latestUserText,
+            workspaceSnapshot,
+            activeSessionRef.current.id,
+            settings.ragTopK,
+            controller.signal
+          );
+          if (hits.length > 0) {
+            ragContextBlock = formatRagContextBlock(hits);
+            ragHits = hits.map(({ path, startLine, endLine, score, snippet }) => ({
+              path,
+              startLine,
+              endLine,
+              score,
+              snippet,
+            }));
+            updateActiveSession((sess) => ({
+              ...sess,
+              messages: sess.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? { ...m, ragHits, ragModel: activeEmbeddingModel }
+                  : m
+              ),
+            }));
+          }
+        } catch {
+          // Gracefully fall back without RAG if embedding model fails or aborts
+        }
+      }
+
       try {
         if (settings.demoMode) {
           const result = await streamDemoResponse({
             messages: historyForModel,
             workspaceFiles: workspaceSnapshot,
             agentMode: settings.agentMode,
+            ragHits,
+            ragModel: activeEmbeddingModel,
             signal: controller.signal,
             onChunk: (accumulated, stats, steps) => {
               updateActiveSession((sess) => ({
@@ -791,6 +1168,9 @@ export default function App() {
             settings,
             workspaceFiles: workspaceSnapshot,
             diskRoot,
+            ragContextBlock,
+            promptOptions,
+            compactedMessageCount: effectiveCompactedCount,
             signal: controller.signal,
             onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats) => {
               updateActiveSession((sess) => ({
@@ -811,6 +1191,17 @@ export default function App() {
               new Promise<boolean>((resolve) => {
                 pendingCommandApprovalsRef.current[stepId] = resolve;
               }),
+            semanticSearch: activeEmbeddingModel
+              ? (q, k) =>
+                  runSemanticQuery(
+                    q,
+                    activeSessionRef.current.files,
+                    activeSessionRef.current.id,
+                    k,
+                    controller.signal
+                  )
+              : undefined,
+            memoryActions: settings.memoryEnabled ? memoryActions : undefined,
           });
 
           updateActiveSession((sess) => ({
@@ -828,6 +1219,9 @@ export default function App() {
             messages: historyForModel,
             settings,
             workspaceFiles: workspaceSnapshot,
+            ragContextBlock,
+            promptOptions,
+            compactedMessageCount: effectiveCompactedCount,
             signal: controller.signal,
             onChunk: (accumulated, stats) => {
               updateActiveSession((sess) => ({
@@ -863,7 +1257,16 @@ export default function App() {
         abortRef.current = null;
       }
     },
-    [activeModel, handleUpsertFile, settings, syncParsedOutputToSession, updateActiveSession]
+    [
+      activeEmbeddingModel,
+      activeModel,
+      handleUpsertFile,
+      memoryActions,
+      runSemanticQuery,
+      settings,
+      syncParsedOutputToSession,
+      updateActiveSession,
+    ]
   );
 
   const handleSubmit = useCallback(
@@ -890,7 +1293,7 @@ export default function App() {
 
       const nextTitle =
         activeSession.messages.length === 0
-          ? text.slice(0, 36) || attachments[0]?.name || 'New Vibe Session'
+          ? text.slice(0, 36) || attachments[0]?.name || 'New Session'
           : activeSession.title;
 
       const historyForModel = [...activeSession.messages, userMsg];
@@ -1158,6 +1561,20 @@ export default function App() {
           <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-1.5">
             <button
               type="button"
+              onClick={() => setMemoryOpen(true)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Brain className="w-3.5 h-3.5 text-blue-500" />
+                Memory
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {activeSessionMemories.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
               className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
             >
@@ -1340,6 +1757,47 @@ export default function App() {
                 </div>
               ) : (
                 <div className="max-w-3xl mx-auto space-y-6">
+                  {activeSession.compactedSummary && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] px-3.5 py-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCompactedBannerExpanded((v) => !v)}
+                          className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 hover:text-blue-500"
+                        >
+                          {compactedBannerExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                          <Archive className="w-3.5 h-3.5 text-blue-500" />
+                          <span>
+                            Compacted {activeSession.compactedMessageCount || 0} earlier messages into context summary
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveSession((sess) => ({
+                              ...sess,
+                              compactedSummary: undefined,
+                              compactedMessageCount: 0,
+                              compactedAt: undefined,
+                            }))
+                          }
+                          className="text-[11px] text-slate-400 hover:text-red-500 shrink-0"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                      {compactedBannerExpanded && (
+                        <pre className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto">
+                          {activeSession.compactedSummary}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
                   {activeSession.messages.map((msg, idx) => {
                     const isLastStreaming =
                       isStreaming && idx === activeSession.messages.length - 1;
@@ -1347,6 +1805,7 @@ export default function App() {
                       <ChatMessageCard
                         key={msg.id}
                         message={msg}
+                        theme={theme}
                         isStreaming={isLastStreaming}
                         activeArtifactId={currentArtifact?.id || null}
                         appliedFiles={activeSession.files}
@@ -1387,6 +1846,37 @@ export default function App() {
                     </button>
                   </div>
                 )}
+
+                {activeSession.messages.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="tabular-nums truncate">
+                        Context ~{contextPlan.estimatedTokens.toLocaleString()} / {Math.round(settings.numCtx / 1024)}K tokens
+                      </span>
+                      {settings.memoryEnabled && activeSessionMemories.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setMemoryOpen(true)}
+                          className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                        >
+                          <Brain className="w-3 h-3" />
+                          {activeSessionMemories.length} {activeSessionMemories.length === 1 ? 'memory' : 'memories'}
+                        </button>
+                      )}
+                    </div>
+                    {contextPlan.messagesToCompact.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isStreaming || compacting}
+                        onClick={handleCompactContext}
+                        className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-500 disabled:opacity-40 whitespace-nowrap shrink-0"
+                      >
+                        <Archive className="w-3 h-3" />
+                        {compacting ? 'Compacting...' : 'Compact Context'}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <VibeComposer
                   prompt={prompt}
                   onPromptChange={setPrompt}
@@ -1397,7 +1887,7 @@ export default function App() {
                   onUploadFiles={handleUploadFiles}
                   workspaceFiles={activeSession.files}
                   onAttachWorkspaceFile={handleAttachWorkspaceFile}
-                  models={availableModels}
+                  models={chatModels}
                   selectedModel={activeModel}
                   onSelectModel={(model) =>
                     updateActiveSession((sess) => ({ ...sess, model }))
@@ -1517,6 +2007,23 @@ export default function App() {
                   diskRoot={activeSession.diskRoot}
                   onBindDiskDirectory={handleBindDiskDirectory}
                   onUnbindDisk={handleUnbindDisk}
+                  models={availableModels}
+                  configuredEmbeddingModel={settings.embeddingModel}
+                  activeEmbeddingModel={activeEmbeddingModel}
+                  onSelectEmbeddingModel={(embeddingModel) =>
+                    setSettings((prev) => ({ ...prev, embeddingModel }))
+                  }
+                  vectorIndex={currentVectorIndex}
+                  indexFresh={isCurrentIndexFresh}
+                  isIndexing={isIndexing}
+                  indexProgress={indexProgress}
+                  indexError={indexError}
+                  onReindexWorkspace={() =>
+                    ensureWorkspaceIndex(activeSession.id, activeSession.files)
+                  }
+                  onSemanticSearch={(query, topK) =>
+                    runSemanticQuery(query, activeSession.files, activeSession.id, topK)
+                  }
                 />
               )}
             </div>
@@ -1534,10 +2041,24 @@ export default function App() {
         models={availableModels}
       />
 
+      <MemoryModal
+        open={memoryOpen}
+        onClose={() => setMemoryOpen(false)}
+        memories={memories}
+        activeSessionId={activeSession.id}
+        activeSessionTitle={activeSession.title}
+        memoryEnabled={settings.memoryEnabled}
+        onToggleMemoryEnabled={(enabled) =>
+          setSettings((prev) => ({ ...prev, memoryEnabled: enabled }))
+        }
+        onSaveMemory={handleSaveMemoryFromModal}
+        onDeleteMemory={handleDeleteMemoryById}
+      />
+
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        models={availableModels}
+        models={chatModels}
         activeModel={activeModel}
         files={activeSession.files}
         artifacts={allArtifacts}
@@ -1561,6 +2082,10 @@ export default function App() {
         }
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenMemory={() => setMemoryOpen(true)}
+        onCompactContext={
+          contextPlan.messagesToCompact.length > 0 ? handleCompactContext : undefined
+        }
       />
     </div>
   );

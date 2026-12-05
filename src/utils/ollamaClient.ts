@@ -6,7 +6,13 @@ import type {
   RunningOllamaModel,
   WorkspaceFile,
 } from '../types/harness';
-import { buildHarnessSystemPrompt } from './harnessParser';
+import { buildHarnessSystemPrompt, type HarnessPromptOptions } from './harnessParser';
+import {
+  buildCompactionPrompt,
+  buildExtractiveCompactionSummary,
+  sliceActiveMessagesForModel,
+} from './contextCompaction';
+import { isLikelyEmbeddingModel } from './embeddings';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -43,15 +49,17 @@ interface RawOllamaTag {
 
 export function mapRawOllamaModel(raw: RawOllamaTag): OllamaModelInfo {
   const nameLower = raw.name.toLowerCase();
+  const family = raw.details?.family || 'llama';
   return {
     name: raw.name,
     sizeBytes: raw.size || 0,
     parameterSize: raw.details?.parameter_size || 'Unknown',
     quantization: raw.details?.quantization_level || 'Default',
-    family: raw.details?.family || 'llama',
+    family,
     modifiedAt: raw.modified_at,
     isVision: /llava|vision|vl|gemma3|minicpm-v|moondream/.test(nameLower),
     isReasoning: /r1|qwq|thinking|reason|o1/.test(nameLower),
+    isEmbedding: isLikelyEmbeddingModel(raw.name, family),
   };
 }
 
@@ -200,21 +208,91 @@ export async function deleteOllamaModel(
   }
 }
 
+export async function generateOllamaEmbeddings(params: {
+  model: string;
+  inputs: string[];
+  endpoint: string;
+  transport: 'proxy' | 'direct';
+  signal?: AbortSignal;
+}): Promise<number[][]> {
+  const { model, inputs, endpoint, transport, signal } = params;
+  if (inputs.length === 0) return [];
+
+  const cleanEndpoint = getCleanEndpoint(endpoint);
+  const url = transport === 'proxy' ? '/api/ollama/embed' : `${cleanEndpoint}/api/embed`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ model, input: inputs }),
+    signal,
+  });
+
+  if (res.status === 404) {
+    // Fallback to legacy /api/embeddings for older Ollama versions
+    const legacyUrl =
+      transport === 'proxy' ? '/api/ollama/embeddings' : `${cleanEndpoint}/api/embeddings`;
+    const vectors: number[][] = [];
+    for (const prompt of inputs) {
+      const legacyRes = await fetch(legacyUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model, prompt }),
+        signal,
+      });
+      if (!legacyRes.ok) {
+        const errText = await legacyRes.text().catch(() => `HTTP ${legacyRes.status}`);
+        throw new Error(errText || `Embedding failed (${legacyRes.status})`);
+      }
+      const legacyData = (await legacyRes.json()) as { embedding?: number[] };
+      if (!Array.isArray(legacyData.embedding)) {
+        throw new Error('Ollama returned invalid embedding vector.');
+      }
+      vectors.push(legacyData.embedding);
+    }
+    return vectors;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    throw new Error(errText || `Embedding failed (${res.status})`);
+  }
+
+  const data = (await res.json()) as { embeddings?: number[][]; embedding?: number[] };
+  if (Array.isArray(data.embeddings)) {
+    return data.embeddings;
+  }
+  if (Array.isArray(data.embedding)) {
+    return [data.embedding];
+  }
+  throw new Error('Ollama /api/embed response did not contain embeddings.');
+}
+
 export function buildOllamaMessagesPayload(
   messages: ChatMessage[],
   settings: InferenceSettings,
-  workspaceFiles: Record<string, WorkspaceFile>
+  workspaceFiles: Record<string, WorkspaceFile>,
+  ragContextBlock?: string,
+  promptOptions?: HarnessPromptOptions,
+  compactedMessageCount = 0
 ): OllamaWireMessage[] {
-  const systemContent = buildHarnessSystemPrompt(
+  const baseSystem = buildHarnessSystemPrompt(
     settings.systemPreset,
     settings.customSystemPrompt,
     workspaceFiles,
-    settings.agentMode
+    settings.agentMode,
+    promptOptions
   );
+  const systemContent = ragContextBlock ? `${baseSystem}\n\n${ragContextBlock}` : baseSystem;
 
   const formatted: OllamaWireMessage[] = [{ role: 'system', content: systemContent }];
+  const activeMessages = sliceActiveMessagesForModel(messages, compactedMessageCount);
 
-  for (const msg of messages) {
+  for (const msg of activeMessages) {
     if (msg.role === 'system') continue;
     let content = msg.content;
     const images: string[] = [];
@@ -363,13 +441,19 @@ export async function streamOllamaChat(params: {
   messages: ChatMessage[];
   settings: InferenceSettings;
   workspaceFiles: Record<string, WorkspaceFile>;
+  ragContextBlock?: string;
+  promptOptions?: HarnessPromptOptions;
+  compactedMessageCount?: number;
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats) => void;
 }): Promise<{ text: string; stats: GenerationStats }> {
   const wireMessages = buildOllamaMessagesPayload(
     params.messages,
     params.settings,
-    params.workspaceFiles
+    params.workspaceFiles,
+    params.ragContextBlock,
+    params.promptOptions,
+    params.compactedMessageCount
   );
   const res = await streamOllamaWireTurn({
     model: params.model,
@@ -379,6 +463,66 @@ export async function streamOllamaChat(params: {
     onChunk: params.onChunk,
   });
   return { text: res.text, stats: res.stats };
+}
+
+export async function summarizeCompactionWithOllama(params: {
+  model: string;
+  previousSummary?: string;
+  messagesToCompact: ChatMessage[];
+  settings: InferenceSettings;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { model, previousSummary, messagesToCompact, settings, signal } = params;
+  if (messagesToCompact.length === 0) return previousSummary || '';
+
+  if (settings.demoMode) {
+    return buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+  }
+
+  try {
+    const cleanEndpoint = getCleanEndpoint(settings.endpoint);
+    const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (settings.transport === 'proxy') {
+      headers['x-ollama-url'] = cleanEndpoint;
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({
+        model,
+        stream: false,
+        messages: [
+          {
+            role: 'system',
+            content: 'You compact engineering chat logs into concise technical state summaries.',
+          },
+          {
+            role: 'user',
+            content: buildCompactionPrompt(previousSummary, messagesToCompact),
+          },
+        ],
+        options: {
+          temperature: 0.1,
+          num_ctx: settings.numCtx,
+          num_predict: 600,
+        },
+      }),
+    });
+    if (!res.ok) {
+      return buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+    }
+    const text = await res.text();
+    // Handle either single JSON object (stream:false) or NDJSON fallback
+    const lines = text.trim().split('\n').filter(Boolean);
+    const last = JSON.parse(lines[lines.length - 1]);
+    const summary = String(last?.message?.content || '').trim();
+    return summary || buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+  } catch {
+    return buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+  }
 }
 
 export async function pullOllamaModel(params: {
