@@ -155,6 +155,7 @@ export interface InferenceSettings {
   maxAgentSteps: number;
   requirePatchApproval: boolean;
   requireCommandApproval: boolean;
+  requireDeleteApproval: boolean;
   temperature: number;
   topP: number;
   topK: number;

@@ -367,7 +367,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     {step.status === 'awaiting_approval' && onApproveCommand && (
                       <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
                         <span className="text-[11px] text-amber-600 dark:text-amber-300">
-                          Allow agent to execute this shell command?
+                          {step.name === 'delete_file'
+                            ? 'Allow agent to delete this file?'
+                            : 'Allow agent to execute this shell command?'}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button
@@ -384,7 +386,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white"
                           >
                             <Play className="w-3 h-3" />
-                            Run Command
+                            {step.name === 'delete_file' ? 'Delete File' : 'Run Command'}
                           </button>
                         </div>
                       </div>
