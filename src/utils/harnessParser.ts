@@ -355,6 +355,14 @@ export function buildHarnessSystemPrompt(
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
   ];
 
+  const searchGuidance = activeEmbeddingModel
+    ? `\n\nSemantic search is enabled (embedding model: ${activeEmbeddingModel}). Relevant workspace snippets are retrieved automatically for each message and provided in <workspace_rag_context>. Treat those snippets as your search results and use them in your answer.${
+        agentMode
+          ? ' You can also call the semantic_search tool if you need a different query.'
+          : ''
+      }`
+    : '';
+
   const agentGuidance = agentMode
     ? `\n\nAgent Tools Enabled:
 You have access to workspace tools: ${toolNames.join(', ')}.
@@ -407,5 +415,5 @@ replacement lines
 
 Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
-- Keep prose concise and focus strictly on technical changes or answers.${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
+- Keep prose concise and focus strictly on technical changes or answers.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
 }

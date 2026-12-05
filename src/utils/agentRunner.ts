@@ -514,7 +514,9 @@ export async function runLiveOllamaAgentLoop(params: {
       model,
       wireMessages,
       settings,
-      tools: AGENT_TOOL_DEFINITIONS,
+      tools: semanticSearch
+        ? AGENT_TOOL_DEFINITIONS
+        : AGENT_TOOL_DEFINITIONS.filter((tool) => tool.function.name !== 'semantic_search'),
       signal,
       onChunk: (accumulated, stats, thinking) => {
         if (stats) lastStats = stats;

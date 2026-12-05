@@ -171,4 +171,21 @@ print("hello")
   assert.equal(finished.artifacts[0].isStreaming, false);
   assert.match(finished.artifacts[0].content, /print\("hello"\)/);
 });
+test('system prompt describes automatic semantic search even when agent tools are off', () => {
+  const withoutAgent = buildHarnessSystemPrompt('standard', '', {}, false, {
+    activeEmbeddingModel: 'nomic-embed-text:latest',
+  });
+  assert.match(withoutAgent, /Semantic search is enabled \(embedding model: nomic-embed-text:latest\)/);
+  assert.match(withoutAgent, /<workspace_rag_context>/);
+  assert.match(withoutAgent, /Treat those snippets as your search results/);
+  assert.doesNotMatch(withoutAgent, /Agent Tools Enabled/);
+  assert.doesNotMatch(withoutAgent, /You can also call the semantic_search tool/);
+
+  const withAgent = buildHarnessSystemPrompt('standard', '', {}, true, {
+    activeEmbeddingModel: 'nomic-embed-text:latest',
+  });
+  assert.match(withAgent, /Semantic search is enabled/);
+  assert.match(withAgent, /You can also call the semantic_search tool/);
+  assert.match(withAgent, /Agent Tools Enabled/);
+});
 
