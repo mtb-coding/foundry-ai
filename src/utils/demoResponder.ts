@@ -549,16 +549,16 @@ export async function streamDemoResponse(params: {
 
   const hasKanbanContext = messages.some((m) => m.content.includes('sprint-kanban'));
   const hasSynthContext = messages.some((m) => m.content.includes('step-sequencer'));
-
-  if (lower.includes('kanban') || lower.includes('sprint') || lower.includes('board') || hasKanbanContext) {
-    fullResponse = buildKanbanArtifact(
-      lower.includes('priority') ||
-        lower.includes('filter') ||
-        lower.includes('spacing') ||
-        lower.includes('theme') ||
-        hasKanbanContext
+  const isBuildOrRefineIntent =
+    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|ledger|cost|chart|table|refine|spacing|filter|shortcut|mobile|fix|review|refactor)\b/i.test(
+      lower
     );
-  } else if (lower.includes('synth') || lower.includes('sequencer') || lower.includes('audio') || hasSynthContext) {
+
+  if (lower.includes('kanban') || lower.includes('sprint') || lower.includes('board')) {
+    fullResponse = buildKanbanArtifact(
+      lower.includes('priority') || lower.includes('filter') || lower.includes('spacing') || lower.includes('theme')
+    );
+  } else if (lower.includes('synth') || lower.includes('sequencer') || lower.includes('audio')) {
     fullResponse = buildSynthArtifact();
   } else if (lastUserMsg?.attachments && lastUserMsg.attachments.length > 0 && lower.includes('review')) {
     const firstFile = lastUserMsg.attachments[0];
@@ -585,8 +585,20 @@ export function sanitizeInput(value: string): string {
   return value.trim().replace(/[<>]/g, '');
 }
 </foundry_file>`;
+  } else if (hasKanbanContext && isBuildOrRefineIntent) {
+    fullResponse = buildKanbanArtifact(true);
+  } else if (hasSynthContext && isBuildOrRefineIntent) {
+    fullResponse = buildSynthArtifact();
+  } else if (isBuildOrRefineIntent || (lastUserMsg?.attachments && lastUserMsg.attachments.length > 0)) {
+    fullResponse = buildFinanceOrGenericResponse(prompt || 'Interactive Workspace App', attachmentsSummary);
   } else {
-    fullResponse = buildFinanceOrGenericResponse(prompt || 'Build an interactive workspace app', attachmentsSummary);
+    fullResponse = `**Demo Mode is currently active** because no local Ollama server was detected from this browser session.
+
+I'm running deterministic offline demo responses right now rather than a live model. To run your actual local Ollama models:
+1. Download the app and launch \`start.bat\` (or \`python backend.py\`) locally while \`ollama serve\` is running.
+2. Or open **Engine Settings** and switch **Runtime Backend** to **Local Ollama**.
+
+To test the artifact preview and file creation UI right here in Demo Mode, click a starter prompt or ask me to build a **Kanban board**, **16-step audio sequencer**, or **compute cost ledger**.`;
   }
 
   const startedAt = performance.now();
@@ -606,9 +618,6 @@ export function sanitizeInput(value: string): string {
   const evalCount = estimateTokens(fullResponse);
   const stats: GenerationStats = {
     evalCount,
-    promptEvalCount: estimateTokens(prompt) + 180,
-    tokPerSec: Number((evalCount / (durationMs / 1000)).toFixed(1)),
-    ttftMs: 42,
     durationMs,
   };
   onChunk(fullResponse, stats);

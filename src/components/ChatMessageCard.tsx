@@ -95,13 +95,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             <span className="text-blue-500 font-medium">Generating</span>
           </>
         )}
+        {!isStreaming && message.stats && !message.stats.tokPerSec && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="text-amber-600 dark:text-amber-400">Simulated Demo</span>
+          </>
+        )}
         {!isStreaming && message.stats?.tokPerSec && (
           <>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{message.stats.tokPerSec} tok/s</span>
           </>
         )}
-        {!isStreaming && message.stats?.evalCount && (
+        {!isStreaming && message.stats?.tokPerSec && message.stats?.evalCount && (
           <>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{message.stats.evalCount} tokens</span>

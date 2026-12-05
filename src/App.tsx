@@ -233,6 +233,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Re-test Ollama daemon whenever user switches from Demo Mode to Local Ollama
+  useEffect(() => {
+    if (!settings.demoMode) {
+      testOllamaConnection(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.demoMode]);
+
   useEffect(() => {
     const onResize = () => {
       if (window.innerWidth < 1024) {
@@ -944,7 +952,21 @@ export default function App() {
             </div>
 
             <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 border-t border-slate-200/70 dark:border-slate-800/70 bg-[#F8FAFC] dark:bg-[#0B0D11]">
-              <div className="max-w-3xl mx-auto">
+              <div className="max-w-3xl mx-auto space-y-2">
+                {settings.demoMode && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-amber-500/25 bg-amber-500/8 text-xs text-amber-700 dark:text-amber-300">
+                    <span className="truncate">
+                      Simulated Demo Mode active (no local Ollama connected)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      className="font-medium underline underline-offset-2 hover:opacity-80 whitespace-nowrap shrink-0"
+                    >
+                      Connect Ollama
+                    </button>
+                  </div>
+                )}
                 <VibeComposer
                   prompt={prompt}
                   onPromptChange={setPrompt}
