@@ -368,7 +368,7 @@ export function buildHarnessSystemPrompt(
     ? `\n\nAgent Tools Enabled:
 You have access to workspace tools: ${toolNames.join(', ')}.
 - Inspect files with read_file, search_code${activeEmbeddingModel ? ', or semantic_search (vector retrieval via the active embedding model)' : ''} before editing existing code.
-- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Deletes are limited to workspace files and may require approval.${
+- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
         memoryEnabled
           ? '\n- Use memory_write to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
           : ''
