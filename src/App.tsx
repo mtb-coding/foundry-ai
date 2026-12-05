@@ -48,9 +48,15 @@ import { applySurgicalPatch } from './utils/surgicalPatch';
 import { planContextCompaction } from './utils/contextCompaction';
 import {
   filterActiveMemories,
-  searchMemories,
+  memoriesExceedPromptBudget,
   upsertMemoryEntry,
 } from './utils/memoryStore';
+import {
+  buildMemoryQueryText,
+  prepareTurnEmbeddings,
+  resolveMemoryRanking,
+  searchMemoriesRanked,
+} from './utils/memoryRanking';
 import {
   formatRagContextBlock,
   generateLocalDemoEmbedding,
@@ -549,11 +555,13 @@ export default function App() {
       filesSnapshot: Record<string, WorkspaceFile>,
       sessionId: string,
       topK = 5,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      queryVector?: number[]
     ): Promise<SemanticSearchHit[]> => {
       const idx = await ensureWorkspaceIndex(sessionId, filesSnapshot, signal);
       if (!idx || idx.entries.length === 0) return [];
-      const [queryVec] = await embedTexts([query], signal);
+      const queryVec =
+        queryVector && queryVector.length > 0 ? queryVector : (await embedTexts([query], signal))[0];
       if (!queryVec || queryVec.length === 0) return [];
       const minScore = settings.demoMode ? 0.04 : 0.15;
       return searchVectorIndex(queryVec, idx.entries, topK, minScore);
@@ -569,7 +577,13 @@ export default function App() {
   const memoryActions = useMemo(
     () => ({
       read: (query?: string) =>
-        searchMemories(memoriesRef.current, activeSessionRef.current.id, query),
+        searchMemoriesRanked({
+          memories: memoriesRef.current,
+          sessionId: activeSessionRef.current.id,
+          query,
+          embeddingModel: activeEmbeddingModel || undefined,
+          embed: activeEmbeddingModel ? (texts, signal) => embedTexts(texts, signal) : undefined,
+        }),
       write: (title: string, content: string, scope: 'global' | 'session') => {
         const res = upsertMemoryEntry(memoriesRef.current, {
           title,
@@ -593,7 +607,7 @@ export default function App() {
         return true;
       },
     }),
-    []
+    [activeEmbeddingModel, embedTexts]
   );
 
   const handleSaveMemoryFromModal = useCallback(
@@ -1110,32 +1124,57 @@ export default function App() {
         }
       }
 
-      const promptOptions = {
-        activeEmbeddingModel: activeEmbeddingModel || undefined,
-        memories: memoriesRef.current,
-        sessionId: activeSessionRef.current.id,
-        compactedSummary: effectiveCompactedSummary,
-        memoryEnabled: settings.memoryEnabled,
-      };
+      const latestUserText =
+        [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
+      const memoryQuery = buildMemoryQueryText(historyForModel) || latestUserText;
+      const willRankMemories =
+        settings.memoryEnabled &&
+        Boolean(memoryQuery.trim()) &&
+        memoriesExceedPromptBudget(memoriesRef.current, activeSessionRef.current.id);
+      const willAutoRag =
+        settings.ragEnabled &&
+        Boolean(activeEmbeddingModel) &&
+        Object.keys(workspaceSnapshot).length > 0 &&
+        Boolean(memoryQuery.trim());
+
+      let sharedQueryVector: number[] | undefined;
+      if (activeEmbeddingModel && (willRankMemories || willAutoRag)) {
+        const prepared = await prepareTurnEmbeddings({
+          query: memoryQuery,
+          memories: memoriesRef.current,
+          sessionId: activeSessionRef.current.id,
+          embeddingModel: activeEmbeddingModel,
+          embed: (texts, signal) => embedTexts(texts, signal),
+          includeMemories: willRankMemories,
+          signal: controller.signal,
+        });
+        sharedQueryVector = prepared?.queryVector;
+      }
+
+      const memoryRankingPromise = willRankMemories
+        ? resolveMemoryRanking({
+            memories: memoriesRef.current,
+            sessionId: activeSessionRef.current.id,
+            query: memoryQuery,
+            embeddingModel: activeEmbeddingModel || undefined,
+            embed: (texts, signal) => embedTexts(texts, signal),
+            queryVector: sharedQueryVector,
+            signal: controller.signal,
+          })
+        : Promise.resolve(undefined);
 
       let ragHits: RagChunkHit[] = [];
       let ragContextBlock = '';
-      const latestUserText =
-        [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
 
-      if (
-        settings.ragEnabled &&
-        activeEmbeddingModel &&
-        Object.keys(workspaceSnapshot).length > 0 &&
-        latestUserText.trim()
-      ) {
+      if (willAutoRag) {
         try {
           const hits = await runSemanticQuery(
-            latestUserText,
+            memoryQuery,
             workspaceSnapshot,
             activeSessionRef.current.id,
             settings.ragTopK,
-            controller.signal
+            controller.signal,
+            sharedQueryVector
           );
           if (hits.length > 0) {
             ragContextBlock = formatRagContextBlock(hits);
@@ -1159,6 +1198,17 @@ export default function App() {
           // Gracefully fall back without RAG if embedding model fails or aborts
         }
       }
+
+      const memoryRanking = await memoryRankingPromise;
+      const promptOptions = {
+        activeEmbeddingModel: activeEmbeddingModel || undefined,
+        memories: memoriesRef.current,
+        sessionId: activeSessionRef.current.id,
+        compactedSummary: effectiveCompactedSummary,
+        memoryEnabled: settings.memoryEnabled,
+        rankedMemories: memoryRanking?.ranked,
+        relevantMemoryIds: memoryRanking?.relevantIds,
+      };
 
       try {
         if (settings.demoMode) {
@@ -2112,6 +2162,8 @@ export default function App() {
         connectionStatus={connectionStatus}
         onTestConnection={() => testOllamaConnection(false)}
         models={availableModels}
+        memories={memories}
+        sessionId={activeSession.id}
       />
 
       <MemoryModal
