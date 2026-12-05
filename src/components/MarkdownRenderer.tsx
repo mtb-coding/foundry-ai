@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
-import { Check, Code2, Copy, Eye } from 'lucide-react';
+import { Check, Code2, Copy, Download, Eye } from 'lucide-react';
 import { getRenderableKindFromLanguage, looksLikeCompleteSvg } from '../utils/renderableTypes';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
+import {
+  tableToCsv,
+  tryParseMarkdownTable,
+  type TableAlignment,
+} from '../utils/markdownTables';
 
 interface MarkdownRendererProps {
   text: string;
@@ -136,6 +141,102 @@ function CodeFenceBlock({
   );
 }
 
+
+const ALIGN_CLASS: Record<TableAlignment, string> = {
+  left: 'text-left',
+  center: 'text-center',
+  right: 'text-right',
+};
+
+function MarkdownTable({
+  headers,
+  alignments,
+  rows,
+}: {
+  headers: string[];
+  alignments: TableAlignment[];
+  rows: string[][];
+}) {
+  const [copied, setCopied] = useState(false);
+  const csv = tableToCsv(headers, rows);
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(csv).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'table.csv';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="my-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1016] overflow-hidden">
+      <div className="flex items-center justify-end gap-0.5 px-2 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#131720]">
+        <button
+          type="button"
+          onClick={handleCopy}
+          aria-label="Copy CSV"
+          title={copied ? 'Copied' : 'Copy CSV'}
+          className="inline-flex items-center justify-center p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+        >
+          {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+        </button>
+        <button
+          type="button"
+          onClick={handleDownload}
+          aria-label="Download CSV"
+          title="Download CSV"
+          className="inline-flex items-center justify-center p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+        >
+          <Download className="w-3 h-3" />
+        </button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="min-w-full border-collapse text-[13.5px] leading-relaxed text-slate-700 dark:text-slate-300">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#131720]">
+              {headers.map((cell, i) => (
+                <th
+                  key={i}
+                  className={`px-3 py-2 font-semibold whitespace-nowrap text-slate-900 dark:text-white ${ALIGN_CLASS[alignments[i] || 'left']}`}
+                >
+                  {renderInline(cell)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, r) => (
+              <tr
+                key={r}
+                className="border-b border-slate-200 last:border-b-0 dark:border-slate-800"
+              >
+                {row.map((cell, c) => (
+                  <td
+                    key={c}
+                    className={`px-3 py-2 whitespace-nowrap ${ALIGN_CLASS[alignments[c] || 'left']}`}
+                  >
+                    {renderInline(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme = 'dark' }) => {
   // Split out fenced code blocks or raw inline <svg>...</svg> blocks
   const blocks: Array<{ kind: 'text' | 'code' | 'raw_svg'; content: string; lang?: string }> = [];
@@ -186,6 +287,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
         const lines = block.content.split('\n');
         const elements: React.ReactNode[] = [];
         let listBuffer: string[] = [];
+        let lIdx = 0;
 
         const flushList = (keyPrefix: string) => {
           if (listBuffer.length === 0) return;
@@ -199,12 +301,31 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
           listBuffer = [];
         };
 
-        lines.forEach((line, lIdx) => {
-          const trimmed = line.trim();
+        while (lIdx < lines.length) {
+          const trimmed = lines[lIdx].trim();
           if (!trimmed) {
             flushList(`${idx}-${lIdx}`);
-            return;
+            lIdx += 1;
+            continue;
           }
+
+          if (!/^#{1,3}\s/.test(trimmed)) {
+            const table = tryParseMarkdownTable(lines, lIdx);
+            if (table) {
+              flushList(`${idx}-${lIdx}`);
+              elements.push(
+                <MarkdownTable
+                  key={`table-${lIdx}`}
+                  headers={table.headers}
+                  alignments={table.alignments}
+                  rows={table.rows}
+                />
+              );
+              lIdx = table.endIndex;
+              continue;
+            }
+          }
+
           if (trimmed.startsWith('### ')) {
             flushList(`${idx}-${lIdx}`);
             elements.push(
@@ -232,7 +353,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
             flushList(`${idx}-${lIdx}`);
             elements.push(<p key={lIdx}>{renderInline(trimmed)}</p>);
           }
-        });
+          lIdx += 1;
+        }
         flushList(`${idx}-end`);
 
         return <React.Fragment key={idx}>{elements}</React.Fragment>;

@@ -187,5 +187,7 @@ test('system prompt describes automatic semantic search even when agent tools ar
   assert.match(withAgent, /Semantic search is enabled/);
   assert.match(withAgent, /You can also call the semantic_search tool/);
   assert.match(withAgent, /Agent Tools Enabled/);
+  assert.match(withAgent, /delete_file/);
+  assert.match(withAgent, /Use delete_file to remove a file inside the workspace/);
 });
 

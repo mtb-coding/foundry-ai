@@ -90,6 +90,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   maxAgentSteps: 6,
   requirePatchApproval: false,
   requireCommandApproval: true,
+  requireDeleteApproval: true,
   temperature: 0.4,
   topP: 0.9,
   topK: 40,
@@ -1227,6 +1228,13 @@ export default function App() {
               new Promise<boolean>((resolve) => {
                 pendingCommandApprovalsRef.current[stepId] = resolve;
               }),
+            requestDeleteApproval: (_path, stepId) =>
+              new Promise<boolean>((resolve) => {
+                pendingCommandApprovalsRef.current[stepId] = resolve;
+              }),
+            onDeleteFile: (path) => {
+              handleDeleteFile(path);
+            },
             semanticSearch: activeEmbeddingModel
               ? (q, k) =>
                   runSemanticQuery(
@@ -1319,6 +1327,7 @@ export default function App() {
     [
       activeEmbeddingModel,
       activeModel,
+      handleDeleteFile,
       handleUpsertFile,
       memoryActions,
       runSemanticQuery,

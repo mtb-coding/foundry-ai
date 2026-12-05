@@ -172,6 +172,78 @@ def resolve_contained_path(root_dir: str, rel_path: str) -> Path | None:
         return None
     return target
 
+def is_unsafe_relative_path(rel_path: str) -> bool:
+    raw = rel_path.strip()
+    if not raw:
+        return True
+    if Path(raw).is_absolute() or raw.startswith(("/", "\\")):
+        return True
+    if len(raw) >= 3 and raw[0].isalpha() and raw[1] == ":" and raw[2] in "/\\":
+        return True
+    if "\0" in raw:
+        return True
+    return any(part == ".." for part in raw.replace("\\", "/").split("/"))
+
+
+def delete_workspace_file(directory: str, rel_path: str) -> tuple[int, dict]:
+    dir_name = directory.strip()
+    rel = rel_path.strip()
+    if not dir_name or not rel:
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "directory and path are required."}
+    if is_unsafe_relative_path(rel):
+        return HTTPStatus.FORBIDDEN, {"ok": False, "error": "Path escapes bound workspace directory."}
+
+    root = Path(dir_name)
+    try:
+        resolved_root = Path(os.path.realpath(root))
+    except OSError:
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Directory not found."}
+    if not resolved_root.is_dir():
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Directory not found."}
+
+    clean_rel = rel.replace("\\", "/").lstrip("/")
+    joined = Path(os.path.abspath(str(resolved_root / clean_rel)))
+
+    if joined == resolved_root:
+        return HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cannot delete the workspace root."}
+    if resolved_root not in joined.parents:
+        return HTTPStatus.FORBIDDEN, {"ok": False, "error": "Path escapes bound workspace directory."}
+
+    try:
+        lst = joined.lstat()
+    except FileNotFoundError:
+        return HTTPStatus.NOT_FOUND, {"ok": False, "error": "File not found."}
+    except OSError as err:
+        return HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)}
+
+    import stat as stat_mod
+
+    if stat_mod.S_ISDIR(lst.st_mode) and not stat_mod.S_ISLNK(lst.st_mode):
+        return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Cannot delete directories."}
+
+    try:
+        real_target = Path(os.path.realpath(joined))
+        if real_target == resolved_root:
+            return HTTPStatus.FORBIDDEN, {"ok": False, "error": "Cannot delete the workspace root."}
+        if resolved_root not in real_target.parents:
+            return HTTPStatus.FORBIDDEN, {"ok": False, "error": "Path escapes bound workspace directory."}
+        if real_target.is_dir():
+            return HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Cannot delete directories."}
+    except OSError:
+        if stat_mod.S_ISLNK(lst.st_mode):
+            link = os.readlink(joined)
+            resolved_link = Path(os.path.abspath(str(joined.parent / link)))
+            if resolved_link == resolved_root or resolved_root not in resolved_link.parents:
+                return HTTPStatus.FORBIDDEN, {"ok": False, "error": "Path escapes bound workspace directory."}
+        else:
+            return HTTPStatus.NOT_FOUND, {"ok": False, "error": "File not found."}
+
+    try:
+        os.unlink(joined)
+        return HTTPStatus.OK, {"ok": True}
+    except OSError as err:
+        return HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)}
+
 
 def scan_directory_files(root_dir: str, max_files: int = 400) -> dict[str, str]:
     files: dict[str, str] = {}
@@ -476,19 +548,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
         data = self._read_json_body()
         directory = str(data.get("directory") or "").strip()
         rel_path = str(data.get("path") or "").strip()
-        if not directory or not rel_path:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "directory and path are required."})
-            return
-        target = resolve_contained_path(directory, rel_path)
-        if not target:
-            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Path escapes bound workspace directory."})
-            return
-        try:
-            if target.is_file():
-                target.unlink()
-            self._send_json(HTTPStatus.OK, {"ok": True})
-        except Exception as err:
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+        status, body = delete_workspace_file(directory, rel_path)
+        self._send_json(status, body)
 
     def _handle_workspace_exec(self) -> None:
         data = self._read_json_body()

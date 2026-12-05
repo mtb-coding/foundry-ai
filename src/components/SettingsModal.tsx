@@ -636,7 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Enable Autonomous Agent Mode (list, read, search, semantic_search, patch, run_command)
+                  Enable Autonomous Agent Mode (list, read, search, semantic_search, patch, run_command, delete_file)
                 </span>
                 <input
                   type="checkbox"
@@ -654,6 +654,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="checkbox"
                   checked={settings.requireCommandApproval}
                   onChange={(e) => update('requireCommandApproval', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Require approval before deleting workspace files
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.requireDeleteApproval}
+                  onChange={(e) => update('requireDeleteApproval', e.target.checked)}
                   className="w-4 h-4 accent-blue-600 rounded"
                 />
               </label>

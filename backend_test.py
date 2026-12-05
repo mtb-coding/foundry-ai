@@ -11,6 +11,7 @@ from pathlib import Path
 from backend import (
     FOUNDRY_TOKEN,
     FoundryHandler,
+    delete_workspace_file,
     inject_foundry_token,
     is_allowed_api_host,
     is_allowed_api_origin,
@@ -216,6 +217,94 @@ class BackendTest(unittest.TestCase):
                 ok_data = json.loads(ok_res.read().decode("utf-8"))
             self.assertEqual(ok_data["exitCode"], 0)
             self.assertIn("foundry-ok", ok_data["stdout"])
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+
+
+
+    def test_delete_workspace_file_confinement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "notes.txt").write_text("hello", encoding="utf-8")
+            status, body = delete_workspace_file(str(root), "notes.txt")
+            self.assertEqual(status, 200)
+            self.assertTrue(body["ok"])
+            self.assertFalse((root / "notes.txt").exists())
+
+            outside = root.parent / "py-outside.txt"
+            outside.write_text("keep-me", encoding="utf-8")
+            try:
+                status, body = delete_workspace_file(str(root), "../py-outside.txt")
+                self.assertEqual(status, 403)
+                self.assertFalse(body["ok"])
+                self.assertEqual(outside.read_text(encoding="utf-8"), "keep-me")
+
+                status, body = delete_workspace_file(str(root), str(outside))
+                self.assertEqual(status, 403)
+                self.assertTrue(outside.exists())
+            finally:
+                outside.unlink(missing_ok=True)
+
+            status, body = delete_workspace_file(str(root), ".")
+            self.assertEqual(status, 403)
+            self.assertTrue(root.is_dir())
+
+            status, body = delete_workspace_file(str(root), "missing.txt")
+            self.assertEqual(status, 404)
+
+            secret = root.parent / "py-secret.txt"
+            secret.write_text("secret", encoding="utf-8")
+            link = root / "escape.txt"
+            link.symlink_to(secret)
+            try:
+                status, body = delete_workspace_file(str(root), "escape.txt")
+                self.assertEqual(status, 403)
+                self.assertTrue(secret.exists())
+                self.assertTrue(link.exists())
+            finally:
+                if link.exists() or link.is_symlink():
+                    link.unlink()
+                secret.unlink(missing_ok=True)
+
+    def test_workspace_delete_http_confinement(self) -> None:
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), FoundryHandler)
+        port = proxy.server_address[1]
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as ws:
+                notes = Path(ws) / "notes.txt"
+                notes.write_text("hello", encoding="utf-8")
+
+                def post(path: str, payload: dict) -> tuple[int, dict]:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/workspace/delete",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=3) as res:
+                            return res.status, json.loads(res.read().decode("utf-8"))
+                    except urllib.error.HTTPError as err:
+                        return err.code, json.loads(err.read().decode("utf-8"))
+
+                status, body = post("/api/workspace/delete", {"directory": ws, "path": "notes.txt"})
+                self.assertEqual(status, 200)
+                self.assertTrue(body["ok"])
+                self.assertFalse(notes.exists())
+
+                status, body = post("/api/workspace/delete", {"directory": ws, "path": "../x.txt"})
+                self.assertEqual(status, 403)
+
+                status, body = post("/api/workspace/delete", {"directory": ws, "path": "/etc/passwd"})
+                self.assertEqual(status, 403)
+
+                status, body = post("/api/workspace/delete", {"directory": ws, "path": "."})
+                self.assertEqual(status, 403)
+
+                status, body = post("/api/workspace/delete", {"directory": ws, "path": "missing.txt"})
+                self.assertEqual(status, 404)
         finally:
             proxy.shutdown()
             proxy.server_close()

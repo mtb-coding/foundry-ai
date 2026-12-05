@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeWorkspaceTool, parseXmlToolCalls } from './agentRunner';
-import type { WorkspaceFile } from '../types/harness';
+import { executeWorkspaceTool, parseXmlToolCalls, runLiveOllamaAgentLoop } from './agentRunner';
+import type { InferenceSettings, WorkspaceFile } from '../types/harness';
 
 test('parseXmlToolCalls extracts tool_call JSON payloads', () => {
   const text = `Checking files...\n<tool_call>{"name": "read_file", "arguments": {"path": "src/App.tsx"}}</tool_call>`;
@@ -139,3 +139,200 @@ test('executeWorkspaceTool handles memory_write, memory_read, and memory_delete'
   assert.equal(store.length, 0);
 });
 
+
+function makeFile(path: string, content: string): WorkspaceFile {
+  return {
+    path,
+    content,
+    language: 'plaintext',
+    updatedAt: 1,
+    createdBy: 'user',
+  };
+}
+
+const BASE_SETTINGS: InferenceSettings = {
+  endpoint: 'http://127.0.0.1:11434',
+  transport: 'proxy',
+  demoMode: false,
+  agentMode: true,
+  maxAgentSteps: 6,
+  requirePatchApproval: false,
+  requireCommandApproval: true,
+  requireDeleteApproval: true,
+  temperature: 0.4,
+  topP: 0.9,
+  topK: 40,
+  numCtx: 32768,
+  maxTokens: 4096,
+  systemPreset: 'standard',
+  customSystemPrompt: '',
+  autoApplyFiles: true,
+  autoOpenArtifact: true,
+  embeddingModel: '',
+  ragEnabled: false,
+  ragTopK: 4,
+  autoCompact: false,
+  compactThresholdRatio: 0.72,
+  memoryEnabled: false,
+  thinkEnabled: false,
+  maxThinkingTokens: 0,
+};
+
+test('executeWorkspaceTool deletes a workspace file after approval', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'notes.txt': makeFile('notes.txt', 'hello'),
+  };
+  let deleted = '';
+  const res = await executeWorkspaceTool(
+    'delete_file',
+    { path: 'notes.txt' },
+    {
+      files,
+      onUpsertFile: () => {},
+      requestDeleteApproval: async () => true,
+      onDeleteFile: (p) => {
+        deleted = p;
+      },
+    }
+  );
+  assert.equal(res.status, 'completed');
+  assert.equal(files['notes.txt'], undefined);
+  assert.equal(deleted, 'notes.txt');
+});
+
+test('executeWorkspaceTool keeps the file when delete approval is rejected', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'notes.txt': makeFile('notes.txt', 'hello'),
+  };
+  let deleted = '';
+  const res = await executeWorkspaceTool(
+    'delete_file',
+    { path: 'notes.txt' },
+    {
+      files,
+      onUpsertFile: () => {},
+      requestDeleteApproval: async () => false,
+      onDeleteFile: (p) => {
+        deleted = p;
+      },
+    }
+  );
+  assert.equal(res.status, 'rejected');
+  assert.equal(files['notes.txt']?.content, 'hello');
+  assert.equal(deleted, '');
+});
+
+test('executeWorkspaceTool rejects missing and escaping delete_file paths', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'notes.txt': makeFile('notes.txt', 'hello'),
+  };
+  const missing = await executeWorkspaceTool(
+    'delete_file',
+    { path: 'gone.txt' },
+    { files, onUpsertFile: () => {} }
+  );
+  assert.equal(missing.status, 'error');
+  assert.match(missing.output, /not found/i);
+
+  const traversal = await executeWorkspaceTool(
+    'delete_file',
+    { path: '../notes.txt' },
+    { files, onUpsertFile: () => {} }
+  );
+  assert.equal(traversal.status, 'error');
+  assert.match(traversal.output, /Invalid file path/i);
+  assert.equal(files['notes.txt']?.content, 'hello');
+});
+
+test('runLiveOllamaAgentLoop deletes a file after a mock model calls delete_file and it is approved', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'notes.txt': makeFile('notes.txt', 'hello'),
+  };
+  let deleted = '';
+  let turn = 0;
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'Delete notes.txt',
+        createdAt: 1,
+      },
+    ],
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    onDeleteFile: (p) => {
+      deleted = p;
+      delete files[p];
+    },
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    requestDeleteApproval: async () => true,
+    streamTurn: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'delete_file', arguments: { path: 'notes.txt' } } }],
+          stats: {},
+        };
+      }
+      return { text: 'Deleted notes.txt.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.equal(files['notes.txt'], undefined);
+  assert.equal(deleted, 'notes.txt');
+  assert.equal(result.steps[0]?.name, 'delete_file');
+  assert.equal(result.steps[0]?.status, 'completed');
+  assert.match(result.text, /Deleted notes\.txt/);
+});
+
+test('runLiveOllamaAgentLoop keeps the file when a mock delete_file call is rejected', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'notes.txt': makeFile('notes.txt', 'hello'),
+  };
+  let deleted = '';
+  let turn = 0;
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'Delete notes.txt',
+        createdAt: 1,
+      },
+    ],
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    onDeleteFile: (p) => {
+      deleted = p;
+    },
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    requestDeleteApproval: async () => false,
+    streamTurn: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'delete_file', arguments: { path: 'notes.txt' } } }],
+          stats: {},
+        };
+      }
+      return { text: 'I did not delete the file.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.equal(files['notes.txt']?.content, 'hello');
+  assert.equal(deleted, '');
+  assert.equal(result.steps[0]?.status, 'rejected');
+});

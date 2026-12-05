@@ -15,6 +15,7 @@ import {
   isLoopbackBindHost,
   tokensMatch,
 } from './localSecurity';
+import { deleteWorkspaceFile } from './workspacePaths';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -418,23 +419,8 @@ async function startServer() {
   app.post('/api/workspace/delete', requireFoundryToken, (req, res) => {
     const directory = String(req.body?.directory || '').trim();
     const relPath = String(req.body?.path || '').trim();
-    if (!directory || !relPath) {
-      res.status(400).json({ ok: false, error: 'directory and path are required.' });
-      return;
-    }
-    const target = resolveContainedPath(directory, relPath);
-    if (!target) {
-      res.status(403).json({ ok: false, error: 'Path escapes bound workspace directory.' });
-      return;
-    }
-    try {
-      if (fs.existsSync(target) && fs.statSync(target).isFile()) {
-        fs.unlinkSync(target);
-      }
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Delete failed' });
-    }
+    const result = deleteWorkspaceFile(directory, relPath);
+    res.status(result.status).json(result.body);
   });
 
   app.post('/api/workspace/exec', requireFoundryToken, async (req, res) => {
