@@ -97,6 +97,8 @@ export interface ChatMessage {
   createdAt: number;
   model?: string;
   stats?: GenerationStats;
+  thinking?: string;
+  isThinking?: boolean;
   error?: string;
   agentSteps?: AgentToolStep[];
   ragHits?: RagChunkHit[];
@@ -119,6 +121,7 @@ export interface OllamaModelInfo {
   modifiedAt?: string;
   isVision?: boolean;
   isReasoning?: boolean;
+  supportsThinking?: boolean;
   isEmbedding?: boolean;
   contextLength?: number;
 }
@@ -167,6 +170,7 @@ export interface InferenceSettings {
   autoCompact: boolean;
   compactThresholdRatio: number;
   memoryEnabled: boolean;
+  thinkEnabled: boolean;
 }
 
 export interface StudioSession {

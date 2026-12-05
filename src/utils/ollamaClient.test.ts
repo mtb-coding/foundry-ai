@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  accumulateChatDeltas,
+  clearThinkingSupportCache,
+  isReasoningModelName,
+  supportsThinkingFromShow,
+  thinkRequestValue,
+} from './ollamaClient';
+
+test('accumulateChatDeltas collects thinking before content and ends the thinking phase', () => {
+  let state = accumulateChatDeltas({ content: '', thinking: '' }, { thinking: 'Let me ' });
+  assert.equal(state.thinking, 'Let me ');
+  assert.equal(state.content, '');
+  assert.equal(state.isThinking, true);
+
+  state = accumulateChatDeltas(state, { thinking: 'write a script.' });
+  assert.equal(state.thinking, 'Let me write a script.');
+  assert.equal(state.isThinking, true);
+
+  state = accumulateChatDeltas(state, { content: '```python\nprint(1)' });
+  assert.equal(state.content, '```python\nprint(1)');
+  assert.equal(state.thinking, 'Let me write a script.');
+  assert.equal(state.isThinking, false);
+
+  state = accumulateChatDeltas(state, { content: '\n```' });
+  assert.equal(state.content, '```python\nprint(1)\n```');
+  assert.equal(state.isThinking, false);
+});
+
+test('supportsThinkingFromShow reads the capabilities array and otherwise returns null', () => {
+  assert.equal(supportsThinkingFromShow({ capabilities: ['completion', 'thinking'] }), true);
+  assert.equal(supportsThinkingFromShow({ capabilities: ['completion', 'tools'] }), false);
+  assert.equal(supportsThinkingFromShow({ model: 'qwen3' }), null);
+  assert.equal(supportsThinkingFromShow(null), null);
+});
+
+test('thinkRequestValue sends think only for supported models', () => {
+  clearThinkingSupportCache();
+  const settings = {
+    thinkEnabled: true,
+    endpoint: 'http://127.0.0.1:11434',
+    transport: 'proxy' as const,
+  };
+  assert.equal(thinkRequestValue('deepseek-r1:14b', settings), true);
+  assert.equal(thinkRequestValue('llama3.3:70b', settings), undefined);
+  assert.equal(
+    thinkRequestValue('deepseek-r1:14b', { ...settings, thinkEnabled: false }),
+    false
+  );
+});
+
+test('isReasoningModelName matches known reasoning name patterns', () => {
+  assert.equal(isReasoningModelName('deepseek-r1:14b'), true);
+  assert.equal(isReasoningModelName('qwen3-thinking'), true);
+  assert.equal(isReasoningModelName('llama3.3:70b'), false);
+});

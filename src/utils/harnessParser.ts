@@ -73,7 +73,14 @@ function parseAttributes(attrString: string): Record<string, string> {
   return attrs;
 }
 
-export function extractThinking(raw: string): {
+export interface ParseAssistantOptions {
+  isFinal?: boolean;
+}
+
+export function extractThinking(
+  raw: string,
+  options?: ParseAssistantOptions
+): {
   thinking: string | null;
   isThinking: boolean;
   body: string;
@@ -87,6 +94,13 @@ export function extractThinking(raw: string): {
   if (closeIdx === -1) {
     const thinking = raw.slice(openIdx + 7).trimStart();
     const before = raw.slice(0, openIdx).trim();
+    if (options?.isFinal) {
+      return {
+        thinking,
+        isThinking: false,
+        body: [before, thinking].filter(Boolean).join('\n'),
+      };
+    }
     return {
       thinking,
       isThinking: true,
@@ -141,8 +155,11 @@ function extractPathFromFirstCodeLine(
  * - <foundry_patch path="...">...</foundry_patch> (search/replace surgical diffs)
  * - Annotated or filename-hinted fenced code blocks
  */
-export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
-  const { thinking, isThinking, body } = extractThinking(raw);
+export function parseAssistantResponse(
+  raw: string,
+  options?: ParseAssistantOptions
+): ParsedAssistantPayload {
+  const { thinking, isThinking, body } = extractThinking(raw, options);
   const segments: MessageSegment[] = [];
   const artifacts: ParsedArtifact[] = [];
   const files: ParsedFileOp[] = [];
@@ -154,6 +171,7 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let autoArtifactCount = 0;
+  const streamFlag = (open: boolean) => (options?.isFinal ? false : open);
 
   while ((match = tokenRegex.exec(body)) !== null) {
     let precedingText = match.index > lastIndex ? body.slice(lastIndex, match.index) : '';
@@ -164,7 +182,7 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       }
       const attrs = parseAttributes(match[2] || '');
       const content = (match[3] || '').replace(/^\n/, '').replace(/\n$/, '');
-      const isStreaming = match[4] === '';
+      const isStreaming = streamFlag(match[4] === '');
       autoArtifactCount += 1;
       const language = attrs.language || (attrs.type === 'react' ? 'tsx' : attrs.type || 'tsx');
       const type = normalizeArtifactType(attrs.type, language);
@@ -185,7 +203,7 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       const attrs = parseAttributes(match[6] || '');
       const filePath = (attrs.path || attrs.name || 'untitled.txt').replace(/^\/+/, '');
       const content = (match[7] || '').replace(/^\n/, '').replace(/\n$/, '');
-      const isStreaming = match[8] === '';
+      const isStreaming = streamFlag(match[8] === '');
       const language = attrs.language || inferLanguageFromPath(filePath);
       const fileOp: ParsedFileOp = {
         path: filePath,
@@ -202,7 +220,7 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       const attrs = parseAttributes(match[10] || '');
       const filePath = (attrs.path || attrs.file || 'untitled.txt').replace(/^\/+/, '');
       const rawContent = (match[11] || '').replace(/^\n/, '').replace(/\n$/, '');
-      const isStreaming = match[12] === '';
+      const isStreaming = streamFlag(match[12] === '');
       const hunks = parseSearchReplaceHunks(rawContent);
       const patchOp: ParsedPatchOp = {
         path: filePath,
@@ -216,7 +234,7 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       const lang = (match[13] || '').toLowerCase();
       let filePath = (match[14] || match[15] || '').replace(/^\/+/, '');
       let content = (match[16] || '').replace(/\n$/, '');
-      const isStreaming = match[17] === '';
+      const isStreaming = streamFlag(match[17] === '');
 
       if (!filePath && precedingText.trim()) {
         const lines = precedingText.trimEnd().split('\n');

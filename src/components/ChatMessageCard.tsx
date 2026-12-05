@@ -197,8 +197,13 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
     );
   }
 
-  const parsed = parseAssistantResponse(message.content);
-  const showThinking = Boolean(parsed.thinking);
+  const parsed = parseAssistantResponse(message.content, { isFinal: !isStreaming });
+  const thinkingText =
+    [message.thinking, parsed.thinking]
+      .filter((part): part is string => Boolean(part && part.trim()))
+      .join('\n\n') || null;
+  const isThinkingNow = Boolean(isStreaming && (message.isThinking || parsed.isThinking));
+  const showThinking = Boolean(thinkingText);
   const steps = message.agentSteps || [];
   const hasActiveStep = steps.some(
     (s) => s.status === 'running' || s.status === 'awaiting_approval'
@@ -403,22 +408,22 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           <button
             type="button"
             onClick={() => setThinkExpanded((v) => !v)}
-            aria-expanded={thinkExpanded || parsed.isThinking}
+            aria-expanded={thinkExpanded || isThinkingNow}
             className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
           >
             <span className="inline-flex items-center gap-2 font-medium">
               <Brain className="w-3.5 h-3.5 text-slate-500" />
-              {parsed.isThinking ? 'Thinking...' : 'Reasoning Trace'}
+              {isThinkingNow ? 'Thinking...' : 'Reasoning Trace'}
             </span>
-            {thinkExpanded || parsed.isThinking ? (
+            {thinkExpanded || isThinkingNow ? (
               <ChevronDown className="w-3.5 h-3.5" />
             ) : (
               <ChevronRight className="w-3.5 h-3.5" />
             )}
           </button>
-          {(thinkExpanded || parsed.isThinking) && (
+          {(thinkExpanded || isThinkingNow) && (
             <div className="px-3 pb-3 pt-1 border-t border-slate-200/70 dark:border-slate-800/70 text-xs font-mono leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-wrap max-h-52 overflow-y-auto">
-              {parsed.thinking}
+              {thinkingText}
             </div>
           )}
         </div>
@@ -681,7 +686,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           return null;
         })}
 
-        {isStreaming && parsed.segments.length === 0 && !parsed.thinking && steps.length === 0 && (
+        {isStreaming && parsed.segments.length === 0 && !thinkingText && steps.length === 0 && (
           <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
             Awaiting first tokens...
           </div>
