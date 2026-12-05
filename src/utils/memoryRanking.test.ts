@@ -4,11 +4,13 @@ import type { MemoryEntry } from '../types/harness';
 import { cosineSimilarity } from './embeddings';
 import {
   MEMORY_EMBED_CACHE_KEY,
-  MEMORY_RELEVANCE_THRESHOLD,
+  buildMemoryQueryText,
   keywordRelevanceScore,
   memoryEmbedCacheKey,
+  prepareTurnEmbeddings,
   resolveMemoryRanking,
   searchMemoriesRanked,
+  selectRelevantIds,
   type MemoryEmbedCache,
 } from './memoryRanking';
 import {
@@ -114,16 +116,13 @@ test('resolveMemoryRanking orders overflow memories by a fake embedder', async (
     embeddingModel: 'nomic-embed-text',
     embed,
     cache: {},
-    threshold: MEMORY_RELEVANCE_THRESHOLD,
   });
 
   assert.ok(ranked?.ranked);
   assert.equal(ranked.ranked[0].id, 'mem-ui');
   assert.deepEqual(ranked.relevantIds, ['mem-ui']);
   assert.equal(embedCalls, 1);
-  assert.ok(
-    cosineSimilarity(vectors.query, vectors['mem-ui']) >= MEMORY_RELEVANCE_THRESHOLD
-  );
+  assert.ok(cosineSimilarity(vectors.query, vectors['mem-ui']) > 0.5);
 
   const packedDefault = packMemoriesForPrompt(filterActiveMemories(memories, 'sess-1'), 3500);
   const packedRanked = packMemoriesForPrompt(ranked.ranked, 3500);
@@ -441,4 +440,117 @@ test('searchMemoriesRanked surfaces relevant memories with embeddings and falls 
     keywords.map((m) => m.id),
     failed.map((m) => m.id)
   );
+});
+
+
+test('selectRelevantIds ignores a flat high-scoring distribution', () => {
+  const scores = new Map([
+    ['a', 0.81],
+    ['b', 0.808],
+    ['c', 0.805],
+    ['d', 0.802],
+    ['e', 0.8],
+    ['f', 0.799],
+  ]);
+  assert.deepEqual(selectRelevantIds(scores), []);
+});
+
+test('selectRelevantIds keeps a clear winner above the distribution', () => {
+  const scores = new Map([
+    ['winner', 0.84],
+    ['mid-a', 0.22],
+    ['mid-b', 0.2],
+    ['mid-c', 0.19],
+    ['mid-d', 0.18],
+    ['mid-e', 0.17],
+  ]);
+  assert.deepEqual(selectRelevantIds(scores), ['winner']);
+});
+
+test('resolveMemoryRanking treats a flat high-scoring embedder as having no relevant memories', async () => {
+  const memories = overflowingMemories();
+  const ranked = await resolveMemoryRanking({
+    memories,
+    sessionId: 'sess-1',
+    query: 'Please keep the dark mode palette consistent.',
+    embeddingModel: 'nomic-embed-text',
+    cache: {},
+    embed: async (texts) => texts.map(() => unit([1, 0])),
+  });
+  assert.equal(ranked, undefined);
+  const block = formatMemoriesForSystemPrompt(memories, 'sess-1');
+  assert.match(block, /\d+ more saved memories not shown\.\n<\/persistent_memory>/);
+  assert.equal(block.includes('relevant to this message'), false);
+  const first = block.split('\n').find((line) => line.startsWith('- ['));
+  assert.match(first || '', /Python Env/);
+});
+
+test('a short follow-up matches through the previous turn', async () => {
+  const memories = overflowingMemories();
+  const query = buildMemoryQueryText([
+    { role: 'user', content: 'Please keep the dark mode palette consistent.' },
+    {
+      role: 'assistant',
+      content: 'I will stick with the slate dark theme and Plus Jakarta Sans.',
+    },
+    { role: 'user', content: 'Do that again.' },
+  ]);
+  assert.match(query, /Do that again/);
+  assert.match(query, /dark mode palette/);
+  assert.match(query, /slate dark theme/);
+
+  const ranked = await resolveMemoryRanking({
+    memories,
+    sessionId: 'sess-1',
+    query,
+    embeddingModel: 'nomic-embed-text',
+    cache: {},
+    embed: async (texts) =>
+      texts.map((text) =>
+        /dark mode|palette|jakarta|slate dark/i.test(text) ? unit([1, 0]) : unit([0, 1])
+      ),
+  });
+  assert.ok(ranked?.ranked);
+  assert.equal(ranked.ranked[0].id, 'mem-ui');
+  assert.deepEqual(ranked.relevantIds, ['mem-ui']);
+});
+
+test('prepareTurnEmbeddings shares one query embed between ranking and RAG', async () => {
+  const memories = overflowingMemories();
+  const cache: MemoryEmbedCache = {};
+  let calls = 0;
+  const embed = async (texts: string[]) => {
+    calls += 1;
+    return texts.map((text) =>
+      /dark mode|palette/i.test(text) ? unit([1, 0]) : unit([0, 1])
+    );
+  };
+  const query = 'Please keep the dark mode palette consistent.';
+  const prepared = await prepareTurnEmbeddings({
+    query,
+    memories,
+    sessionId: 'sess-1',
+    embeddingModel: 'nomic-embed-text',
+    embed,
+    cache,
+    includeMemories: true,
+  });
+  assert.ok(prepared?.queryVector);
+  assert.equal(calls, 1);
+
+  const ranked = await resolveMemoryRanking({
+    memories,
+    sessionId: 'sess-1',
+    query,
+    embeddingModel: 'nomic-embed-text',
+    embed,
+    cache,
+    queryVector: prepared.queryVector,
+  });
+  assert.ok(ranked?.ranked);
+  assert.equal(ranked.ranked[0].id, 'mem-ui');
+  assert.equal(calls, 1);
+  // Workspace RAG reuses the same vector instead of embedding the query again.
+  assert.equal(prepared.queryVector.length, 2);
+  assert.equal(calls, 1);
 });

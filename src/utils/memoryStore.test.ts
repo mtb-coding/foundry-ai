@@ -4,6 +4,7 @@ import type { MemoryEntry } from '../types/harness';
 import {
   filterActiveMemories,
   formatMemoriesForSystemPrompt,
+  formatOverflowMemoryNote,
   packMemoriesForPrompt,
   searchMemories,
   upsertMemoryEntry,
@@ -132,4 +133,22 @@ test('formatMemoriesForSystemPrompt appends overflow notes in chat and Agent mod
   const chatWithoutClose = chat.replace(/\n<\/persistent_memory>$/, '');
   assert.equal(agent, `${chatWithoutClose} Use memory_read to search them.\n</persistent_memory>`);
   assert.equal(packed.omitted > 0, true);
+});
+
+
+test('formatOverflowMemoryNote uses singular and plural wording', () => {
+  assert.equal(formatOverflowMemoryNote(1, 0, false), '1 more saved memory not shown.');
+  assert.equal(
+    formatOverflowMemoryNote(1, 1, false),
+    '1 more saved memory not shown (1 relevant to this message).'
+  );
+  assert.equal(
+    formatOverflowMemoryNote(1, 1, true),
+    '1 more saved memory not shown (1 relevant to this message). Use memory_read to search them.'
+  );
+  assert.equal(formatOverflowMemoryNote(4, 0, false), '4 more saved memories not shown.');
+  assert.equal(
+    formatOverflowMemoryNote(4, 2, true),
+    '4 more saved memories not shown (2 relevant to this message). Use memory_read to search them.'
+  );
 });

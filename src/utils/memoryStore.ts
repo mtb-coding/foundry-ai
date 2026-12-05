@@ -137,9 +137,10 @@ export function formatOverflowMemoryNote(
   omittedRelevant = 0,
   agentMode = false
 ): string {
-  let note = `${omitted} more saved memories not shown.`;
+  const memoryWord = omitted === 1 ? 'memory' : 'memories';
+  let note = `${omitted} more saved ${memoryWord} not shown.`;
   if (omittedRelevant > 0) {
-    note = `${omitted} more saved memories not shown (${omittedRelevant} relevant to this message).`;
+    note = `${omitted} more saved ${memoryWord} not shown (${omittedRelevant} relevant to this message).`;
   }
   if (agentMode) {
     note += ' Use memory_read to search them.';

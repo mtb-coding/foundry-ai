@@ -48,9 +48,15 @@ import { applySurgicalPatch } from './utils/surgicalPatch';
 import { planContextCompaction } from './utils/contextCompaction';
 import {
   filterActiveMemories,
+  memoriesExceedPromptBudget,
   upsertMemoryEntry,
 } from './utils/memoryStore';
-import { resolveMemoryRanking, searchMemoriesRanked } from './utils/memoryRanking';
+import {
+  buildMemoryQueryText,
+  prepareTurnEmbeddings,
+  resolveMemoryRanking,
+  searchMemoriesRanked,
+} from './utils/memoryRanking';
 import {
   formatRagContextBlock,
   generateLocalDemoEmbedding,
@@ -549,11 +555,13 @@ export default function App() {
       filesSnapshot: Record<string, WorkspaceFile>,
       sessionId: string,
       topK = 5,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      queryVector?: number[]
     ): Promise<SemanticSearchHit[]> => {
       const idx = await ensureWorkspaceIndex(sessionId, filesSnapshot, signal);
       if (!idx || idx.entries.length === 0) return [];
-      const [queryVec] = await embedTexts([query], signal);
+      const queryVec =
+        queryVector && queryVector.length > 0 ? queryVector : (await embedTexts([query], signal))[0];
       if (!queryVec || queryVec.length === 0) return [];
       const minScore = settings.demoMode ? 0.04 : 0.15;
       return searchVectorIndex(queryVec, idx.entries, topK, minScore);
@@ -1118,14 +1126,39 @@ export default function App() {
 
       const latestUserText =
         [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
+      const memoryQuery = buildMemoryQueryText(historyForModel) || latestUserText;
+      const willRankMemories =
+        settings.memoryEnabled &&
+        Boolean(memoryQuery.trim()) &&
+        memoriesExceedPromptBudget(memoriesRef.current, activeSessionRef.current.id);
+      const willAutoRag =
+        settings.ragEnabled &&
+        Boolean(activeEmbeddingModel) &&
+        Object.keys(workspaceSnapshot).length > 0 &&
+        Boolean(memoryQuery.trim());
 
-      const memoryRankingPromise = settings.memoryEnabled
+      let sharedQueryVector: number[] | undefined;
+      if (activeEmbeddingModel && (willRankMemories || willAutoRag)) {
+        const prepared = await prepareTurnEmbeddings({
+          query: memoryQuery,
+          memories: memoriesRef.current,
+          sessionId: activeSessionRef.current.id,
+          embeddingModel: activeEmbeddingModel,
+          embed: (texts, signal) => embedTexts(texts, signal),
+          includeMemories: willRankMemories,
+          signal: controller.signal,
+        });
+        sharedQueryVector = prepared?.queryVector;
+      }
+
+      const memoryRankingPromise = willRankMemories
         ? resolveMemoryRanking({
             memories: memoriesRef.current,
             sessionId: activeSessionRef.current.id,
-            query: latestUserText,
+            query: memoryQuery,
             embeddingModel: activeEmbeddingModel || undefined,
             embed: (texts, signal) => embedTexts(texts, signal),
+            queryVector: sharedQueryVector,
             signal: controller.signal,
           })
         : Promise.resolve(undefined);
@@ -1133,19 +1166,15 @@ export default function App() {
       let ragHits: RagChunkHit[] = [];
       let ragContextBlock = '';
 
-      if (
-        settings.ragEnabled &&
-        activeEmbeddingModel &&
-        Object.keys(workspaceSnapshot).length > 0 &&
-        latestUserText.trim()
-      ) {
+      if (willAutoRag) {
         try {
           const hits = await runSemanticQuery(
-            latestUserText,
+            memoryQuery,
             workspaceSnapshot,
             activeSessionRef.current.id,
             settings.ragTopK,
-            controller.signal
+            controller.signal,
+            sharedQueryVector
           );
           if (hits.length > 0) {
             ragContextBlock = formatRagContextBlock(hits);
