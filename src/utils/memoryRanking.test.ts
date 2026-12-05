@@ -7,6 +7,7 @@ import {
   buildMemoryQueryText,
   keywordRelevanceScore,
   memoryEmbedCacheKey,
+  tokenizeMemoryText,
   prepareTurnEmbeddings,
   resolveMemoryRanking,
   searchMemoriesRanked,
@@ -73,6 +74,22 @@ test('keywordRelevanceScore measures query term coverage', () => {
   assert.equal(keywordRelevanceScore('Python tests', 'Python Env', 'pytest for tests'), 1);
   assert.equal(keywordRelevanceScore('python type system', 'Python Env', 'standard library'), 1 / 3);
   assert.equal(keywordRelevanceScore('typescript', 'Python Env', 'standard library'), 0);
+  assert.ok(
+    keywordRelevanceScore(
+      'src/utils/memoryRanking.ts',
+      'Ranking module',
+      'The scorer lives in src/utils/memoryRanking.ts.'
+    ) > 0.9
+  );
+  assert.ok(
+    keywordRelevanceScore(
+      'memoryRanking.ts',
+      'Ranking module',
+      'The scorer lives in src/utils/memoryRanking.ts.'
+    ) > 0
+  );
+  assert.ok(tokenizeMemoryText('src/utils/memoryRanking.ts').includes('memoryranking.ts'));
+  assert.equal(keywordRelevanceScore('Please keep going', 'Python Env', 'standard library'), 0);
 });
 
 test('resolveMemoryRanking returns undefined when memories fit the budget', async () => {
@@ -209,7 +226,7 @@ test('memory embedding cache skips unchanged memories and re-embeds edits', asyn
   assert.equal(cache[uiKey], undefined);
 });
 
-test('resolveMemoryRanking falls back silently when embedding fails or times out', async () => {
+test('resolveMemoryRanking falls back to keywords when embedding fails or times out', async () => {
   const memories = overflowingMemories();
   const failed = await resolveMemoryRanking({
     memories,
@@ -221,7 +238,9 @@ test('resolveMemoryRanking falls back silently when embedding fails or times out
       throw new Error('ollama down');
     },
   });
-  assert.equal(failed, undefined);
+  assert.ok(failed?.ranked);
+  assert.equal(failed.ranked[0].id, 'mem-ui');
+  assert.deepEqual(failed.relevantIds, ['mem-ui']);
 
   const timedOut = await resolveMemoryRanking({
     memories,
@@ -240,7 +259,9 @@ test('resolveMemoryRanking falls back silently when embedding fails or times out
         signal?.addEventListener('abort', fail, { once: true });
       }),
   });
-  assert.equal(timedOut, undefined);
+  assert.ok(timedOut?.ranked);
+  assert.equal(timedOut.ranked[0].id, 'mem-ui');
+  assert.deepEqual(timedOut.relevantIds, ['mem-ui']);
 });
 
 test('load and save of the memory embedding cache is isolated in tests', async () => {
@@ -440,6 +461,13 @@ test('searchMemoriesRanked surfaces relevant memories with embeddings and falls 
     keywords.map((m) => m.id),
     failed.map((m) => m.id)
   );
+
+  const none = await searchMemoriesRanked({
+    memories,
+    sessionId: 'sess-1',
+    query: 'quantum chromodynamics lattice gauge theory',
+  });
+  assert.deepEqual(none, []);
 });
 
 
@@ -467,12 +495,27 @@ test('selectRelevantIds keeps a clear winner above the distribution', () => {
   assert.deepEqual(selectRelevantIds(scores), ['winner']);
 });
 
-test('resolveMemoryRanking treats a flat high-scoring embedder as having no relevant memories', async () => {
+test('a flat embedder still ranks a distinctive keyword match', async () => {
   const memories = overflowingMemories();
   const ranked = await resolveMemoryRanking({
     memories,
     sessionId: 'sess-1',
     query: 'Please keep the dark mode palette consistent.',
+    embeddingModel: 'nomic-embed-text',
+    cache: {},
+    embed: async (texts) => texts.map(() => unit([1, 0])),
+  });
+  assert.ok(ranked?.ranked);
+  assert.equal(ranked.ranked[0].id, 'mem-ui');
+  assert.deepEqual(ranked.relevantIds, ['mem-ui']);
+});
+
+test('a flat embedder with no keyword matches marks nothing relevant', async () => {
+  const memories = overflowingMemories();
+  const ranked = await resolveMemoryRanking({
+    memories,
+    sessionId: 'sess-1',
+    query: 'quantum chromodynamics lattice gauge theory',
     embeddingModel: 'nomic-embed-text',
     cache: {},
     embed: async (texts) => texts.map(() => unit([1, 0])),
@@ -553,4 +596,65 @@ test('prepareTurnEmbeddings shares one query embed between ranking and RAG', asy
   // Workspace RAG reuses the same vector instead of embedding the query again.
   assert.equal(prepared.queryVector.length, 2);
   assert.equal(calls, 1);
+});
+
+test('resolveMemoryRanking ranks by keywords when embeddings are unavailable', async () => {
+  const memories = overflowingMemories();
+  const ranked = await resolveMemoryRanking({
+    memories,
+    sessionId: 'sess-1',
+    query: 'Keep the dark mode palette.',
+    cache: {},
+  });
+  assert.ok(ranked?.ranked);
+  assert.equal(ranked.ranked[0].id, 'mem-ui');
+  assert.deepEqual(ranked.relevantIds, ['mem-ui']);
+});
+
+test('an exact path outranks a vaguely similar memory', async () => {
+  const memories: MemoryEntry[] = [
+    makeMemory(
+      'mem-path',
+      'Ranking module',
+      'The hybrid scorer lives in src/utils/memoryRanking.ts and blends lexical overlap with embeddings.',
+      9000
+    ),
+    makeMemory(
+      'mem-vague',
+      'Memory notes',
+      'Saved notes are ranked by how similar their meaning is to the latest message so related guidance stays in the prompt.',
+      8000
+    ),
+  ];
+  for (let i = 0; i < 40; i += 1) {
+    memories.push(
+      makeMemory(
+        `mem-pad-${i}`,
+        `Filler ${i}`,
+        `Unrelated padding memory ${i} used only to exceed the prompt character budget. `.repeat(3),
+        1000 - i
+      )
+    );
+  }
+
+  const query = 'Open src/utils/memoryRanking.ts and explain the cutoff.';
+  const ranked = await resolveMemoryRanking({
+    memories,
+    sessionId: 'sess-1',
+    query,
+    embeddingModel: 'nomic-embed-text',
+    cache: {},
+    embed: async (texts) =>
+      texts.map((text) => {
+        if (text === query) return unit([1, 0]);
+        if (text.startsWith('Memory notes')) return unit([0.96, 0.28]);
+        if (text.startsWith('Ranking module')) return unit([0.4, 0.92]);
+        return unit([0, 1]);
+      }),
+  });
+  assert.ok(ranked?.ranked);
+  assert.equal(ranked.ranked[0].id, 'mem-path');
+  assert.ok(ranked.relevantIds.includes('mem-path'));
+  const vagueIndex = ranked.ranked.findIndex((mem) => mem.id === 'mem-vague');
+  assert.ok(vagueIndex > 0);
 });
