@@ -1,4 +1,5 @@
 import type { WorkspaceFile } from '../types/harness';
+import { foundryAuthHeaders } from './foundryAuth';
 
 export async function bindLocalDirectory(directory: string): Promise<{
   ok: boolean;
@@ -9,7 +10,7 @@ export async function bindLocalDirectory(directory: string): Promise<{
   try {
     const res = await fetch('/api/workspace/bind', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
       body: JSON.stringify({ directory }),
     });
     return await res.json();
@@ -26,7 +27,7 @@ export async function writeDiskFile(
   try {
     const res = await fetch('/api/workspace/write', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
       body: JSON.stringify({ directory, path, content }),
     });
     return await res.json();
@@ -42,7 +43,7 @@ export async function deleteDiskFile(
   try {
     const res = await fetch('/api/workspace/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
       body: JSON.stringify({ directory, path }),
     });
     return await res.json();
@@ -64,7 +65,7 @@ export async function execWorkspaceCommand(
   }
   const res = await fetch('/api/workspace/exec', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
     body: JSON.stringify({ command, directory: diskRoot || '', files: flatFiles }),
   });
   return await res.json();

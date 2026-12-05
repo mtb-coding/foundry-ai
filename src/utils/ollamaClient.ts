@@ -13,6 +13,7 @@ import {
   sliceActiveMessagesForModel,
 } from './contextCompaction';
 import { isLikelyEmbeddingModel } from './embeddings';
+import { foundryAuthHeaders } from './foundryAuth';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -172,7 +173,10 @@ export async function unloadOllamaModel(
   const cleanEndpoint = getCleanEndpoint(endpoint);
   const url = transport === 'proxy' ? '/api/ollama/unload' : `${cleanEndpoint}/api/generate`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (transport === 'proxy') headers['x-ollama-url'] = cleanEndpoint;
+  if (transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
+  }
 
   try {
     const res = await fetch(url, {
@@ -194,7 +198,10 @@ export async function deleteOllamaModel(
   const cleanEndpoint = getCleanEndpoint(endpoint);
   const url = transport === 'proxy' ? '/api/ollama/delete' : `${cleanEndpoint}/api/delete`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (transport === 'proxy') headers['x-ollama-url'] = cleanEndpoint;
+  if (transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
+  }
 
   try {
     const res = await fetch(url, {
@@ -539,6 +546,7 @@ export async function pullOllamaModel(params: {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (transport === 'proxy') {
     headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
   }
 
   const res = await fetch(url, {

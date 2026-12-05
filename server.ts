@@ -1,17 +1,28 @@
 import { exec } from 'child_process';
 import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+import {
+  generateFoundryToken,
+  injectFoundryToken,
+  isAllowedApiHost,
+  isAllowedApiOrigin,
+  isLoopbackBindHost,
+  tokensMatch,
+} from './localSecurity';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '127.0.0.1';
+const FOUNDRY_TOKEN = generateFoundryToken();
 const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 
 const IGNORED_DIRS = new Set([
@@ -96,9 +107,34 @@ function scanDirectoryFiles(rootDir: string, maxFiles = 400): Record<string, str
   return out;
 }
 
+function requireFoundryToken(req: Request, res: Response, next: NextFunction): void {
+  if (!tokensMatch(req.header('x-foundry-token'), FOUNDRY_TOKEN)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  next();
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '50mb' }));
+
+  app.use((req, res, next) => {
+    if (!req.path.startsWith('/api')) {
+      next();
+      return;
+    }
+    const listenPort = req.socket.localPort || PORT;
+    if (!isAllowedApiHost(req.headers.host, listenPort)) {
+      res.status(403).json({ error: 'Forbidden host' });
+      return;
+    }
+    if (!isAllowedApiOrigin(req.headers.origin, listenPort)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    next();
+  });
 
   app.get('/api/ollama/health', async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url') || (req.query.url as string | undefined));
@@ -155,7 +191,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ollama/unload', async (req, res) => {
+  app.post('/api/ollama/unload', requireFoundryToken, async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
       res.status(400).json({ error: 'Invalid Ollama URL' });
@@ -174,7 +210,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ollama/delete', async (req, res) => {
+  app.post('/api/ollama/delete', requireFoundryToken, async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
       res.status(400).json({ error: 'Invalid Ollama URL' });
@@ -298,7 +334,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ollama/pull', async (req, res) => {
+  app.post('/api/ollama/pull', requireFoundryToken, async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
       res.status(400).json({ error: 'Invalid Ollama URL' });
@@ -342,7 +378,7 @@ async function startServer() {
   });
 
   // Workspace Local Disk Sync & Command Runner
-  app.post('/api/workspace/bind', (req, res) => {
+  app.post('/api/workspace/bind', requireFoundryToken, (req, res) => {
     const rawDir = String(req.body?.directory || '').trim();
     if (!rawDir) {
       res.status(400).json({ ok: false, error: 'Directory path is required.' });
@@ -357,7 +393,7 @@ async function startServer() {
     res.json({ ok: true, directory: resolved, files });
   });
 
-  app.post('/api/workspace/write', (req, res) => {
+  app.post('/api/workspace/write', requireFoundryToken, (req, res) => {
     const directory = String(req.body?.directory || '').trim();
     const relPath = String(req.body?.path || '').trim();
     const content = String(req.body?.content ?? '');
@@ -379,7 +415,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/workspace/delete', (req, res) => {
+  app.post('/api/workspace/delete', requireFoundryToken, (req, res) => {
     const directory = String(req.body?.directory || '').trim();
     const relPath = String(req.body?.path || '').trim();
     if (!directory || !relPath) {
@@ -401,7 +437,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/workspace/exec', async (req, res) => {
+  app.post('/api/workspace/exec', requireFoundryToken, async (req, res) => {
     const command = String(req.body?.command || '').trim();
     const directory = req.body?.directory ? String(req.body.directory).trim() : '';
     const files = (req.body?.files || {}) as Record<string, string>;
@@ -451,22 +487,45 @@ async function startServer() {
     }
   });
 
+  const sendIndexedHtml = (res: Response, filePath: string) => {
+    const html = injectFoundryToken(fs.readFileSync(filePath, 'utf-8'), FOUNDRY_TOKEN);
+    res.type('html').send(html);
+  };
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
+      plugins: [
+        {
+          name: 'inject-foundry-token',
+          transformIndexHtml(html: string) {
+            return injectFoundryToken(html, FOUNDRY_TOKEN);
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const indexPath = path.join(distPath, 'index.html');
+    app.get(['/', '/index.html'], (_req, res) => {
+      sendIndexedHtml(res, indexPath);
+    });
+    app.use(express.static(distPath, { index: false }));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      sendIndexedHtml(res, indexPath);
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Foundry server listening on http://localhost:${PORT}`);
+  if (!isLoopbackBindHost(HOST)) {
+    console.warn(
+      `Warning: HOST is set to ${HOST}, which is not a loopback address. Workspace and model-management APIs will be reachable on that interface.`
+    );
+  }
+
+  app.listen(PORT, HOST, () => {
+    console.log(`Foundry server listening on http://${HOST}:${PORT}`);
   });
 }
 

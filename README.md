@@ -144,7 +144,7 @@ Open the **Files** tab in the Studio pane to manage project files:
 
 Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent tool runner, renderables, embeddings, context compaction, persistent memory):
 ```bash
-npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts
+npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts localSecurity.test.ts
 ```
 
 Python backend tests (Ollama proxy endpoints, path containment, workspace write/exec):
@@ -159,3 +159,4 @@ python -m unittest -v backend_test.py
 - **Ollama shows "Unreachable"**: Ensure `ollama serve` is running on `127.0.0.1:11434`. Use **Server Proxy (`/api/ollama`)** transport (default) so you don't hit browser CORS blocks.
 - **`ERESOLVE` during `npm install`**: Included `.npmrc` sets `legacy-peer-deps=true`; if installing manually, pass `--legacy-peer-deps`.
 - **Blank page on Windows with `backend.py`**: Always open the app via `http://127.0.0.1:3000` served by `backend.py` (never double-click `dist\index.html` directly as a `file://` URL).
+- **Local server bind**: `server.ts` and `backend.py` listen on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. Set `HOST` only if you intend to expose the server on another interface.
