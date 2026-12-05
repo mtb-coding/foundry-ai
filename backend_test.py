@@ -1,12 +1,23 @@
+import http.client
 import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from backend import FoundryHandler, normalize_ollama_base, resolve_contained_path
+from backend import (
+    FOUNDRY_TOKEN,
+    FoundryHandler,
+    inject_foundry_token,
+    is_allowed_api_host,
+    is_allowed_api_origin,
+    normalize_ollama_base,
+    resolve_contained_path,
+    tokens_match,
+)
 
 
 class FakeOllamaHandler(BaseHTTPRequestHandler):
@@ -104,7 +115,7 @@ class BackendTest(unittest.TestCase):
                 write_req = urllib.request.Request(
                     f"http://127.0.0.1:{proxy_port}/api/workspace/write",
                     data=json.dumps({"directory": ws, "path": "hello.py", "content": "print('foundry-ok')"}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
                     method="POST",
                 )
                 with urllib.request.urlopen(write_req, timeout=3) as w_res:
@@ -114,7 +125,7 @@ class BackendTest(unittest.TestCase):
                 exec_req = urllib.request.Request(
                     f"http://127.0.0.1:{proxy_port}/api/workspace/exec",
                     data=json.dumps({"directory": ws, "command": "python3 hello.py"}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
                     method="POST",
                 )
                 with urllib.request.urlopen(exec_req, timeout=5) as e_res:
@@ -126,6 +137,88 @@ class BackendTest(unittest.TestCase):
             proxy.server_close()
             fake_ollama.shutdown()
             fake_ollama.server_close()
+
+
+    def test_token_host_origin_and_html_injection(self) -> None:
+        self.assertTrue(tokens_match(FOUNDRY_TOKEN))
+        self.assertFalse(tokens_match("nope"))
+        self.assertTrue(is_allowed_api_host("127.0.0.1:3000", 3000))
+        self.assertFalse(is_allowed_api_host("evil.example", 3000))
+        self.assertTrue(is_allowed_api_origin("http://localhost:3000", 3000))
+        self.assertFalse(is_allowed_api_origin("https://evil.example", 3000))
+        injected = inject_foundry_token("<html><head><title>Foundry</title></head></html>")
+        self.assertIn(f'<meta name="foundry-token" content="{FOUNDRY_TOKEN}">', injected)
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), FoundryHandler)
+        port = proxy.server_address[1]
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            exec_body = json.dumps({"command": "python3 -c \"print('foundry-ok')\"", "files": {}}).encode("utf-8")
+
+            missing = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/workspace/exec",
+                data=exec_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as missing_ctx:
+                urllib.request.urlopen(missing, timeout=3)
+            self.assertEqual(missing_ctx.exception.code, 401)
+
+            wrong = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/workspace/exec",
+                data=exec_body,
+                headers={"Content-Type": "application/json", "X-Foundry-Token": "0" * 64},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as wrong_ctx:
+                urllib.request.urlopen(wrong, timeout=3)
+            self.assertEqual(wrong_ctx.exception.code, 401)
+
+            bad_origin = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/workspace/exec",
+                data=exec_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Foundry-Token": FOUNDRY_TOKEN,
+                    "Origin": "https://evil.example",
+                },
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as origin_ctx:
+                urllib.request.urlopen(bad_origin, timeout=3)
+            self.assertEqual(origin_ctx.exception.code, 403)
+
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+            conn.putrequest("POST", "/api/workspace/exec", skip_host=True)
+            conn.putheader("Host", "evil.example")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("X-Foundry-Token", FOUNDRY_TOKEN)
+            conn.putheader("Content-Length", str(len(exec_body)))
+            conn.endheaders()
+            conn.send(exec_body)
+            host_res = conn.getresponse()
+            self.assertEqual(host_res.status, 403)
+            host_res.read()
+            conn.close()
+
+            ok_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/workspace/exec",
+                data=exec_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Foundry-Token": FOUNDRY_TOKEN,
+                    "Origin": f"http://127.0.0.1:{port}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(ok_req, timeout=5) as ok_res:
+                ok_data = json.loads(ok_res.read().decode("utf-8"))
+            self.assertEqual(ok_data["exitCode"], 0)
+            self.assertIn("foundry-ok", ok_data["stdout"])
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
 
 
 if __name__ == "__main__":

@@ -9,9 +9,12 @@ Usage:
 
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
 import os
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,14 @@ DIST_DIR = ROOT_DIR / "dist"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 PORT = int(os.environ.get("PORT", "3000"))
 HOST = os.environ.get("HOST", "127.0.0.1")
+FOUNDRY_TOKEN = secrets.token_hex(32)
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1"}
+LOOPBACK_BIND_HOSTS = {"127.0.0.1", "localhost", "::1"}
+TOKEN_PROTECTED_PATHS = {
+    "/api/ollama/unload",
+    "/api/ollama/delete",
+    "/api/ollama/pull",
+}
 
 IGNORED_DIRS = {
     "node_modules",
@@ -61,6 +72,80 @@ MIME_OVERRIDES = {
     ".woff2": "font/woff2",
     ".wasm": "application/wasm",
 }
+
+
+def is_loopback_bind_host(host: str) -> bool:
+    return host.strip().lower() in LOOPBACK_BIND_HOSTS
+
+
+def requires_foundry_token(pathname: str) -> bool:
+    return pathname.startswith("/api/workspace/") or pathname in TOKEN_PROTECTED_PATHS
+
+
+def parse_host_header(host_header: str | None) -> tuple[str, str | None] | None:
+    if not isinstance(host_header, str):
+        return None
+    host = host_header.strip().lower()
+    if not host:
+        return None
+    if host.startswith("["):
+        end = host.find("]")
+        if end == -1:
+            return None
+        hostname = host[1:end]
+        rest = host[end + 1 :]
+        if rest and not rest.startswith(":"):
+            return None
+        port = rest[1:] if rest.startswith(":") else None
+        if port is not None and not port.isdigit():
+            return None
+        return hostname, port
+    colon = host.rfind(":")
+    if colon != -1 and host[colon + 1 :].isdigit():
+        return host[:colon], host[colon + 1 :]
+    return host, None
+
+
+def is_allowed_api_host(host_header: str | None, port: int = PORT) -> bool:
+    parsed = parse_host_header(host_header)
+    if parsed is None:
+        return False
+    hostname, parsed_port = parsed
+    if hostname not in LOOPBACK_HOSTS:
+        return False
+    if parsed_port is not None and parsed_port != str(port):
+        return False
+    return True
+
+
+def is_allowed_api_origin(origin: str | None, port: int = PORT) -> bool:
+    if origin is None or origin == "":
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.hostname.lower() not in LOOPBACK_HOSTS:
+        return False
+    actual_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    return str(actual_port) == str(port)
+
+
+def tokens_match(provided: str | None, expected: str = FOUNDRY_TOKEN) -> bool:
+    if not isinstance(provided, str) or not isinstance(expected, str):
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
+def inject_foundry_token(html: str, token: str = FOUNDRY_TOKEN) -> str:
+    meta = f'<meta name="foundry-token" content="{token}">'
+    if re.search(r'<meta\s+name=["\']foundry-token["\']', html, flags=re.I):
+        return re.sub(r'<meta\s+name=["\']foundry-token["\'][^>]*>', meta, html, count=1, flags=re.I)
+    if re.search(r"<head[^>]*>", html, flags=re.I):
+        return re.sub(r"<head([^>]*)>", lambda m: f"<head{m.group(1)}>\n    {meta}", html, count=1, flags=re.I)
+    return f"{meta}\n{html}"
 
 
 class FoundryHTTPServer(ThreadingHTTPServer):
@@ -143,8 +228,32 @@ class FoundryHandler(BaseHTTPRequestHandler):
         raw = self.headers.get("x-ollama-url") or (qs.get("url", [None])[0])
         return normalize_ollama_base(raw)
 
+    def _listen_port(self) -> int:
+        try:
+            return int(self.server.server_address[1])
+        except Exception:
+            return PORT
+
+    def _guard_api(self, pathname: str) -> bool:
+        if not pathname.startswith("/api"):
+            return True
+        listen_port = self._listen_port()
+        if not is_allowed_api_host(self.headers.get("Host"), listen_port):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden host"})
+            return False
+        origin = self.headers.get("Origin")
+        if origin and not is_allowed_api_origin(origin, listen_port):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Forbidden origin"})
+            return False
+        if requires_foundry_token(pathname) and not tokens_match(self.headers.get("X-Foundry-Token")):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Unauthorized"})
+            return False
+        return True
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if not self._guard_api(parsed.path):
+            return
         if parsed.path == "/api/ollama/health":
             self._handle_ollama_health()
         elif parsed.path == "/api/ollama/ps":
@@ -154,6 +263,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if not self._guard_api(parsed.path):
+            return
         if parsed.path == "/api/ollama/show":
             self._handle_ollama_forward("/api/show", "POST")
         elif parsed.path == "/api/ollama/embed":
@@ -443,6 +554,9 @@ class FoundryHandler(BaseHTTPRequestHandler):
         ext = target.suffix.lower()
         mime = MIME_OVERRIDES.get(ext) or mimetypes.guess_type(str(target))[0]
         content = target.read_bytes()
+        if target.name == "index.html":
+            content = inject_foundry_token(content.decode("utf-8")).encode("utf-8")
+            mime = "text/html; charset=utf-8"
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(content)))
@@ -453,6 +567,12 @@ class FoundryHandler(BaseHTTPRequestHandler):
 def main() -> None:
     if not DIST_DIR.exists():
         print("[foundry] Warning: dist/ folder not found. Run 'npm run build' first.")
+
+    if not is_loopback_bind_host(HOST):
+        print(
+            f"[foundry] Warning: HOST is set to {HOST}, which is not a loopback address. "
+            "Workspace and model-management APIs will be reachable on that interface."
+        )
 
     server = FoundryHTTPServer((HOST, PORT), FoundryHandler)
     url = f"http://{HOST}:{PORT}"
