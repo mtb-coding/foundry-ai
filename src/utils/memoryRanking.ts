@@ -3,7 +3,6 @@ import {
   filterActiveMemories,
   memoriesExceedPromptBudget,
   MEMORY_PROMPT_MAX_CHARS,
-  searchMemories,
 } from './memoryStore';
 import type { MemoryEntry } from '../types/harness';
 
@@ -75,19 +74,249 @@ export function pruneMemoryEmbedCache(
   return next;
 }
 
-export function keywordRelevanceScore(query: string, title: string, content: string): number {
-  const terms = query
-    .toLowerCase()
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
-  if (terms.length === 0) return 0;
-  const haystack = `${title}\n${content}`.toLowerCase();
-  let hits = 0;
-  for (const term of terms) {
-    if (haystack.includes(term)) hits += 1;
+/** Weight of embedding cosine in the hybrid score. Lexical weight is 1 minus this. */
+export const MEMORY_EMBED_SCORE_WEIGHT = 0.55;
+
+const MEMORY_LEXICAL_STOPWORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'and',
+  'or',
+  'but',
+  'if',
+  'then',
+  'else',
+  'when',
+  'while',
+  'at',
+  'by',
+  'for',
+  'from',
+  'in',
+  'into',
+  'of',
+  'on',
+  'onto',
+  'to',
+  'with',
+  'without',
+  'as',
+  'is',
+  'am',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'being',
+  'this',
+  'that',
+  'these',
+  'those',
+  'it',
+  'its',
+  'i',
+  'im',
+  'me',
+  'my',
+  'we',
+  'our',
+  'you',
+  'your',
+  'he',
+  'she',
+  'they',
+  'them',
+  'their',
+  'do',
+  'does',
+  'did',
+  'doing',
+  'done',
+  'have',
+  'has',
+  'had',
+  'not',
+  'no',
+  'nor',
+  'so',
+  'than',
+  'too',
+  'very',
+  'can',
+  'cannot',
+  'could',
+  'should',
+  'would',
+  'will',
+  'just',
+  'about',
+  'up',
+  'out',
+  'again',
+  'also',
+  'only',
+  'own',
+  'same',
+  'other',
+  'such',
+  'please',
+  'keep',
+  'make',
+  'made',
+  'get',
+  'got',
+  'use',
+  'used',
+  'using',
+  'want',
+  'wanted',
+  'need',
+  'needed',
+  'like',
+  'know',
+  'tell',
+  'give',
+  'take',
+  'look',
+  'see',
+  'let',
+  'go',
+  'going',
+  'how',
+  'what',
+  'which',
+  'who',
+  'whom',
+  'where',
+  'why',
+  'here',
+  'there',
+  'now',
+  'still',
+  'already',
+  'more',
+  'most',
+  'some',
+  'any',
+  'each',
+  'few',
+  'many',
+  'much',
+]);
+
+function addLexicalToken(target: Set<string>, token: string): void {
+  if (token.length < 2 || MEMORY_LEXICAL_STOPWORDS.has(token)) return;
+  target.add(token);
+}
+
+/** Lowercased tokens that keep paths, identifiers, and numbers intact, plus their parts. */
+export function tokenizeMemoryText(text: string): string[] {
+  const tokens = new Set<string>();
+  const lower = text.toLowerCase();
+  const compound = /[a-z0-9]+(?:[.\/\\_\-:]+[a-z0-9]+)*/g;
+  let match: RegExpExecArray | null;
+  while ((match = compound.exec(lower))) {
+    const raw = match[0];
+    addLexicalToken(tokens, raw);
+    const parts: Array<{ text: string; start: number }> = [];
+    const partRe = /[a-z0-9]+/g;
+    let part: RegExpExecArray | null;
+    while ((part = partRe.exec(raw))) {
+      parts.push({ text: part[0], start: part.index });
+    }
+    if (parts.length <= 1) continue;
+    for (const item of parts) addLexicalToken(tokens, item.text);
+    for (let i = 0; i < parts.length; i += 1) {
+      for (let j = i + 1; j < parts.length; j += 1) {
+        const start = parts[i].start;
+        const end = parts[j].start + parts[j].text.length;
+        addLexicalToken(tokens, raw.slice(start, end));
+      }
+    }
   }
-  return hits / terms.length;
+  return [...tokens];
+}
+
+function uniqueTokenCoverage(queryTokens: string[], docTokens: Set<string>): number {
+  if (queryTokens.length === 0) return 0;
+  let hits = 0;
+  for (const token of queryTokens) {
+    if (docTokens.has(token)) hits += 1;
+  }
+  return hits / queryTokens.length;
+}
+
+export function keywordRelevanceScore(query: string, title: string, content: string): number {
+  const queryTokens = tokenizeMemoryText(query);
+  if (queryTokens.length === 0) return 0;
+  const docTokens = new Set(tokenizeMemoryText(`${title}\n${content}`));
+  return uniqueTokenCoverage(queryTokens, docTokens);
+}
+
+function lexicalIdf(documentCount: number, documentFrequency: number): number {
+  return Math.log(
+    (documentCount - documentFrequency + 0.5) / (documentFrequency + 0.5) + 1
+  );
+}
+
+function scoreWithKeywords(active: MemoryEntry[], query: string): Map<string, number> {
+  const scores = new Map<string, number>();
+  const queryTokens = tokenizeMemoryText(query);
+  if (queryTokens.length === 0 || active.length === 0) {
+    for (const mem of active) scores.set(mem.id, 0);
+    return scores;
+  }
+
+  const docs = active.map((mem) => ({
+    id: mem.id,
+    tokens: new Set(tokenizeMemoryText(`${mem.title}\n${mem.content}`)),
+  }));
+  const documentCount = docs.length;
+  const documentFrequency = new Map<string, number>();
+  for (const token of queryTokens) {
+    let count = 0;
+    for (const doc of docs) {
+      if (doc.tokens.has(token)) count += 1;
+    }
+    documentFrequency.set(token, count);
+  }
+
+  let totalIdf = 0;
+  for (const token of queryTokens) {
+    totalIdf += lexicalIdf(documentCount, documentFrequency.get(token) ?? 0);
+  }
+  if (totalIdf <= 0) {
+    for (const mem of active) scores.set(mem.id, 0);
+    return scores;
+  }
+
+  for (const doc of docs) {
+    let got = 0;
+    for (const token of queryTokens) {
+      if (doc.tokens.has(token)) {
+        got += lexicalIdf(documentCount, documentFrequency.get(token) ?? 0);
+      }
+    }
+    scores.set(doc.id, got / totalIdf);
+  }
+  return scores;
+}
+
+function blendScoreMaps(
+  embeddingScores: Map<string, number>,
+  lexicalScores: Map<string, number>,
+  ids: Iterable<string>
+): Map<string, number> {
+  const lexicalWeight = 1 - MEMORY_EMBED_SCORE_WEIGHT;
+  const scores = new Map<string, number>();
+  for (const id of ids) {
+    const embedding = Math.max(0, embeddingScores.get(id) ?? 0);
+    const lexical = lexicalScores.get(id) ?? 0;
+    scores.set(id, MEMORY_EMBED_SCORE_WEIGHT * embedding + lexicalWeight * lexical);
+  }
+  return scores;
 }
 
 export interface MemoryQueryMessage {
@@ -215,14 +444,6 @@ function withTimeout<T>(
   });
 }
 
-function scoreWithKeywords(active: MemoryEntry[], query: string): Map<string, number> {
-  const scores = new Map<string, number>();
-  for (const mem of active) {
-    scores.set(mem.id, keywordRelevanceScore(query, mem.title, mem.content));
-  }
-  return scores;
-}
-
 function orderByScores(
   active: MemoryEntry[],
   scores: Map<string, number>
@@ -311,7 +532,7 @@ async function scoreActiveMemories(params: {
   timeoutMs: number;
   queryVector?: number[];
   signal?: AbortSignal;
-}): Promise<{ scores: Map<string, number>; cache?: MemoryEmbedCache } | undefined> {
+}): Promise<{ scores: Map<string, number>; cache?: MemoryEmbedCache }> {
   const {
     active,
     query,
@@ -323,6 +544,7 @@ async function scoreActiveMemories(params: {
     queryVector,
     signal,
   } = params;
+  const lexical = scoreWithKeywords(active, query);
   try {
     if (embeddingModel && embed) {
       let cache = params.cache ?? loadMemoryEmbedCache(storage);
@@ -346,19 +568,26 @@ async function scoreActiveMemories(params: {
         Object.assign(params.cache, cache);
       }
       if (persistCache) saveMemoryEmbedCache(cache, storage);
-      return { scores: result.scores, cache };
+      return {
+        scores: blendScoreMaps(
+          result.scores,
+          lexical,
+          active.map((mem) => mem.id)
+        ),
+        cache,
+      };
     }
-    return { scores: scoreWithKeywords(active, query) };
   } catch {
-    return undefined;
+    // Embeddings failed or timed out; rank with keywords alone.
   }
+  return { scores: lexical };
 }
 
 /**
  * When memories overflow the prompt budget, return a relevance-ordered
- * permutation of the active list. Returns undefined when there is no overflow,
- * no query, nothing distinctive, or ranking fails — the formatter then keeps
- * the current order.
+ * permutation of the active list. Ranking blends embedding cosine with
+ * lexical overlap. Returns undefined when there is no overflow, no query,
+ * or nothing distinctive — the formatter then keeps the current order.
  */
 export async function resolveMemoryRanking(
   params: ResolveMemoryRankingParams
@@ -394,7 +623,6 @@ export async function resolveMemoryRanking(
     queryVector,
     signal,
   });
-  if (!scored) return undefined;
   return orderByScores(active, scored.scores);
 }
 
@@ -412,7 +640,7 @@ export interface SearchMemoriesRankedParams {
   signal?: AbortSignal;
 }
 
-/** Rank memory_read results with embeddings and the shared cache, or keyword-filter as a fallback. */
+/** Rank memory_read results with hybrid scores, or keywords alone if embeddings are unavailable. */
 export async function searchMemoriesRanked(
   params: SearchMemoriesRankedParams
 ): Promise<MemoryEntry[]> {
@@ -432,30 +660,23 @@ export async function searchMemoriesRanked(
   const trimmed = (query || '').trim();
   if (!trimmed) return filterActiveMemories(memories, sessionId);
 
-  if (embeddingModel && embed) {
-    const active = filterActiveMemories(memories, sessionId);
-    const scored = await scoreActiveMemories({
-      active,
-      query: trimmed,
-      embeddingModel,
-      embed,
-      cache: params.cache,
-      persistCache,
-      storage,
-      timeoutMs,
-      queryVector,
-      signal,
-    });
-    if (scored) {
-      const relevantIds = selectRelevantIds(scored.scores);
-      const hits = relevantIds
-        .map((id) => active.find((mem) => mem.id === id))
-        .filter((mem): mem is MemoryEntry => Boolean(mem));
-      if (hits.length > 0) return hits;
-    }
-  }
-
-  return searchMemories(memories, sessionId, trimmed);
+  const active = filterActiveMemories(memories, sessionId);
+  const scored = await scoreActiveMemories({
+    active,
+    query: trimmed,
+    embeddingModel,
+    embed,
+    cache: params.cache,
+    persistCache,
+    storage,
+    timeoutMs,
+    queryVector,
+    signal,
+  });
+  const relevantIds = selectRelevantIds(scored.scores);
+  return relevantIds
+    .map((id) => active.find((mem) => mem.id === id))
+    .filter((mem): mem is MemoryEntry => Boolean(mem));
 }
 
 export interface PrepareTurnEmbeddingsParams {
