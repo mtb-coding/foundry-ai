@@ -40,7 +40,7 @@ if not exist "dist\index.html" (
         exit /b 1
     )
 
-    if not exist "node_modules" (
+    if not exist "node_modules\.bin\vite.cmd" (
         echo Installing npm dependencies...
         call npm install --legacy-peer-deps
         if !ERRORLEVEL! NEQ 0 (
