@@ -60,6 +60,154 @@ function summarizeStepArgs(step: AgentToolStep): string {
   return '';
 }
 
+const ToolStepsPanel: React.FC<{
+  steps: AgentToolStep[];
+  onApproveCommand?: (stepId: string, approved: boolean) => void;
+}> = ({ steps, onApproveCommand }) => {
+  const [stepsExpanded, setStepsExpanded] = useState(false);
+  const hasActiveStep = steps.some(
+    (s) => s.status === 'running' || s.status === 'awaiting_approval'
+  );
+  const isStepsOpen = stepsExpanded || hasActiveStep;
+
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
+      <button
+        type="button"
+        onClick={() => setStepsExpanded((v) => !v)}
+        aria-expanded={isStepsOpen}
+        className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+      >
+        <span className="inline-flex items-center gap-2 font-medium">
+          <Wrench className="w-3.5 h-3.5 text-blue-500" />
+          <span>Agent Tool Steps ({steps.length})</span>
+          {hasActiveStep && (
+            <span className="text-[11px] font-mono text-blue-500">
+              · {steps.some((s) => s.status === 'awaiting_approval') ? 'Awaiting Approval' : 'Running'}
+            </span>
+          )}
+        </span>
+        {isStepsOpen ? (
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+        )}
+      </button>
+
+      {isStepsOpen && (
+        <div className="px-3 pb-3 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
+          {steps.map((step) => {
+            const summary = summarizeStepArgs(step);
+            return (
+              <div
+                key={step.id}
+                className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] px-3 py-2 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 font-mono">
+                    <Terminal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
+                      {step.name}
+                    </span>
+                    {summary && (
+                      <span className="text-slate-500 dark:text-slate-400 truncate">
+                        {summary}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
+                    {step.durationMs !== undefined && (
+                      <span className="text-slate-400 tabular-nums">{step.durationMs}ms</span>
+                    )}
+                    <span
+                      className={
+                        step.status === 'completed'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : step.status === 'error' || step.status === 'rejected'
+                          ? 'text-red-500'
+                          : step.status === 'awaiting_approval'
+                          ? 'text-amber-500'
+                          : 'text-blue-500'
+                      }
+                    >
+                      {step.status === 'awaiting_approval' ? 'Confirm' : step.status}
+                    </span>
+                  </div>
+                </div>
+
+                {step.status === 'awaiting_approval' && onApproveCommand && (
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+                    <span className="text-[11px] text-amber-600 dark:text-amber-300">
+                      {step.name === 'delete_file'
+                        ? 'Allow agent to delete this file?'
+                        : 'Allow agent to execute this shell command?'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onApproveCommand(step.id, false)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <X className="w-3 h-3" />
+                        Reject
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApproveCommand(step.id, true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white"
+                      >
+                        <Play className="w-3 h-3" />
+                        {step.name === 'delete_file' ? 'Delete File' : 'Run Command'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {step.output && (
+                  <pre className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0E14] rounded p-2 max-h-28 overflow-auto whitespace-pre-wrap">
+                    {step.output}
+                  </pre>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const ThinkingPanel: React.FC<{ text: string; live?: boolean }> = ({ text, live = false }) => {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B]">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded || live}
+        className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+      >
+        <span className="inline-flex items-center gap-2 font-medium">
+          <Brain className="w-3.5 h-3.5 text-slate-500" />
+          {live ? 'Thinking...' : 'Reasoning Trace'}
+        </span>
+        {expanded || live ? (
+          <ChevronDown className="w-3.5 h-3.5" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5" />
+        )}
+      </button>
+      {(expanded || live) && (
+        <div className="px-3 pb-3 pt-1 border-t border-slate-200/70 dark:border-slate-800/70 text-xs font-mono leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-wrap max-h-52 overflow-y-auto">
+          {text}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   message,
   theme = 'dark',
@@ -77,8 +225,6 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   onEditAndRegenerate,
   onForkFromMessage,
 }) => {
-  const [thinkExpanded, setThinkExpanded] = useState(false);
-  const [stepsExpanded, setStepsExpanded] = useState(false);
   const [ragExpanded, setRagExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(message.content);
@@ -198,17 +344,14 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   }
 
   const parsed = parseAssistantResponse(message.content, { isFinal: !isStreaming });
-  const thinkingText =
-    [message.thinking, parsed.thinking]
-      .filter((part): part is string => Boolean(part && part.trim()))
-      .join('\n\n') || null;
+  const joinThinking = (...parts: Array<string | undefined | null>) =>
+    parts.filter((part): part is string => Boolean(part && part.trim())).join('\n\n') || null;
+  const thinkingText = joinThinking(message.thinking, parsed.thinking);
   const isThinkingNow = Boolean(isStreaming && (message.isThinking || parsed.isThinking));
-  const showThinking = Boolean(thinkingText);
-  const steps = message.agentSteps || [];
-  const hasActiveStep = steps.some(
-    (s) => s.status === 'running' || s.status === 'awaiting_approval'
-  );
-  const isStepsOpen = stepsExpanded || hasActiveStep;
+  const allSteps = message.agentSteps || [];
+  const rounds = message.agentRounds;
+  const finishedStepIds = new Set((rounds || []).flatMap((round) => round.stepIds));
+  const currentSteps = rounds ? allSteps.filter((step) => !finishedStepIds.has(step.id)) : [];
 
   return (
     <div className="space-y-3 group">
@@ -297,139 +440,31 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         </div>
       )}
 
-      {/* Agent Tool Execution Timeline */}
-      {steps.length > 0 && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
-          <button
-            type="button"
-            onClick={() => setStepsExpanded((v) => !v)}
-            aria-expanded={isStepsOpen}
-            className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            <span className="inline-flex items-center gap-2 font-medium">
-              <Wrench className="w-3.5 h-3.5 text-blue-500" />
-              <span>Agent Tool Steps ({steps.length})</span>
-              {hasActiveStep && (
-                <span className="text-[11px] font-mono text-blue-500">
-                  · {steps.some((s) => s.status === 'awaiting_approval') ? 'Awaiting Approval' : 'Running'}
-                </span>
-              )}
-            </span>
-            {isStepsOpen ? (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-            )}
-          </button>
-
-          {isStepsOpen && (
-            <div className="px-3 pb-3 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
-              {steps.map((step) => {
-                const summary = summarizeStepArgs(step);
-                return (
-                  <div
-                    key={step.id}
-                    className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] px-3 py-2 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <div className="flex items-center gap-2 min-w-0 font-mono">
-                        <Terminal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
-                          {step.name}
-                        </span>
-                        {summary && (
-                          <span className="text-slate-500 dark:text-slate-400 truncate">
-                            {summary}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
-                        {step.durationMs !== undefined && (
-                          <span className="text-slate-400 tabular-nums">{step.durationMs}ms</span>
-                        )}
-                        <span
-                          className={
-                            step.status === 'completed'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : step.status === 'error' || step.status === 'rejected'
-                              ? 'text-red-500'
-                              : step.status === 'awaiting_approval'
-                              ? 'text-amber-500'
-                              : 'text-blue-500'
-                          }
-                        >
-                          {step.status === 'awaiting_approval' ? 'Confirm' : step.status}
-                        </span>
-                      </div>
-                    </div>
-
-                    {step.status === 'awaiting_approval' && onApproveCommand && (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
-                        <span className="text-[11px] text-amber-600 dark:text-amber-300">
-                          {step.name === 'delete_file'
-                            ? 'Allow agent to delete this file?'
-                            : 'Allow agent to execute this shell command?'}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onApproveCommand(step.id, false)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <X className="w-3 h-3" />
-                            Reject
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onApproveCommand(step.id, true)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white"
-                          >
-                            <Play className="w-3 h-3" />
-                            {step.name === 'delete_file' ? 'Delete File' : 'Run Command'}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {step.output && (
-                      <pre className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0E14] rounded p-2 max-h-28 overflow-auto whitespace-pre-wrap">
-                        {step.output}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+      {!rounds && allSteps.length > 0 && (
+        <ToolStepsPanel steps={allSteps} onApproveCommand={onApproveCommand} />
       )}
 
-      {showThinking && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B]">
-          <button
-            type="button"
-            onClick={() => setThinkExpanded((v) => !v)}
-            aria-expanded={thinkExpanded || isThinkingNow}
-            className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
-          >
-            <span className="inline-flex items-center gap-2 font-medium">
-              <Brain className="w-3.5 h-3.5 text-slate-500" />
-              {isThinkingNow ? 'Thinking...' : 'Reasoning Trace'}
-            </span>
-            {thinkExpanded || isThinkingNow ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
+      {(rounds || []).map((round, i) => {
+        const roundParsed = parseAssistantResponse(round.text, { isFinal: true });
+        const roundThinking = joinThinking(round.thinking, roundParsed.thinking);
+        const roundSteps = allSteps.filter((step) => round.stepIds.includes(step.id));
+        return (
+          <div key={i} className="space-y-3">
+            {roundThinking && <ThinkingPanel text={roundThinking} />}
+            {roundParsed.segments.map((seg, j) =>
+              seg.kind === 'text' ? (
+                <MarkdownRenderer key={j} text={seg.text} theme={theme} />
+              ) : null
             )}
-          </button>
-          {(thinkExpanded || isThinkingNow) && (
-            <div className="px-3 pb-3 pt-1 border-t border-slate-200/70 dark:border-slate-800/70 text-xs font-mono leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-wrap max-h-52 overflow-y-auto">
-              {thinkingText}
-            </div>
-          )}
-        </div>
-      )}
+            {roundSteps.length > 0 && (
+              <ToolStepsPanel steps={roundSteps} onApproveCommand={onApproveCommand} />
+            )}
+          </div>
+        );
+      })}
+
+      {thinkingText && <ThinkingPanel text={thinkingText} live={isThinkingNow} />}
+
 
       {message.error && (
         <div className="flex items-start gap-2.5 p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
@@ -688,12 +723,16 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           return null;
         })}
 
-        {isStreaming && parsed.segments.length === 0 && !thinkingText && steps.length === 0 && (
+        {isStreaming && parsed.segments.length === 0 && !thinkingText && allSteps.length === 0 && (
           <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
             Awaiting first tokens...
           </div>
         )}
       </div>
+
+      {currentSteps.length > 0 && (
+        <ToolStepsPanel steps={currentSteps} onApproveCommand={onApproveCommand} />
+      )}
     </div>
   );
 };
