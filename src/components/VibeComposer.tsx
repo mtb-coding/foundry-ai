@@ -1,0 +1,320 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  FolderUp,
+  Image as ImageIcon,
+  Paperclip,
+  Square,
+  X,
+  FileText,
+} from 'lucide-react';
+import type { OllamaModelInfo, UploadedAttachment, WorkspaceFile } from '../types/harness';
+import { estimateTokens } from '../utils/harnessParser';
+import { formatBytes } from '../utils/workspaceTree';
+
+interface VibeComposerProps {
+  prompt: string;
+  onPromptChange: (value: string) => void;
+  attachments: UploadedAttachment[];
+  onRemoveAttachment: (id: string) => void;
+  onUploadFiles: (files: FileList) => void;
+  workspaceFiles: Record<string, WorkspaceFile>;
+  onAttachWorkspaceFile: (file: WorkspaceFile) => void;
+  models: OllamaModelInfo[];
+  selectedModel: string;
+  onSelectModel: (model: string) => void;
+  isStreaming: boolean;
+  onSubmit: (overridePrompt?: string) => void;
+  onStop: () => void;
+  numCtx: number;
+  hasActiveArtifact: boolean;
+  demoMode: boolean;
+}
+
+const VIBE_REFINEMENTS = [
+  'Add filters & theme',
+  'Refine spacing',
+  'Keyboard shortcuts',
+  'Mobile layout',
+];
+
+export const VibeComposer: React.FC<VibeComposerProps> = ({
+  prompt,
+  onPromptChange,
+  attachments,
+  onRemoveAttachment,
+  onUploadFiles,
+  workspaceFiles,
+  onAttachWorkspaceFile,
+  models,
+  selectedModel,
+  onSelectModel,
+  isStreaming,
+  onSubmit,
+  onStop,
+  numCtx,
+  hasActiveArtifact,
+  demoMode,
+}) => {
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // @file mention autocomplete detection
+  const mentionQuery = useMemo(() => {
+    const match = prompt.match(/(?:^|\s)@([^\s]*)$/);
+    return match ? match[1].toLowerCase() : null;
+  }, [prompt]);
+
+  const mentionMatches = useMemo(() => {
+    if (mentionQuery === null) return [];
+    return Object.values(workspaceFiles)
+      .filter((f) => f.path.toLowerCase().includes(mentionQuery))
+      .slice(0, 6);
+  }, [mentionQuery, workspaceFiles]);
+
+  const promptTokenCount = useMemo(() => {
+    let total = estimateTokens(prompt);
+    for (const att of attachments) {
+      if (att.kind === 'text' && att.textContent) {
+        total += estimateTokens(att.textContent);
+      } else if (att.kind === 'image') {
+        total += 512;
+      }
+    }
+    return total;
+  }, [prompt, attachments]);
+
+  const handleSelectMention = (file: WorkspaceFile) => {
+    onAttachWorkspaceFile(file);
+    const cleaned = prompt.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(' ') ? ' ' : ''));
+    onPromptChange(cleaned);
+    textareaRef.current?.focus();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!isStreaming && (prompt.trim() || attachments.length > 0)) {
+        onSubmit();
+      }
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.files;
+    if (items && items.length > 0) {
+      e.preventDefault();
+      onUploadFiles(items);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5">
+      {hasActiveArtifact && !isStreaming && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {VIBE_REFINEMENTS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => onSubmit(chip)}
+              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131720] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-xs text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            onUploadFiles(e.dataTransfer.files);
+          }
+        }}
+        className={`relative rounded-xl border transition-colors bg-white dark:bg-[#13161E] ${
+          dragging
+            ? 'border-blue-500 ring-2 ring-blue-500/20'
+            : 'border-slate-200 dark:border-slate-800 focus-within:border-slate-400 dark:focus-within:border-slate-600'
+        }`}
+      >
+        {/* @ Mention Autocomplete Menu */}
+        {mentionMatches.length > 0 && (
+          <div className="absolute bottom-full left-3 mb-2 w-72 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1 z-30">
+            <div className="px-3 py-1 text-[11px] font-medium text-slate-400">
+              Attach workspace file
+            </div>
+            {mentionMatches.map((f) => (
+              <button
+                key={f.path}
+                type="button"
+                onClick={() => handleSelectMention(f)}
+                className="w-full px-3 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-500 flex items-center justify-between gap-2"
+              >
+                <span className="truncate">{f.path}</span>
+                <span className="text-[11px] text-slate-400 shrink-0">
+                  {f.content.split('\n').length}L
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Uploaded Attachments Bar */}
+        {attachments.length > 0 && (
+          <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+            {attachments.map((att) => (
+              <div
+                key={att.id}
+                className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#191D27] text-xs"
+              >
+                {att.kind === 'image' && att.dataUrl ? (
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name}
+                    referrerPolicy="no-referrer"
+                    className="w-5 h-5 rounded object-cover"
+                  />
+                ) : att.kind === 'image' ? (
+                  <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                <span className="font-mono text-slate-800 dark:text-slate-200 max-w-[140px] truncate">
+                  {att.name}
+                </span>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {formatBytes(att.size)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachment(att.id)}
+                  aria-label={`Remove ${att.name}`}
+                  className="p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white rounded"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <textarea
+          ref={textareaRef}
+          aria-label="Prompt input"
+          rows={3}
+          value={prompt}
+          onChange={(e) => onPromptChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          placeholder="Describe what to build, paste code, drop files, or type @ to attach workspace files..."
+          className="w-full px-3.5 pt-3 pb-2 bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
+        />
+
+        {/* Hidden file & folder inputs */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onUploadFiles(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          webkitdirectory=""
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onUploadFiles(e.target.files);
+              e.target.value = '';
+            }
+          }}
+        />
+
+        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1 min-w-0">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Upload files"
+              title="Upload files or images"
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Upload</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => folderInputRef.current?.click()}
+              aria-label="Upload folder"
+              title="Import local folder"
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+            >
+              <FolderUp className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Folder</span>
+            </button>
+
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
+
+            <select
+              aria-label="Active model"
+              value={selectedModel}
+              onChange={(e) => onSelectModel(e.target.value)}
+              className="text-xs font-mono bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1.5 text-slate-800 dark:text-slate-200 min-w-0 flex-1 max-w-[185px] truncate focus:outline-none focus:border-blue-500"
+            >
+              {models.map((m) => (
+                <option key={m.name} value={m.name}>
+                  {m.name} {m.parameterSize !== 'Unknown' ? `(${m.parameterSize})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[11px] font-mono text-slate-400 tabular-nums hidden xl:inline whitespace-nowrap">
+              {demoMode ? 'Demo · ' : ''}{promptTokenCount}/{Math.round(numCtx / 1024)}K
+            </span>
+
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={onStop}
+                aria-label="Stop generation"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onSubmit()}
+                disabled={!prompt.trim() && attachments.length === 0}
+                aria-label="Send prompt"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                Run
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

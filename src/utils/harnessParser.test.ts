@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildHarnessSystemPrompt,
+  estimateTokens,
+  extractThinking,
+  inferLanguageFromPath,
+  parseAssistantResponse,
+} from './harnessParser';
+
+test('extractThinking separates closed and streaming think blocks', () => {
+  const closed = extractThinking('<think>Planning layout</think>\nHere is your component.');
+  assert.equal(closed.thinking, 'Planning layout');
+  assert.equal(closed.isThinking, false);
+  assert.equal(closed.body, 'Here is your component.');
+
+  const streaming = extractThinking('<think>Still reasoning about props');
+  assert.equal(streaming.thinking, 'Still reasoning about props');
+  assert.equal(streaming.isThinking, true);
+  assert.equal(streaming.body, '');
+});
+
+test('parseAssistantResponse extracts artifacts, foundry_file tags, and annotated fences', () => {
+  const raw = `<think>Design a clean counter</think>
+I built the counter app and saved the helper utility.
+
+<artifact id="counter-ui" type="react" title="Counter App" language="tsx">
+export default function App() { return <div>Hi</div>; }
+</artifact>
+
+<foundry_file path="src/utils/math.ts">
+export const add = (a: number, b: number) => a + b;
+</foundry_file>
+
+\`\`\`css:src/styles.css
+body { margin: 0; }
+\`\`\``;
+
+  const parsed = parseAssistantResponse(raw);
+  assert.equal(parsed.thinking, 'Design a clean counter');
+  assert.equal(parsed.isThinking, false);
+  assert.equal(parsed.artifacts.length, 1);
+  assert.equal(parsed.artifacts[0].id, 'counter-ui');
+  assert.equal(parsed.artifacts[0].type, 'react');
+  assert.equal(parsed.artifacts[0].title, 'Counter App');
+  assert.equal(parsed.artifacts[0].isStreaming, false);
+
+  assert.equal(parsed.files.length, 2);
+  assert.equal(parsed.files[0].path, 'src/utils/math.ts');
+  assert.equal(parsed.files[0].language, 'typescript');
+  assert.equal(parsed.files[1].path, 'src/styles.css');
+  assert.equal(parsed.files[1].language, 'css');
+});
+
+test('parseAssistantResponse marks unclosed streaming artifact as isStreaming=true', () => {
+  const partial = `Building it now.\n<artifact id="live" type="html" title="Live Page">\n<div>Hello`;
+  const parsed = parseAssistantResponse(partial);
+  assert.equal(parsed.artifacts.length, 1);
+  assert.equal(parsed.artifacts[0].isStreaming, true);
+  assert.equal(parsed.artifacts[0].type, 'html');
+  assert.match(parsed.artifacts[0].content, /<div>Hello/);
+});
+
+test('inferLanguageFromPath and estimateTokens behave deterministically', () => {
+  assert.equal(inferLanguageFromPath('src/App.tsx'), 'tsx');
+  assert.equal(inferLanguageFromPath('data/metrics.json'), 'json');
+  assert.equal(estimateTokens(''), 0);
+  assert.ok(estimateTokens('hello world test string') > 3);
+});
+
+test('buildHarnessSystemPrompt includes workspace files summary', () => {
+  const prompt = buildHarnessSystemPrompt('vibe_coder', '', {
+    'src/App.tsx': {
+      path: 'src/App.tsx',
+      content: 'export default function App() {}',
+      language: 'tsx',
+      updatedAt: 1,
+      createdBy: 'user',
+    },
+  });
+  assert.match(prompt, /src\/App\.tsx/);
+  assert.match(prompt, /<artifact/);
+  assert.match(prompt, /<foundry_file/);
+});

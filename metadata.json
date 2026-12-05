@@ -1,0 +1,6 @@
+{
+  "name": "Foundry — Local Ollama Studio",
+  "description": "A precision workbench and vibe-coding studio for local Ollama models with live React/HTML artifacts, file creation, and workspace uploads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
