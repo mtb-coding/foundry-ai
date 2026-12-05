@@ -52,6 +52,27 @@ body { margin: 0; }
   assert.equal(parsed.files[1].language, 'css');
 });
 
+test('parseAssistantResponse extracts files from preceding-line hints and first-line comments', () => {
+  const raw = `Here are the files:
+
+**src/server.py**
+\`\`\`python
+print("ok")
+\`\`\`
+
+\`\`\`ts
+// src/utils/greet.ts
+export const greet = () => "hi";
+\`\`\``;
+
+  const parsed = parseAssistantResponse(raw);
+  assert.equal(parsed.files.length, 2);
+  assert.equal(parsed.files[0].path, 'src/server.py');
+  assert.equal(parsed.files[0].content, 'print("ok")');
+  assert.equal(parsed.files[1].path, 'src/utils/greet.ts');
+  assert.equal(parsed.files[1].content, 'export const greet = () => "hi";');
+});
+
 test('parseAssistantResponse marks unclosed streaming artifact as isStreaming=true', () => {
   const partial = `Building it now.\n<artifact id="live" type="html" title="Live Page">\n<div>Hello`;
   const parsed = parseAssistantResponse(partial);

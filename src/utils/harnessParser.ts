@@ -99,12 +99,44 @@ export function extractThinking(raw: string): {
   };
 }
 
+function extractPathFromHint(hint: string): string | null {
+  const cleaned = hint
+    .trim()
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:file|filename|path)\s*:\s*/i, '')
+    .replace(/^[*_`"'<]+|[*_`"'<>:]+$/g, '')
+    .trim();
+
+  // Must look like a valid filename or relative path with an extension, no spaces
+  if (
+    /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,8}$/.test(cleaned) &&
+    !cleaned.startsWith('http')
+  ) {
+    return cleaned.replace(/^\/+/, '');
+  }
+  return null;
+}
+
+function extractPathFromFirstCodeLine(
+  firstLine: string
+): { path: string; stripFirstLine: boolean } | null {
+  const trimmed = firstLine.trim();
+  const commentMatch = trimmed.match(
+    /^(?:\/\/|#|\/\*|<!--)\s*(?:file(?:path)?:\s*)?([a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,8})\s*(?:\*\/|-->)?$/i
+  );
+  if (commentMatch) {
+    return { path: commentMatch[1].replace(/^\/+/, ''), stripFirstLine: true };
+  }
+  return null;
+}
+
 /**
  * Parses streaming or completed assistant output containing:
  * - <think>...</think> reasoning traces
  * - <artifact id="..." type="..." title="..." language="...">...</artifact> (or <antArtifact ...>)
  * - <foundry_file path="...">...</foundry_file> (or <file path="...">...</file>)
  * - Annotated fenced blocks ```tsx:src/App.tsx or ```ts file="src/foo.ts"
+ * - Standard fenced blocks preceded by a filename line (e.g. `src/app.py`:) or first-line path comment
  */
 export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
   const { thinking, isThinking, body } = extractThinking(raw);
@@ -112,23 +144,21 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
   const artifacts: ParsedArtifact[] = [];
   const files: ParsedFileOp[] = [];
 
-  // Combined matcher for structured tags and annotated code fences
+  // Combined matcher for structured tags and fenced code blocks
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|```([a-zA-Z0-9_+-]+)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])[^\n]*\n([\s\S]*?)(```|$)/g;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let autoArtifactCount = 0;
 
   while ((match = tokenRegex.exec(body)) !== null) {
-    if (match.index > lastIndex) {
-      const textChunk = body.slice(lastIndex, match.index);
-      if (textChunk.trim()) {
-        segments.push({ kind: 'text', text: textChunk.trim() });
-      }
-    }
+    let precedingText = match.index > lastIndex ? body.slice(lastIndex, match.index) : '';
 
     if (match[1]) {
+      if (precedingText.trim()) {
+        segments.push({ kind: 'text', text: precedingText.trim() });
+      }
       // <artifact> or <antArtifact>
       const attrs = parseAttributes(match[2] || '');
       const content = (match[3] || '').replace(/^\n/, '').replace(/\n$/, '');
@@ -147,6 +177,9 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       artifacts.push(artifact);
       segments.push({ kind: 'artifact', artifact });
     } else if (match[5]) {
+      if (precedingText.trim()) {
+        segments.push({ kind: 'text', text: precedingText.trim() });
+      }
       // <foundry_file> or <file>
       const attrs = parseAttributes(match[6] || '');
       const filePath = (attrs.path || attrs.name || 'untitled.txt').replace(/^\/+/, '');
@@ -161,20 +194,56 @@ export function parseAssistantResponse(raw: string): ParsedAssistantPayload {
       };
       files.push(fileOp);
       segments.push({ kind: 'file', file: fileOp });
-    } else if (match[9]) {
-      // Annotated fenced block: ```tsx:src/App.tsx or ```ts file="src/foo.ts"
-      const lang = match[9].toLowerCase();
-      const filePath = (match[10] || match[11] || 'untitled.txt').replace(/^\/+/, '');
-      const content = (match[12] || '').replace(/\n$/, '');
+    } else if (match[9] !== undefined) {
+      const lang = (match[9] || '').toLowerCase();
+      let filePath = (match[10] || match[11] || '').replace(/^\/+/, '');
+      let content = (match[12] || '').replace(/\n$/, '');
       const isStreaming = match[13] === '';
-      const fileOp: ParsedFileOp = {
-        path: filePath,
-        language: lang || inferLanguageFromPath(filePath),
-        content,
-        isStreaming,
-      };
-      files.push(fileOp);
-      segments.push({ kind: 'file', file: fileOp });
+
+      // Check preceding non-empty line for a filename hint if not explicitly annotated in fence
+      if (!filePath && precedingText.trim()) {
+        const lines = precedingText.trimEnd().split('\n');
+        const lastLine = lines[lines.length - 1];
+        const hinted = extractPathFromHint(lastLine);
+        if (hinted) {
+          filePath = hinted;
+          lines.pop();
+          precedingText = lines.join('\n');
+        }
+      }
+
+      // Check first line of code block for a filepath comment (e.g. // src/App.tsx)
+      if (!filePath && content) {
+        const newlineIdx = content.indexOf('\n');
+        const firstLine = newlineIdx === -1 ? content : content.slice(0, newlineIdx);
+        const commentHint = extractPathFromFirstCodeLine(firstLine);
+        if (commentHint) {
+          filePath = commentHint.path;
+          if (commentHint.stripFirstLine && newlineIdx !== -1) {
+            content = content.slice(newlineIdx + 1);
+          }
+        }
+      }
+
+      if (filePath) {
+        if (precedingText.trim()) {
+          segments.push({ kind: 'text', text: precedingText.trim() });
+        }
+        const fileOp: ParsedFileOp = {
+          path: filePath,
+          language: lang || inferLanguageFromPath(filePath),
+          content,
+          isStreaming,
+        };
+        files.push(fileOp);
+        segments.push({ kind: 'file', file: fileOp });
+      } else {
+        // Plain code block without file path — keep as markdown text
+        const fullBlockText = (precedingText + match[0]).trim();
+        if (fullBlockText) {
+          segments.push({ kind: 'text', text: fullBlockText });
+        }
+      }
     }
 
     lastIndex = match.index + match[0].length;
