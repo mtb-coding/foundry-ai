@@ -757,6 +757,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value={16384}>16,384 tokens</option>
                 </select>
               </div>
+
+              <div>
+                <label
+                  htmlFor="param-max-thinking"
+                  className="block text-xs text-slate-600 dark:text-slate-300 mb-1"
+                >
+                  Max Thinking Tokens
+                </label>
+                <select
+                  id="param-max-thinking"
+                  value={settings.maxThinkingTokens}
+                  onChange={(e) => update('maxThinkingTokens', Number(e.target.value))}
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                >
+                  <option value={0}>Unlimited</option>
+                  <option value={256}>256 tokens</option>
+                  <option value={512}>512 tokens</option>
+                  <option value={1024}>1,024 tokens</option>
+                  <option value={2048}>2,048 tokens</option>
+                </select>
+              </div>
             </div>
           </section>
 

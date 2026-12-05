@@ -171,6 +171,7 @@ export interface InferenceSettings {
   compactThresholdRatio: number;
   memoryEnabled: boolean;
   thinkEnabled: boolean;
+  maxThinkingTokens: number;
 }
 
 export interface StudioSession {

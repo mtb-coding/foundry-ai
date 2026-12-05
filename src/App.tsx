@@ -106,6 +106,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   compactThresholdRatio: 0.72,
   memoryEnabled: true,
   thinkEnabled: true,
+  maxThinkingTokens: 1024,
 };
 
 const STARTER_CARDS = [
