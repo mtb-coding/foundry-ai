@@ -12,12 +12,17 @@ from backend import (
     FOUNDRY_TOKEN,
     FoundryHandler,
     delete_workspace_file,
+    html_to_clean_markdown,
     inject_foundry_token,
     is_allowed_api_host,
     is_allowed_api_origin,
+    is_blocked_ip_address,
     normalize_ollama_base,
+    parse_duckduckgo_html_results,
+    requires_foundry_token,
     resolve_contained_path,
     tokens_match,
+    validate_public_fetch_url,
 )
 
 
@@ -309,6 +314,77 @@ class BackendTest(unittest.TestCase):
             proxy.shutdown()
             proxy.server_close()
 
+    def test_web_fetch_security_markdown_and_search_parsing(self) -> None:
+        self.assertTrue(requires_foundry_token("/api/web/fetch"))
+        self.assertTrue(requires_foundry_token("/api/web/search"))
+        self.assertTrue(is_blocked_ip_address("127.0.0.1"))
+        self.assertTrue(is_blocked_ip_address("169.254.169.254"))
+        self.assertTrue(is_blocked_ip_address("::ffff:127.0.0.1"))
+        self.assertFalse(is_blocked_ip_address("93.184.216.34"))
+
+        ok, _ = validate_public_fetch_url("http://127.0.0.1:11434/api/tags", resolver=lambda _h: ["93.184.216.34"])
+        self.assertFalse(ok)
+        ok, _ = validate_public_fetch_url("http://localhost:3000", resolver=lambda _h: ["93.184.216.34"])
+        self.assertFalse(ok)
+        ok, _ = validate_public_fetch_url("https://internal.test", resolver=lambda _h: ["10.0.0.5"])
+        self.assertFalse(ok)
+        ok, _ = validate_public_fetch_url("https://example.com/docs", resolver=lambda _h: ["93.184.216.34"])
+        self.assertTrue(ok)
+
+        title, md = html_to_clean_markdown(
+            '<html><head><title>Docs</title></head><body><h1>Hello</h1>'
+            '<p><a href="/guide">Guide</a> <a href="javascript:alert(1)">Bad</a></p>'
+            '<pre><code class="language-py">print(1)</code></pre><script>evil()</script></body></html>',
+            "https://example.com/",
+        )
+        self.assertEqual(title, "Docs")
+        self.assertIn("[Guide](https://example.com/guide)", md)
+        self.assertNotIn("javascript:", md)
+        self.assertNotIn("evil()", md)
+        self.assertIn("```py\nprint(1)\n```", md)
+
+        ddg_html = (
+            '<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpython.org%2Fdocs" '
+            "class='result-link'>Python Docs</a>"
+            '<td class="result-snippet">Official Python documentation.</td>'
+        )
+        results = parse_duckduckgo_html_results(ddg_html, 5)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["url"], "https://python.org/docs")
+        self.assertEqual(results[0]["title"], "Python Docs")
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), FoundryHandler)
+        port = proxy.server_address[1]
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            for endpoint, payload in (
+                ("/api/web/fetch", {"url": "http://127.0.0.1:11434"}),
+                ("/api/web/search", {"query": "python"}),
+            ):
+                unauth = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{endpoint}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(unauth, timeout=3)
+                self.assertEqual(ctx.exception.code, 401)
+
+            blocked_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/web/fetch",
+                data=json.dumps({"url": "http://127.0.0.1:11434"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as blocked_ctx:
+                urllib.request.urlopen(blocked_req, timeout=3)
+            self.assertEqual(blocked_ctx.exception.code, 400)
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
+

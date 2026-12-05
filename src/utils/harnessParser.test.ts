@@ -338,3 +338,22 @@ test('buildHarnessSystemPrompt includes foundry_memory syntax when Agent Mode is
   assert.doesNotMatch(chatWithoutMemory, /<foundry_memory/);
 });
 
+test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_context in Agent Mode and respects webToolsEnabled', () => {
+  const agentWithWeb = buildHarnessSystemPrompt('standard', '', {}, true, {
+    webToolsEnabled: true,
+    compactionToolEnabled: true,
+  });
+  assert.match(agentWithWeb, /web_search/);
+  assert.match(agentWithWeb, /fetch_url/);
+  assert.match(agentWithWeb, /compact_context/);
+
+  const agentWithoutWeb = buildHarnessSystemPrompt('standard', '', {}, true, {
+    webToolsEnabled: false,
+    compactionToolEnabled: true,
+  });
+  assert.doesNotMatch(agentWithoutWeb, /\bweb_search\b/);
+  assert.doesNotMatch(agentWithoutWeb, /\bfetch_url\b/);
+  assert.match(agentWithoutWeb, /\bcompact_context\b/);
+});
+
+

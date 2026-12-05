@@ -18,7 +18,11 @@ export function isLoopbackBindHost(host: string): boolean {
 }
 
 export function requiresFoundryToken(pathname: string): boolean {
-  return pathname.startsWith('/api/workspace/') || TOKEN_PROTECTED_PATHS.has(pathname);
+  return (
+    pathname.startsWith('/api/workspace/') ||
+    pathname.startsWith('/api/web/') ||
+    TOKEN_PROTECTED_PATHS.has(pathname)
+  );
 }
 
 export function parseHostHeader(

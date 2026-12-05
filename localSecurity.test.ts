@@ -22,6 +22,8 @@ test('loopback bind hosts and token-protected routes', () => {
   assert.equal(requiresFoundryToken('/api/ollama/pull'), true);
   assert.equal(requiresFoundryToken('/api/ollama/delete'), true);
   assert.equal(requiresFoundryToken('/api/ollama/unload'), true);
+  assert.equal(requiresFoundryToken('/api/web/fetch'), true);
+  assert.equal(requiresFoundryToken('/api/web/search'), true);
   assert.equal(requiresFoundryToken('/api/ollama/health'), false);
   assert.equal(requiresFoundryToken('/api/ollama/chat'), false);
   assert.equal(requiresFoundryToken('/index.html'), false);

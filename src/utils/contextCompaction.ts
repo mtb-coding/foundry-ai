@@ -120,7 +120,8 @@ export function buildExtractiveCompactionSummary(
 
 export function buildCompactionPrompt(
   previousSummary: string | undefined,
-  messagesToCompact: ChatMessage[]
+  messagesToCompact: ChatMessage[],
+  focus?: string
 ): string {
   const transcript = messagesToCompact
     .map((m) => {
@@ -132,11 +133,15 @@ export function buildCompactionPrompt(
     })
     .join('\n\n');
 
+  const focusLine = focus?.trim()
+    ? `\n4. Pay extra attention to preserving details related to: ${focus.trim()}`
+    : '';
+
   return `Summarize the earlier conversation turns into concise engineering notes so work can continue seamlessly.
 Preserve:
 1. User requirements, constraints, and tech stack choices.
 2. Files created or modified and architectural decisions made.
-3. Unresolved bugs or next steps.
+3. Unresolved bugs or next steps.${focusLine}
 Do not include conversational filler. Keep under 300 words.
 
 ${previousSummary ? `Previous Summary:\n${previousSummary}\n\n` : ''}Turns to compact:\n${transcript}`;

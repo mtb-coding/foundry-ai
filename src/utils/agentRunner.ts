@@ -11,6 +11,7 @@ import { inferLanguageFromPath, type HarnessPromptOptions } from './harnessParse
 import { applySurgicalPatch } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
+import type { WebFetchApiResponse, WebSearchApiResponse } from './webApi';
 import {
   buildOllamaMessagesPayload,
   streamOllamaWireTurn,
@@ -184,6 +185,65 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description:
+        'Search the public web for up-to-date documentation, library APIs, or error solutions (free, no API key required).',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Search query string' },
+          max_results: {
+            type: 'number',
+            description: 'Maximum number of search results to return (1-10, default 6)',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_url',
+      description:
+        'Fetch a public http(s) documentation page or webpage and return its content as clean Markdown.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Public http:// or https:// URL to fetch' },
+          max_chars: {
+            type: 'number',
+            description: 'Maximum Markdown characters to return (default 12000, max 30000)',
+          },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'compact_context',
+      description:
+        'Summarize older conversation turns into the compacted history block to reclaim context window tokens while preserving key requirements, decisions, and recent turns.',
+      parameters: {
+        type: 'object',
+        properties: {
+          keep_recent: {
+            type: 'number',
+            description: 'Number of most recent conversation messages to keep verbatim (default 4, min 2)',
+          },
+          focus: {
+            type: 'string',
+            description: 'Optional focus note specifying details or decisions to preserve in the summary',
+          },
+        },
+      },
+    },
+  },
 ];
 
 export function parseXmlToolCalls(text: string): Array<{ name: string; arguments: Record<string, unknown> }> {
@@ -226,6 +286,15 @@ export function normalizeNativeToolCall(raw: NativeToolCall): {
   return { name: raw.function.name, arguments: args };
 }
 
+export interface CompactContextToolResult {
+  compacted: boolean;
+  compactedMessageCount: number;
+  compactedSummary: string;
+  messagesCompacted: number;
+  estimatedTokensAfter?: number;
+  message: string;
+}
+
 export interface ToolExecutionContext {
   files: Record<string, WorkspaceFile>;
   diskRoot?: string;
@@ -244,6 +313,14 @@ export interface ToolExecutionContext {
     write: (title: string, content: string, scope: 'global' | 'session') => MemoryEntry;
     remove: (target: string) => boolean;
   };
+  webActions?: {
+    search: (query: string, maxResults?: number) => Promise<WebSearchApiResponse>;
+    fetchUrl: (url: string, maxChars?: number) => Promise<WebFetchApiResponse>;
+  };
+  compactContext?: (opts?: {
+    keepRecent?: number;
+    focus?: string;
+  }) => Promise<CompactContextToolResult>;
 }
 
 export async function executeWorkspaceTool(
@@ -473,6 +550,69 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'web_search') {
+      if (!ctx.webActions) {
+        return { status: 'error', output: 'Web search is disabled in Engine Settings.' };
+      }
+      const query = String(args.query || '').trim();
+      if (!query) return { status: 'error', output: 'Empty web search query.' };
+      const maxResults = Math.max(1, Math.min(10, Number(args.max_results || 6)));
+      const res = await ctx.webActions.search(query, maxResults);
+      if (!res.ok || res.results.length === 0) {
+        return {
+          status: 'error',
+          output: res.error || `No web results found for "${query}".`,
+        };
+      }
+      const formatted = res.results
+        .map(
+          (item, i) =>
+            `${i + 1}. **${item.title}**\n   URL: ${item.url}${item.snippet ? `\n   ${item.snippet}` : ''}`
+        )
+        .join('\n\n');
+      return {
+        status: 'completed',
+        output: `Web search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}`,
+      };
+    }
+
+    if (name === 'fetch_url') {
+      if (!ctx.webActions) {
+        return { status: 'error', output: 'URL fetch is disabled in Engine Settings.' };
+      }
+      const url = String(args.url || '').trim();
+      if (!url) return { status: 'error', output: 'URL is required.' };
+      const maxChars = Math.max(500, Math.min(30000, Number(args.max_chars || 12000)));
+      const res = await ctx.webActions.fetchUrl(url, maxChars);
+      if (!res.ok || !res.markdown) {
+        return {
+          status: 'error',
+          output: res.error || `Failed to fetch ${url}.`,
+        };
+      }
+      const header = `Fetched: ${res.finalUrl || res.url}${res.title ? ` (${res.title})` : ''}${
+        res.truncated ? ' [truncated]' : ''
+      }`;
+      return {
+        status: 'completed',
+        output: `${header}\n\n${res.markdown}`,
+      };
+    }
+
+    if (name === 'compact_context') {
+      if (!ctx.compactContext) {
+        return { status: 'error', output: 'Context compaction is unavailable in this session.' };
+      }
+      const keepRecent =
+        args.keep_recent !== undefined ? Math.max(2, Math.min(12, Number(args.keep_recent))) : 4;
+      const focus = typeof args.focus === 'string' && args.focus.trim() ? args.focus.trim() : undefined;
+      const res = await ctx.compactContext({ keepRecent, focus });
+      return {
+        status: 'completed',
+        output: res.message,
+      };
+    }
+
     return { status: 'error', output: `Unknown tool: ${name}` };
   } catch (err) {
     return {
@@ -506,6 +646,8 @@ export async function runLiveOllamaAgentLoop(params: {
   requestDeleteApproval?: (path: string, stepId: string) => Promise<boolean>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: ToolExecutionContext['memoryActions'];
+  webActions?: ToolExecutionContext['webActions'];
+  compactContext?: ToolExecutionContext['compactContext'];
   streamTurn?: typeof streamOllamaWireTurn;
 }): Promise<{
     text: string;
@@ -532,18 +674,23 @@ export async function runLiveOllamaAgentLoop(params: {
     requestDeleteApproval,
     semanticSearch,
     memoryActions,
+    webActions,
+    compactContext,
     streamTurn = streamOllamaWireTurn,
   } = params;
 
   const localFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
-  const wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
+  let activePromptOptions: HarnessPromptOptions | undefined = promptOptions;
+  let activeCompactedCount = compactedMessageCount || 0;
+  let wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
     messages,
     settings,
     localFiles,
     ragContextBlock,
-    promptOptions,
-    compactedMessageCount
+    activePromptOptions,
+    activeCompactedCount
   );
+  let historyBoundaryIndex = wireMessages.length;
 
   const steps: AgentToolStep[] = [];
   const rounds: AgentRound[] = [];
@@ -558,12 +705,13 @@ export async function runLiveOllamaAgentLoop(params: {
     }
 
     const activeTools = AGENT_TOOL_DEFINITIONS.filter((tool) => {
-      if (!semanticSearch && tool.function.name === 'semantic_search') return false;
+      const fnName = tool.function.name;
+      if (!semanticSearch && fnName === 'semantic_search') return false;
+      if (!webActions && (fnName === 'web_search' || fnName === 'fetch_url')) return false;
+      if (!compactContext && fnName === 'compact_context') return false;
       if (
         !memoryActions &&
-        (tool.function.name === 'memory_read' ||
-          tool.function.name === 'memory_write' ||
-          tool.function.name === 'memory_delete')
+        (fnName === 'memory_read' || fnName === 'memory_write' || fnName === 'memory_delete')
       ) {
         return false;
       }
@@ -631,6 +779,15 @@ export async function runLiveOllamaAgentLoop(params: {
         isThinking: false,
       }, [...rounds]);
 
+      let compactionUpdate: CompactContextToolResult | null = null;
+      const wrappedCompactContext: ToolExecutionContext['compactContext'] = compactContext
+        ? async (opts) => {
+            const res = await compactContext(opts);
+            compactionUpdate = res;
+            return res;
+          }
+        : undefined;
+
       const started = performance.now();
       const result = await executeWorkspaceTool(call.name, call.arguments, {
         files: localFiles,
@@ -648,6 +805,8 @@ export async function runLiveOllamaAgentLoop(params: {
             : undefined,
         semanticSearch,
         memoryActions,
+        webActions,
+        compactContext: wrappedCompactContext,
       });
 
       step.status = result.status;
@@ -662,6 +821,27 @@ export async function runLiveOllamaAgentLoop(params: {
         role: 'tool',
         content: result.output,
       });
+
+      // Immediately refresh live wireMessages with the compacted summary & trimmed history
+      if (compactionUpdate && (compactionUpdate as CompactContextToolResult).compacted) {
+        const update = compactionUpdate as CompactContextToolResult;
+        activeCompactedCount = update.compactedMessageCount;
+        activePromptOptions = {
+          ...(activePromptOptions || {}),
+          compactedSummary: update.compactedSummary,
+        };
+        const rebuiltPrefix = buildOllamaMessagesPayload(
+          messages,
+          settings,
+          localFiles,
+          ragContextBlock,
+          activePromptOptions,
+          activeCompactedCount
+        );
+        const activeTurnMessages = wireMessages.slice(historyBoundaryIndex);
+        wireMessages = [...rebuiltPrefix, ...activeTurnMessages];
+        historyBoundaryIndex = rebuiltPrefix.length;
+      }
     }
 
     rounds.push(round);

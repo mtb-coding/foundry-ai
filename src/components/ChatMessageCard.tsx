@@ -56,8 +56,11 @@ interface ChatMessageCardProps {
 function summarizeStepArgs(step: AgentToolStep): string {
   const args = step.arguments || {};
   if (typeof args.path === 'string') return args.path;
+  if (typeof args.url === 'string') return args.url;
   if (typeof args.command === 'string') return args.command;
   if (typeof args.query === 'string') return `"${args.query}"`;
+  if (typeof args.focus === 'string' && args.focus.trim()) return `focus: "${args.focus.trim()}"`;
+  if (typeof args.keep_recent === 'number') return `keep ${args.keep_recent} recent`;
   if (typeof args.directory === 'string' && args.directory) return `${args.directory}/`;
   return '';
 }

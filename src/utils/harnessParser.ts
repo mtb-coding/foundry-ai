@@ -335,6 +335,8 @@ export interface HarnessPromptOptions {
   sessionId?: string;
   compactedSummary?: string;
   memoryEnabled?: boolean;
+  webToolsEnabled?: boolean;
+  compactionToolEnabled?: boolean;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
 }
@@ -356,6 +358,8 @@ export function buildHarnessSystemPrompt(
     sessionId = '',
     compactedSummary,
     memoryEnabled = true,
+    webToolsEnabled = true,
+    compactionToolEnabled = true,
   } = options;
 
   const customInstructionsBlock =
@@ -378,6 +382,8 @@ export function buildHarnessSystemPrompt(
     'patch_file',
     'run_command',
     'delete_file',
+    ...(webToolsEnabled ? ['web_search', 'fetch_url'] : []),
+    ...(compactionToolEnabled ? ['compact_context'] : []),
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
   ];
 
@@ -397,7 +403,16 @@ export function buildHarnessSystemPrompt(
     ? `\n\nAgent Tools Enabled:
 You have access to workspace tools: ${toolNames.join(', ')}.
 - Inspect files with read_file, search_code${activeEmbeddingModel ? ', or semantic_search (vector retrieval via the active embedding model)' : ''} before editing existing code.
-- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
+- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.
+- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
+        webToolsEnabled
+          ? '\n- Use web_search to look up current libraries, error messages, or docs on the web, and fetch_url to read a public documentation page as clean Markdown.'
+          : ''
+      }${
+        compactionToolEnabled
+          ? '\n- Use compact_context when conversation history grows long or when shifting tasks to summarize earlier turns and free context window space.'
+          : ''
+      }${
         memoryEnabled
           ? '\n- Use memory_write (or <foundry_memory title="..." scope="global|session">...</foundry_memory>) to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
           : ''

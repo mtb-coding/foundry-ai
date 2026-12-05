@@ -189,6 +189,7 @@ export interface InferenceSettings {
   autoCompact: boolean;
   compactThresholdRatio: number;
   memoryEnabled: boolean;
+  webToolsEnabled: boolean;
   thinkEnabled: boolean;
   maxThinkingTokens: number;
 }

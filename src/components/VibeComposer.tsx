@@ -6,6 +6,7 @@ import {
   Command,
   FileText,
   FolderUp,
+  Globe,
   Image as ImageIcon,
   Paperclip,
   Square,
@@ -38,6 +39,7 @@ interface VibeComposerProps {
   thinkEnabled: boolean;
   onToggleThinkEnabled: () => void;
   onOpenCommandPalette?: () => void;
+  onFetchUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const VIBE_REFINEMENTS = [
@@ -70,24 +72,33 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   thinkEnabled,
   onToggleThinkEnabled,
   onOpenCommandPalette,
+  onFetchUrl,
 }) => {
   const [dragging, setDragging] = useState(false);
+  const [urlBarOpen, setUrlBarOpen] = useState(false);
+  const [urlDraft, setUrlDraft] = useState('');
+  const [fetchingUrl, setFetchingUrl] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // @file mention autocomplete detection
-  const mentionQuery = useMemo(() => {
+  // @file or @url mention autocomplete detection
+  const rawMention = useMemo(() => {
     const match = prompt.match(/(?:^|\s)@([^\s]*)$/);
-    return match ? match[1].toLowerCase() : null;
+    return match ? match[1] : null;
   }, [prompt]);
 
+  const mentionQuery = rawMention !== null ? rawMention.toLowerCase() : null;
+  const mentionUrlCandidate =
+    rawMention && /^https?:\/\/[^\s]+$/i.test(rawMention) ? rawMention : null;
+
   const mentionMatches = useMemo(() => {
-    if (mentionQuery === null) return [];
+    if (mentionQuery === null || mentionUrlCandidate) return [];
     return Object.values(workspaceFiles)
       .filter((f) => f.path.toLowerCase().includes(mentionQuery))
       .slice(0, 6);
-  }, [mentionQuery, workspaceFiles]);
+  }, [mentionQuery, mentionUrlCandidate, workspaceFiles]);
 
   const promptTokenCount = useMemo(() => {
     let total = estimateTokens(prompt);
@@ -106,6 +117,29 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     const cleaned = prompt.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(' ') ? ' ' : ''));
     onPromptChange(cleaned);
     textareaRef.current?.focus();
+  };
+
+  const handleSubmitFetchUrl = async (targetUrl?: string) => {
+    if (!onFetchUrl || fetchingUrl) return;
+    const candidate = (targetUrl ?? urlDraft).trim();
+    if (!candidate) return;
+    setFetchingUrl(true);
+    setUrlError(null);
+    const res = await onFetchUrl(candidate);
+    setFetchingUrl(false);
+    if (res.ok) {
+      setUrlDraft('');
+      setUrlBarOpen(false);
+      if (targetUrl) {
+        const cleaned = prompt.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(' ') ? ' ' : ''));
+        onPromptChange(cleaned);
+      }
+      textareaRef.current?.focus();
+    } else {
+      setUrlError(res.error || 'Failed to fetch URL');
+      setUrlBarOpen(true);
+      if (targetUrl) setUrlDraft(targetUrl);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -161,25 +195,92 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             : 'border-slate-200 dark:border-slate-800 focus-within:border-slate-400 dark:focus-within:border-slate-600'
         }`}
       >
-        {/* @ Mention Autocomplete Menu */}
-        {mentionMatches.length > 0 && (
-          <div className="absolute bottom-full left-3 mb-2 w-72 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1 z-30">
-            <div className="px-3 py-1 text-[11px] font-medium text-slate-400">
-              Attach workspace file
-            </div>
-            {mentionMatches.map((f) => (
+        {/* @ Mention Autocomplete Menu (files or @url) */}
+        {(mentionMatches.length > 0 || (mentionUrlCandidate && onFetchUrl)) && (
+          <div className="absolute bottom-full left-3 mb-2 w-80 max-w-[90vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1 z-30">
+            {mentionUrlCandidate && onFetchUrl ? (
               <button
-                key={f.path}
                 type="button"
-                onClick={() => handleSelectMention(f)}
-                className="w-full px-3 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-500 flex items-center justify-between gap-2"
+                disabled={fetchingUrl}
+                onClick={() => handleSubmitFetchUrl(mentionUrlCandidate)}
+                className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-500 flex items-center gap-2"
               >
-                <span className="truncate">{f.path}</span>
-                <span className="text-[11px] text-slate-400 shrink-0">
-                  {f.content.split('\n').length}L
+                <Globe className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span className="truncate font-mono">
+                  {fetchingUrl ? 'Fetching...' : `Fetch & attach ${mentionUrlCandidate}`}
                 </span>
               </button>
-            ))}
+            ) : (
+              <>
+                <div className="px-3 py-1 text-[11px] font-medium text-slate-400">
+                  Attach workspace file
+                </div>
+                {mentionMatches.map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={() => handleSelectMention(f)}
+                    className="w-full px-3 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-500 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">{f.path}</span>
+                    <span className="text-[11px] text-slate-400 shrink-0">
+                      {f.content.split('\n').length}L
+                    </span>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Inline Fetch URL Bar */}
+        {urlBarOpen && onFetchUrl && (
+          <div className="px-3 pt-2.5 pb-1 border-b border-slate-200/70 dark:border-slate-800/70 space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <input
+                type="url"
+                aria-label="Documentation URL to fetch"
+                value={urlDraft}
+                onChange={(e) => {
+                  setUrlDraft(e.target.value);
+                  if (urlError) setUrlError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSubmitFetchUrl();
+                  } else if (e.key === 'Escape') {
+                    setUrlBarOpen(false);
+                    setUrlError(null);
+                  }
+                }}
+                placeholder="https://docs.example.com/api (converted to Markdown)"
+                className="flex-1 px-2.5 py-1 text-xs font-mono bg-slate-50 dark:bg-[#0D1017] border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="button"
+                disabled={fetchingUrl || !urlDraft.trim()}
+                onClick={() => handleSubmitFetchUrl()}
+                className="px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white whitespace-nowrap shrink-0"
+              >
+                {fetchingUrl ? 'Fetching...' : 'Fetch'}
+              </button>
+              <button
+                type="button"
+                aria-label="Close URL fetcher"
+                onClick={() => {
+                  setUrlBarOpen(false);
+                  setUrlError(null);
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {urlError && (
+              <div className="text-[11px] text-red-500 dark:text-red-400 pl-5">{urlError}</div>
+            )}
           </div>
         )}
 
@@ -281,6 +382,26 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             >
               <FolderUp className="w-3.5 h-3.5" />
             </button>
+
+            {onFetchUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUrlBarOpen((v) => !v);
+                  setUrlError(null);
+                }}
+                aria-pressed={urlBarOpen}
+                aria-label="Fetch URL"
+                title="Fetch public docs URL as Markdown"
+                className={`inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                  urlBarOpen
+                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/30'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <button
               type="button"

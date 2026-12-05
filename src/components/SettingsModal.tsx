@@ -144,6 +144,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     {
       activeEmbeddingModel: resolvedEmbedding || undefined,
       memoryEnabled: settings.memoryEnabled,
+      webToolsEnabled: settings.webToolsEnabled,
+      compactionToolEnabled: true,
       memories,
       sessionId,
       compactedSummary,
@@ -649,12 +651,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Enable Autonomous Agent Mode (list, read, search, semantic_search, patch, run_command, delete_file)
+                  Enable Autonomous Agent Mode (files, search, semantic_search, patch, run_command, delete_file, compact_context)
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.agentMode}
                   onChange={(e) => update('agentMode', e.target.checked)}
+                  className="w-4 h-4 accent-blue-600 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-slate-700 dark:text-slate-300">
+                  Enable Free Web Search &amp; Docs URL Fetch (web_search, fetch_url)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.webToolsEnabled}
+                  onChange={(e) => update('webToolsEnabled', e.target.checked)}
                   className="w-4 h-4 accent-blue-600 rounded"
                 />
               </label>

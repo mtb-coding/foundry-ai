@@ -10,11 +10,14 @@ Usage:
 from __future__ import annotations
 
 import hmac
+import html as html_mod
+import ipaddress
 import json
 import mimetypes
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -79,7 +82,11 @@ def is_loopback_bind_host(host: str) -> bool:
 
 
 def requires_foundry_token(pathname: str) -> bool:
-    return pathname.startswith("/api/workspace/") or pathname in TOKEN_PROTECTED_PATHS
+    return (
+        pathname.startswith("/api/workspace/")
+        or pathname.startswith("/api/web/")
+        or pathname in TOKEN_PROTECTED_PATHS
+    )
 
 
 def parse_host_header(host_header: str | None) -> tuple[str, str | None] | None:
@@ -267,6 +274,440 @@ def scan_directory_files(root_dir: str, max_files: int = 400) -> dict[str, str]:
     return files
 
 
+WEB_USER_AGENT = "Mozilla/5.0 (compatible; FoundryLocalStudio/1.0; +https://localhost) AppleWebKit/537.36"
+WEB_MAX_BYTES = 1_500_000
+WEB_MAX_REDIRECTS = 3
+
+
+def is_blocked_ip_address(raw_ip: str) -> bool:
+    ip_str = raw_ip.strip().strip("[]").split("%")[0]
+    if not ip_str:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return True
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+        or not addr.is_global
+    )
+
+
+def validate_public_fetch_url(
+    raw_url: str,
+    resolver=None,
+) -> tuple[bool, str]:
+    trimmed = (raw_url or "").strip()
+    if not trimmed:
+        return False, "URL is required."
+    try:
+        parsed = urllib.parse.urlparse(trimmed)
+    except Exception:
+        return False, "Invalid URL format."
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False, "Only http:// and https:// URLs are allowed."
+    if parsed.username or parsed.password:
+        return False, "URLs with embedded credentials are not allowed."
+
+    hostname = (parsed.hostname or "").strip().lower().strip("[]")
+    if (
+        not hostname
+        or hostname == "localhost"
+        or hostname.endswith(".localhost")
+        or hostname.endswith(".local")
+        or hostname.endswith(".internal")
+        or hostname == "metadata.google.internal"
+    ):
+        return False, "Fetching local or internal network addresses is not allowed."
+
+    try:
+        ipaddress.ip_address(hostname)
+        if is_blocked_ip_address(hostname):
+            return False, "Fetching loopback, private, or link-local IP addresses is not allowed."
+        return True, trimmed
+    except ValueError:
+        pass
+
+    resolve_fn = resolver or (lambda h: [info[4][0] for info in socket.getaddrinfo(h, None)])
+    try:
+        addrs = resolve_fn(hostname)
+    except Exception:
+        return False, f"Could not resolve hostname: {hostname}"
+    if not addrs:
+        return False, f"Could not resolve hostname: {hostname}"
+    for ip_str in addrs:
+        if is_blocked_ip_address(str(ip_str)):
+            return False, "Target hostname resolves to a private, loopback, or restricted IP address."
+    return True, trimmed
+
+
+def _strip_html_tags(raw: str) -> str:
+    return re.sub(r"[ \t]+", " ", html_mod.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
+
+
+def _resolve_safe_http_url(href: str, base_url: str | None = None) -> str | None:
+    clean = html_mod.unescape(href or "").strip()
+    if not clean or clean.startswith("#") or re.match(r"^(?:javascript|data|vbscript):", clean, flags=re.I):
+        return None
+    try:
+        resolved = urllib.parse.urljoin(base_url, clean) if base_url else clean
+        parsed = urllib.parse.urlparse(resolved)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return None
+        return resolved
+    except Exception:
+        return None
+
+
+def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tuple[str, str]:
+    title_match = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, flags=re.I)
+    title = _strip_html_tags(title_match.group(1)) if title_match else ""
+
+    working = raw_html
+    body_match = re.search(r"<body[^>]*>([\s\S]*?)</body>", raw_html, flags=re.I)
+    if body_match:
+        working = body_match.group(1)
+
+    main_match = re.search(r"<(?:main|article)\b[^>]*>([\s\S]*?)</(?:main|article)>", working, flags=re.I)
+    if main_match and len(_strip_html_tags(main_match.group(1))) >= 200:
+        working = main_match.group(1)
+
+    working = re.sub(r"<!--[\s\S]*?-->", "", working)
+    working = re.sub(
+        r"<(script|style|noscript|svg|iframe|canvas|template|nav|footer|aside)\b[^>]*>[\s\S]*?</\1>",
+        "",
+        working,
+        flags=re.I,
+    )
+
+    code_blocks: list[str] = []
+
+    def _stash_code(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        lang_match = re.search(r'<code\b[^>]*class=["\'][^"\']*(?:language|lang)-([a-zA-Z0-9_+-]+)', inner, flags=re.I)
+        lang = lang_match.group(1).lower() if lang_match else ""
+        code_text = html_mod.unescape(re.sub(r"<[^>]+>", "", inner)).strip("\n")
+        token = f"__FOUNDRY_CODE_BLOCK_{len(code_blocks)}__"
+        code_blocks.append(f"```{lang}\n{code_text}\n```")
+        return f"\n\n{token}\n\n"
+
+    def _replace_inline_code(match: re.Match[str]) -> str:
+        txt = _strip_html_tags(match.group(1)).replace("`", "'")
+        return f"`{txt}`" if txt else ""
+
+    working = re.sub(r"<pre\b[^>]*>([\s\S]*?)</pre>", _stash_code, working, flags=re.I)
+    working = re.sub(r"<code\b[^>]*>([\s\S]*?)</code>", _replace_inline_code, working, flags=re.I)
+
+    for level in range(1, 7):
+        hashes = "#" * level
+        working = re.sub(
+            rf"<h{level}\b[^>]*>([\s\S]*?)</h{level}>",
+            lambda m, h=hashes: f"\n\n{h} {_strip_html_tags(m.group(1))}\n\n" if _strip_html_tags(m.group(1)) else "",
+            working,
+            flags=re.I,
+        )
+
+    def _replace_link(match: re.Match[str]) -> str:
+        label = _strip_html_tags(match.group(2))
+        if not label:
+            return ""
+        resolved = _resolve_safe_http_url(match.group(1), source_url)
+        return f"[{label}]({resolved})" if resolved else label
+
+    working = re.sub(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>([\s\S]*?)</a>', _replace_link, working, flags=re.I)
+    working = re.sub(
+        r"<blockquote\b[^>]*>([\s\S]*?)</blockquote>",
+        lambda m: f"\n\n> {_strip_html_tags(m.group(1))}\n\n" if _strip_html_tags(m.group(1)) else "",
+        working,
+        flags=re.I,
+    )
+    working = re.sub(
+        r"<li\b[^>]*>([\s\S]*?)</li>",
+        lambda m: f"\n- {_strip_html_tags(m.group(1))}" if _strip_html_tags(m.group(1)) else "",
+        working,
+        flags=re.I,
+    )
+    working = re.sub(r"<tr\b[^>]*>", "\n", working, flags=re.I)
+    working = re.sub(
+        r"<(?:td|th)\b[^>]*>([\s\S]*?)</(?:td|th)>",
+        lambda m: f" {_strip_html_tags(m.group(1))} |" if _strip_html_tags(m.group(1)) else "",
+        working,
+        flags=re.I,
+    )
+    working = re.sub(r"<hr\b[^>]*/?>", "\n\n---\n\n", working, flags=re.I)
+    working = re.sub(r"<br\b[^>]*/?>", "\n", working, flags=re.I)
+    working = re.sub(r"</(?:p|div|section|header|ul|ol|table|dl|dt|dd)>", "\n\n", working, flags=re.I)
+    working = re.sub(r"<[^>]+>", "", working)
+    working = html_mod.unescape(working).replace("\r\n", "\n")
+
+    lines = [re.sub(r"[ \t]+", " ", line).rstrip() for line in working.split("\n")]
+    working = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+    for idx, block in enumerate(code_blocks):
+        working = working.replace(f"__FOUNDRY_CODE_BLOCK_{idx}__", block)
+
+    final_md = f"# {title}\n\n{working}" if title and not working.startswith("#") else working
+    return title, re.sub(r"\n{3,}", "\n\n", final_md).strip()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
+    limit = max(500, min(30000, int(max_chars or 14000)))
+    current_url = (raw_url or "").strip()
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+
+    for _ in range(WEB_MAX_REDIRECTS + 1):
+        ok, validated_or_err = validate_public_fetch_url(current_url)
+        if not ok:
+            return {"ok": False, "url": raw_url, "error": validated_or_err}
+
+        req = urllib.request.Request(
+            validated_or_err,
+            headers={
+                "User-Agent": WEB_USER_AGENT,
+                "Accept": "text/html, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5",
+            },
+            method="GET",
+        )
+        try:
+            with opener.open(req, timeout=10.0) as res:
+                content_type = (res.headers.get("Content-Type") or "text/plain").lower()
+                mime_type = content_type.split(";")[0].strip()
+                if re.match(r"^(?:image|audio|video|font)/", mime_type) or re.match(
+                    r"^application/(?:octet-stream|pdf|zip|gzip|x-tar|wasm|vnd\.)", mime_type
+                ):
+                    return {
+                        "ok": False,
+                        "url": raw_url,
+                        "finalUrl": validated_or_err,
+                        "error": f"Unsupported binary content type ({mime_type}). Only HTML, Markdown, JSON, and plain text pages can be fetched.",
+                    }
+                raw_bytes = res.read(WEB_MAX_BYTES + 1)
+                body_truncated = len(raw_bytes) > WEB_MAX_BYTES
+                text = raw_bytes[:WEB_MAX_BYTES].decode("utf-8", errors="replace")
+                title = ""
+                if "text/html" in content_type or "application/xhtml" in content_type:
+                    title, markdown = html_to_clean_markdown(text, validated_or_err)
+                elif "application/json" in content_type:
+                    try:
+                        markdown = f"```json\n{json.dumps(json.loads(text), indent=2)}\n```"
+                    except Exception:
+                        markdown = text.strip()
+                else:
+                    markdown = text.strip()
+
+                char_truncated = len(markdown) > limit
+                clipped = f"{markdown[:limit]}\n\n...[truncated at {limit} chars]" if char_truncated else markdown
+                host = urllib.parse.urlparse(validated_or_err).hostname or validated_or_err
+                return {
+                    "ok": True,
+                    "url": raw_url,
+                    "finalUrl": validated_or_err,
+                    "title": title or host,
+                    "contentType": content_type.split(";")[0].strip(),
+                    "markdown": clipped,
+                    "truncated": body_truncated or char_truncated,
+                }
+        except urllib.error.HTTPError as err:
+            if 300 <= err.code < 400:
+                location = err.headers.get("Location")
+                if not location:
+                    return {"ok": False, "url": raw_url, "error": f"Redirect ({err.code}) missing Location header."}
+                current_url = urllib.parse.urljoin(validated_or_err, location)
+                continue
+            return {
+                "ok": False,
+                "url": raw_url,
+                "finalUrl": validated_or_err,
+                "error": f"Remote server returned HTTP {err.code}.",
+            }
+        except Exception as err:
+            return {"ok": False, "url": raw_url, "error": str(err) or "Failed to fetch URL."}
+
+    return {"ok": False, "url": raw_url, "error": "Too many redirects."}
+
+
+def _extract_ddg_target_url(raw_href: str) -> str | None:
+    clean = html_mod.unescape(raw_href or "").strip()
+    if not clean:
+        return None
+    normalized = f"https:{clean}" if clean.startswith("//") else clean
+    joined = urllib.parse.urljoin("https://duckduckgo.com", normalized)
+    parsed = urllib.parse.urlparse(joined)
+    qs = urllib.parse.parse_qs(parsed.query)
+    target = urllib.parse.unquote(qs["uddg"][0]) if "uddg" in qs and qs["uddg"] else joined
+    final_parsed = urllib.parse.urlparse(target)
+    if final_parsed.scheme not in ("http", "https") or not final_parsed.netloc:
+        return None
+    if (final_parsed.hostname or "").endswith("duckduckgo.com") and final_parsed.path.startswith("/y.js"):
+        return None
+    return target
+
+
+def _extract_anchor_matches_by_class(raw_html: str, class_needle: str) -> list[tuple[str, str, int]]:
+    out: list[tuple[str, str, int]] = []
+    for m in re.finditer(r"<a\b([^>]*)>([\s\S]*?)</a>", raw_html, flags=re.I):
+        attrs = m.group(1)
+        class_m = re.search(r'\bclass=["\']([^"\']*)["\']', attrs, flags=re.I)
+        if not class_m or class_needle not in class_m.group(1):
+            continue
+        href_m = re.search(r'\bhref=["\']([^"\']+)["\']', attrs, flags=re.I)
+        if not href_m:
+            continue
+        out.append((href_m.group(1), _strip_html_tags(m.group(2)), m.start()))
+    return out
+
+
+def parse_duckduckgo_html_results(raw_html: str, max_results: int = 6) -> list[dict]:
+    results: list[dict] = []
+    seen: set[str] = set()
+
+    matches = _extract_anchor_matches_by_class(raw_html, "result__a")
+    for idx, (href, title, start_pos) in enumerate(matches):
+        if len(results) >= max_results:
+            break
+        next_pos = matches[idx + 1][2] if idx + 1 < len(matches) else len(raw_html)
+        block = raw_html[start_pos : min(next_pos, start_pos + 2500)]
+        snip_m = re.search(
+            r'<(?:a|div|span)\b[^>]*class=["\'][^"\']*result__snippet[^"\']*["\'][^>]*>([\s\S]*?)</(?:a|div|span)>',
+            block,
+            flags=re.I,
+        )
+        url = _extract_ddg_target_url(href)
+        if not url or not title or url in seen:
+            continue
+        seen.add(url)
+        results.append({"title": title, "url": url, "snippet": _strip_html_tags(snip_m.group(1)) if snip_m else ""})
+
+    if not results:
+        lite_matches = _extract_anchor_matches_by_class(raw_html, "result-link")
+        for idx, (href, title, start_pos) in enumerate(lite_matches):
+            if len(results) >= max_results:
+                break
+            next_pos = lite_matches[idx + 1][2] if idx + 1 < len(lite_matches) else len(raw_html)
+            block = raw_html[start_pos : min(next_pos, start_pos + 2000)]
+            snip_m = re.search(
+                r'<td\b[^>]*class=["\'][^"\']*result-snippet[^"\']*["\'][^>]*>([\s\S]*?)</td>',
+                block,
+                flags=re.I,
+            )
+            url = _extract_ddg_target_url(href)
+            if not url or not title or url in seen:
+                continue
+            seen.add(url)
+            results.append({"title": title, "url": url, "snippet": _strip_html_tags(snip_m.group(1)) if snip_m else ""})
+
+    return results
+
+
+def search_web_free(raw_query: str, max_results: int = 6) -> dict:
+    query = (raw_query or "").strip()
+    limit = max(1, min(10, int(max_results or 6)))
+    if not query:
+        return {"ok": False, "query": "", "results": [], "error": "Search query is required."}
+
+    encoded = urllib.parse.quote_plus(query)
+    for provider, url in (
+        ("duckduckgo-html", f"https://html.duckduckgo.com/html/?q={encoded}"),
+        ("duckduckgo-lite", f"https://lite.duckduckgo.com/lite/?q={encoded}"),
+    ):
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": WEB_USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=10.0) as res:
+                raw_html = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
+                parsed = parse_duckduckgo_html_results(raw_html, limit)
+                if parsed:
+                    return {"ok": True, "query": query, "provider": provider, "results": parsed}
+        except Exception:
+            continue
+
+    fallback: list[dict] = []
+    seen: set[str] = set()
+    try:
+        req = urllib.request.Request(
+            f"https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1",
+            headers={"User-Agent": WEB_USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=6.0) as res:
+            data = json.loads(res.read().decode("utf-8", errors="replace"))
+            if data.get("AbstractText") and data.get("AbstractURL"):
+                safe = _resolve_safe_http_url(data["AbstractURL"])
+                if safe:
+                    seen.add(safe)
+                    fallback.append(
+                        {"title": data.get("Heading") or query, "url": safe, "snippet": data["AbstractText"]}
+                    )
+            for topic in data.get("RelatedTopics") or []:
+                if len(fallback) >= limit:
+                    break
+                if isinstance(topic, dict) and topic.get("FirstURL") and topic.get("Text"):
+                    safe = _resolve_safe_http_url(topic["FirstURL"])
+                    if safe and safe not in seen:
+                        seen.add(safe)
+                        fallback.append(
+                            {
+                                "title": str(topic["Text"]).split(" - ")[0][:90],
+                                "url": safe,
+                                "snippet": str(topic["Text"]),
+                            }
+                        )
+    except Exception:
+        pass
+
+    if len(fallback) < limit:
+        try:
+            req = urllib.request.Request(
+                f"https://en.wikipedia.org/w/api.php?action=opensearch&search={encoded}&limit={limit}&namespace=0&format=json",
+                headers={"User-Agent": WEB_USER_AGENT},
+            )
+            with urllib.request.urlopen(req, timeout=6.0) as res:
+                data = json.loads(res.read().decode("utf-8", errors="replace"))
+                if isinstance(data, list) and len(data) >= 4:
+                    titles, descs, urls = data[1], data[2], data[3]
+                    for title, desc, link in zip(titles, descs, urls):
+                        if len(fallback) >= limit:
+                            break
+                        safe = _resolve_safe_http_url(str(link))
+                        if safe and safe not in seen:
+                            seen.add(safe)
+                            fallback.append(
+                                {
+                                    "title": str(title),
+                                    "url": safe,
+                                    "snippet": str(desc) or f"Wikipedia article for {title}",
+                                }
+                            )
+        except Exception:
+            pass
+
+    if fallback:
+        return {"ok": True, "query": query, "provider": "duckduckgo-wiki-fallback", "results": fallback}
+    return {
+        "ok": False,
+        "query": query,
+        "results": [],
+        "error": "No web search results found or search providers are unreachable offline.",
+    }
+
+
 class FoundryHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -359,6 +800,10 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_workspace_delete()
         elif parsed.path == "/api/workspace/exec":
             self._handle_workspace_exec()
+        elif parsed.path == "/api/web/fetch":
+            self._handle_web_fetch()
+        elif parsed.path == "/api/web/search":
+            self._handle_web_search()
         else:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint not found"})
 
@@ -597,6 +1042,20 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"exitCode": 124, "stdout": "", "stderr": "Command timed out after 15s."})
         except Exception as err:
             self._send_json(HTTPStatus.OK, {"exitCode": 1, "stdout": "", "stderr": str(err)})
+
+    def _handle_web_fetch(self) -> None:
+        data = self._read_json_body()
+        raw_url = str(data.get("url") or "").strip()
+        max_chars = int(data.get("maxChars") or 14000)
+        result = fetch_public_url_as_markdown(raw_url, max_chars)
+        self._send_json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST, result)
+
+    def _handle_web_search(self) -> None:
+        data = self._read_json_body()
+        query = str(data.get("query") or "").strip()
+        max_results = int(data.get("maxResults") or 6)
+        result = search_web_free(query, max_results)
+        self._send_json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_GATEWAY, result)
 
     def _serve_static(self, req_path: str) -> None:
         if not DIST_DIR.exists():

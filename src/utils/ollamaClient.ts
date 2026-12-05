@@ -707,9 +707,10 @@ export async function summarizeCompactionWithOllama(params: {
   previousSummary?: string;
   messagesToCompact: ChatMessage[];
   settings: InferenceSettings;
+  focus?: string;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { model, previousSummary, messagesToCompact, settings, signal } = params;
+  const { model, previousSummary, messagesToCompact, settings, focus, signal } = params;
   if (messagesToCompact.length === 0) return previousSummary || '';
 
   if (settings.demoMode) {
@@ -738,7 +739,7 @@ export async function summarizeCompactionWithOllama(params: {
           },
           {
             role: 'user',
-            content: buildCompactionPrompt(previousSummary, messagesToCompact),
+            content: buildCompactionPrompt(previousSummary, messagesToCompact, focus),
           },
         ],
         options: {

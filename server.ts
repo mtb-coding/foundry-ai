@@ -16,6 +16,7 @@ import {
   tokensMatch,
 } from './localSecurity';
 import { deleteWorkspaceFile } from './workspacePaths';
+import { fetchPublicUrlAsMarkdown, searchWebFree } from './webTools';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -471,6 +472,21 @@ async function startServer() {
         }
       }
     }
+  });
+
+  // Free Web Search & SSRF-Safe URL-to-Markdown Fetch
+  app.post('/api/web/fetch', requireFoundryToken, async (req, res) => {
+    const rawUrl = String(req.body?.url || '').trim();
+    const maxChars = req.body?.maxChars !== undefined ? Number(req.body.maxChars) : undefined;
+    const result = await fetchPublicUrlAsMarkdown(rawUrl, { maxChars });
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/web/search', requireFoundryToken, async (req, res) => {
+    const query = String(req.body?.query || '').trim();
+    const maxResults = req.body?.maxResults !== undefined ? Number(req.body.maxResults) : 6;
+    const result = await searchWebFree(query, maxResults);
+    res.status(result.ok ? 200 : 502).json(result);
   });
 
   const sendIndexedHtml = (res: Response, filePath: string) => {

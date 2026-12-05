@@ -75,6 +75,7 @@ import {
   execWorkspaceCommand,
   writeDiskFile,
 } from './utils/workspaceApi';
+import { fetchUrlAsMarkdown, searchWeb } from './utils/webApi';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -113,6 +114,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   autoCompact: true,
   compactThresholdRatio: 0.72,
   memoryEnabled: true,
+  webToolsEnabled: true,
   thinkEnabled: true,
   maxThinkingTokens: 1024,
 };
@@ -898,6 +900,38 @@ export default function App() {
     });
   }, []);
 
+  const handleFetchUrlAttachment = useCallback(
+    async (rawUrl: string): Promise<{ ok: boolean; error?: string }> => {
+      const res = await fetchUrlAsMarkdown(rawUrl, 16000);
+      if (!res.ok || !res.markdown) {
+        return { ok: false, error: res.error || 'Could not fetch URL.' };
+      }
+      const sourceUrl = res.finalUrl || rawUrl;
+      let label = res.title || sourceUrl;
+      try {
+        const parsed = new URL(sourceUrl);
+        label = `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`.slice(0, 48);
+      } catch {
+        // keep title
+      }
+      const wrapped = `Source URL: ${sourceUrl}\n\n${res.markdown}`;
+      setAttachments((prev) => [
+        ...prev,
+        {
+          id: `url-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: `${label}.md`,
+          size: new Blob([wrapped]).size,
+          mimeType: 'text/markdown',
+          kind: 'text',
+          textContent: wrapped,
+          lineCount: wrapped.split('\n').length,
+        },
+      ]);
+      return { ok: true };
+    },
+    []
+  );
+
   const activeSessionRef = useRef(activeSession);
   activeSessionRef.current = activeSession;
 
@@ -1220,6 +1254,8 @@ export default function App() {
         sessionId: activeSessionRef.current.id,
         compactedSummary: effectiveCompactedSummary,
         memoryEnabled: settings.memoryEnabled,
+        webToolsEnabled: settings.webToolsEnabled,
+        compactionToolEnabled: true,
         rankedMemories: memoryRanking?.ranked,
         relevantMemoryIds: memoryRanking?.relevantIds,
       };
@@ -1311,6 +1347,70 @@ export default function App() {
                   )
               : undefined,
             memoryActions: settings.memoryEnabled ? memoryActions : undefined,
+            webActions: settings.webToolsEnabled
+              ? {
+                  search: (q, maxResults) => searchWeb(q, maxResults, controller.signal),
+                  fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
+                }
+              : undefined,
+            compactContext: async (opts) => {
+              const keepRecent = opts?.keepRecent ?? 4;
+              const plan = planContextCompaction({
+                messages: historyForModel,
+                compactedMessageCount: effectiveCompactedCount,
+                compactedSummary: effectiveCompactedSummary,
+                numCtx: settings.numCtx,
+                thresholdRatio: settings.compactThresholdRatio,
+                keepRecentCount: keepRecent,
+              });
+              if (plan.messagesToCompact.length === 0) {
+                return {
+                  compacted: false,
+                  compactedMessageCount: effectiveCompactedCount,
+                  compactedSummary: effectiveCompactedSummary || '',
+                  messagesCompacted: 0,
+                  estimatedTokensAfter: plan.estimatedTokens,
+                  message: `Nothing to compact yet (${plan.recentMessages.length} active messages in context).`,
+                };
+              }
+              setCompacting(true);
+              try {
+                const nextSummary = await summarizeCompactionWithOllama({
+                  model: activeModel,
+                  previousSummary: effectiveCompactedSummary,
+                  messagesToCompact: plan.messagesToCompact,
+                  settings,
+                  focus: opts?.focus,
+                  signal: controller.signal,
+                });
+                effectiveCompactedSummary = nextSummary;
+                effectiveCompactedCount += plan.messagesToCompact.length;
+                updateActiveSession((sess) => ({
+                  ...sess,
+                  compactedSummary: effectiveCompactedSummary,
+                  compactedMessageCount: effectiveCompactedCount,
+                  compactedAt: Date.now(),
+                }));
+                const afterPlan = planContextCompaction({
+                  messages: historyForModel,
+                  compactedMessageCount: effectiveCompactedCount,
+                  compactedSummary: effectiveCompactedSummary,
+                  numCtx: settings.numCtx,
+                  thresholdRatio: settings.compactThresholdRatio,
+                  keepRecentCount: keepRecent,
+                });
+                return {
+                  compacted: true,
+                  compactedMessageCount: effectiveCompactedCount,
+                  compactedSummary: effectiveCompactedSummary,
+                  messagesCompacted: plan.messagesToCompact.length,
+                  estimatedTokensAfter: afterPlan.estimatedTokens,
+                  message: `Compacted ${plan.messagesToCompact.length} older messages into <compacted_history_summary> (kept ${plan.recentMessages.length} recent messages; ~${afterPlan.estimatedTokens} tokens remaining).`,
+                };
+              } finally {
+                setCompacting(false);
+              }
+            },
           });
 
           updateActiveSession((sess) => ({
@@ -2044,6 +2144,7 @@ export default function App() {
                     setSettings((prev) => ({ ...prev, thinkEnabled: !prev.thinkEnabled }))
                   }
                   onOpenCommandPalette={() => setPaletteOpen(true)}
+                  onFetchUrl={handleFetchUrlAttachment}
                 />
               </div>
             </div>

@@ -175,6 +175,7 @@ const BASE_SETTINGS: InferenceSettings = {
   autoCompact: false,
   compactThresholdRatio: 0.72,
   memoryEnabled: false,
+  webToolsEnabled: true,
   thinkEnabled: false,
   maxThinkingTokens: 0,
 };
@@ -432,3 +433,137 @@ test('buildOllamaMessagesPayload does not send thinking from earlier turns', () 
   assert.equal(JSON.stringify(wire).includes('old thoughts'), false);
   assert.equal(JSON.stringify(wire).includes('older round'), false);
 });
+
+test('executeWorkspaceTool handles web_search, fetch_url, and compact_context', async () => {
+  const webActions = {
+    search: async (query: string) => ({
+      ok: true,
+      query,
+      provider: 'duckduckgo-html',
+      results: [
+        {
+          title: 'Ollama API',
+          url: 'https://github.com/ollama/ollama/blob/main/docs/api.md',
+          snippet: 'Local LLM REST API reference.',
+        },
+      ],
+    }),
+    fetchUrl: async (url: string) => ({
+      ok: true,
+      url,
+      finalUrl: url,
+      title: 'Ollama API',
+      markdown: '# Ollama API\n\nPOST /api/chat',
+      truncated: false,
+    }),
+  };
+
+  const searchRes = await executeWorkspaceTool(
+    'web_search',
+    { query: 'ollama api' },
+    { files: {}, onUpsertFile: () => {}, webActions }
+  );
+  assert.equal(searchRes.status, 'completed');
+  assert.match(searchRes.output, /Ollama API/);
+  assert.match(searchRes.output, /https:\/\/github\.com\/ollama\/ollama/);
+
+  const fetchRes = await executeWorkspaceTool(
+    'fetch_url',
+    { url: 'https://github.com/ollama/ollama/blob/main/docs/api.md' },
+    { files: {}, onUpsertFile: () => {}, webActions }
+  );
+  assert.equal(fetchRes.status, 'completed');
+  assert.match(fetchRes.output, /POST \/api\/chat/);
+
+  const disabledSearch = await executeWorkspaceTool(
+    'web_search',
+    { query: 'ollama api' },
+    { files: {}, onUpsertFile: () => {} }
+  );
+  assert.equal(disabledSearch.status, 'error');
+
+  let receivedFocus = '';
+  const compactRes = await executeWorkspaceTool(
+    'compact_context',
+    { keep_recent: 3, focus: 'preserve auth routes' },
+    {
+      files: {},
+      onUpsertFile: () => {},
+      compactContext: async (opts) => {
+        receivedFocus = opts?.focus || '';
+        return {
+          compacted: true,
+          messagesCompacted: 4,
+          compactedSummary: 'Compacted summary covering auth routes.',
+          compactedMessageCount: 4,
+          message: 'Compacted 4 earlier messages.',
+        };
+      },
+    }
+  );
+  assert.equal(compactRes.status, 'completed');
+  assert.equal(receivedFocus, 'preserve auth routes');
+  assert.match(compactRes.output, /Compacted 4 earlier messages/);
+});
+
+test('runLiveOllamaAgentLoop refreshes wireMessages after compact_context and hides disabled web tools', async () => {
+  const files: Record<string, WorkspaceFile> = {};
+  const wireSnapshots: OllamaWireMessage[][] = [];
+  const toolNameSnapshots: string[][] = [];
+  let turn = 0;
+
+  const history: ChatMessage[] = [
+    { id: 'm1', role: 'user', content: 'OLD_TURN_ONE', createdAt: 1 },
+    { id: 'm2', role: 'assistant', content: 'OLD_REPLY_ONE', createdAt: 2 },
+    { id: 'm3', role: 'user', content: 'OLD_TURN_TWO', createdAt: 3 },
+    { id: 'm4', role: 'assistant', content: 'OLD_REPLY_TWO', createdAt: 4 },
+    { id: 'm5', role: 'user', content: 'LATEST_TASK', createdAt: 5 },
+  ];
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: history,
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    compactContext: async () => ({
+      compacted: true,
+      messagesCompacted: 4,
+      compactedSummary: 'Preserved summary of turns 1 and 2.',
+      compactedMessageCount: 4,
+      message: 'Compacted 4 older messages.',
+    }),
+    streamTurn: async ({ wireMessages, tools }) => {
+      wireSnapshots.push(JSON.parse(JSON.stringify(wireMessages)));
+      toolNameSnapshots.push(
+        (tools || []).map((t) => (t as { function: { name: string } }).function.name)
+      );
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'compact_context', arguments: { keep_recent: 2 } } }],
+          stats: {},
+        };
+      }
+      return { text: 'Context compacted and ready.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.equal(result.steps[0]?.name, 'compact_context');
+  assert.equal(result.steps[0]?.status, 'completed');
+  assert.equal(toolNameSnapshots[0].includes('compact_context'), true);
+  assert.equal(toolNameSnapshots[0].includes('web_search'), false);
+  assert.equal(toolNameSnapshots[0].includes('fetch_url'), false);
+
+  // Round 1 saw OLD_TURN_ONE; Round 2 should have compacted it out and injected the summary
+  assert.equal(JSON.stringify(wireSnapshots[0]).includes('OLD_TURN_ONE'), true);
+  assert.equal(JSON.stringify(wireSnapshots[1]).includes('OLD_TURN_ONE'), false);
+  assert.equal(JSON.stringify(wireSnapshots[1]).includes('Preserved summary of turns 1 and 2.'), true);
+  assert.equal(JSON.stringify(wireSnapshots[1]).includes('LATEST_TASK'), true);
+});
+
