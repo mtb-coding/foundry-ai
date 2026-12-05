@@ -81,6 +81,13 @@ export interface AgentToolStep {
   durationMs?: number;
 }
 
+/** One finished agent round that ended in tool calls. Rounds are chronological; the latest round lives on the message itself. */
+export interface AgentRound {
+  thinking?: string;
+  text: string;
+  stepIds: string[];
+}
+
 export interface RagChunkHit {
   path: string;
   startLine: number;
@@ -101,6 +108,8 @@ export interface ChatMessage {
   isThinking?: boolean;
   error?: string;
   agentSteps?: AgentToolStep[];
+  /** Present only for agent-loop messages. Earlier rounds that ended in tool calls, oldest first. */
+  agentRounds?: AgentRound[];
   ragHits?: RagChunkHit[];
   ragModel?: string;
 }

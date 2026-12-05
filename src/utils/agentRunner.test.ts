@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executeWorkspaceTool, parseXmlToolCalls, runLiveOllamaAgentLoop } from './agentRunner';
-import type { InferenceSettings, WorkspaceFile } from '../types/harness';
+import type { AgentRound, ChatMessage, InferenceSettings, WorkspaceFile } from '../types/harness';
+import { buildOllamaMessagesPayload, type NativeToolCall, type OllamaWireMessage } from './ollamaClient';
 
 test('parseXmlToolCalls extracts tool_call JSON payloads', () => {
   const text = `Checking files...\n<tool_call>{"name": "read_file", "arguments": {"path": "src/App.tsx"}}</tool_call>`;
@@ -335,4 +336,99 @@ test('runLiveOllamaAgentLoop keeps the file when a mock delete_file call is reje
   assert.equal(files['notes.txt']?.content, 'hello');
   assert.equal(deleted, '');
   assert.equal(result.steps[0]?.status, 'rejected');
+});
+
+function runLoopWithScript(
+  script: Array<{ text: string; thinking: string; toolCalls: NativeToolCall[] }>,
+  messages: ChatMessage[] = [{ id: 'u1', role: 'user', content: 'Go', createdAt: 1 }]
+) {
+  const files: Record<string, WorkspaceFile> = { 'a.txt': makeFile('a.txt', 'hello') };
+  const wireSnapshots: OllamaWireMessage[][] = [];
+  const updates: Array<{ text: string; thinking?: string; rounds?: AgentRound[] }> = [];
+  let turn = 0;
+  const done = runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages,
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: (text, _steps, _stats, thinking, rounds) =>
+      updates.push({ text, thinking: thinking?.thinking, rounds }),
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async ({ wireMessages }) => {
+      wireSnapshots.push(JSON.parse(JSON.stringify(wireMessages)));
+      const next = script[turn++];
+      return { ...next, stats: {} };
+    },
+  });
+  return { done, wireSnapshots, updates };
+}
+
+const READ_CALL: NativeToolCall = { function: { name: 'read_file', arguments: { path: 'a.txt' } } };
+
+test('runLiveOllamaAgentLoop keeps every round\'s thinking and text', async () => {
+  const { done, updates } = runLoopWithScript([
+    { text: 'Let me look.', thinking: 'first thoughts', toolCalls: [READ_CALL] },
+    { text: 'The file says hello.', thinking: 'second thoughts', toolCalls: [] },
+  ]);
+  const result = await done;
+
+  assert.equal(result.rounds.length, 1);
+  assert.equal(result.rounds[0].thinking, 'first thoughts');
+  assert.equal(result.rounds[0].text, 'Let me look.');
+  assert.deepEqual(result.rounds[0].stepIds, [result.steps[0].id]);
+  assert.equal(result.thinking, 'second thoughts');
+  assert.equal(result.text, 'The file says hello.');
+  assert.equal(updates[updates.length - 1].rounds?.length, 1);
+});
+
+test('runLiveOllamaAgentLoop sends thinking back on assistant messages within the loop', async () => {
+  const { done, wireSnapshots } = runLoopWithScript([
+    { text: '', thinking: 'plan the read', toolCalls: [READ_CALL] },
+    { text: 'Done.', thinking: 'wrap up', toolCalls: [] },
+  ]);
+  await done;
+
+  const second = wireSnapshots[1];
+  const assistant = second.find((m) => m.role === 'assistant');
+  assert.equal(assistant?.thinking, 'plan the read');
+  assert.ok(assistant?.tool_calls?.length);
+  assert.equal(wireSnapshots[0].some((m) => m.thinking), false);
+});
+
+test('runLiveOllamaAgentLoop leaves a no-tool reply with no rounds and no wire thinking', async () => {
+  const { done, wireSnapshots } = runLoopWithScript([
+    { text: 'Hi there.', thinking: 'quick thought', toolCalls: [] },
+  ]);
+  const result = await done;
+
+  assert.deepEqual(result.rounds, []);
+  assert.deepEqual(result.steps, []);
+  assert.equal(result.text, 'Hi there.');
+  assert.equal(result.thinking, 'quick thought');
+  assert.equal(wireSnapshots.length, 1);
+});
+
+test('buildOllamaMessagesPayload does not send thinking from earlier turns', () => {
+  const wire = buildOllamaMessagesPayload(
+    [
+      { id: 'u1', role: 'user', content: 'Q1', createdAt: 1 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'A1',
+        thinking: 'old thoughts',
+        agentRounds: [{ thinking: 'older round', text: 'step text', stepIds: ['s1'] }],
+        createdAt: 2,
+      },
+      { id: 'u2', role: 'user', content: 'Q2', createdAt: 3 },
+    ],
+    BASE_SETTINGS,
+    {}
+  );
+
+  assert.equal(wire.some((m) => m.thinking !== undefined), false);
+  assert.equal(JSON.stringify(wire).includes('old thoughts'), false);
+  assert.equal(JSON.stringify(wire).includes('older round'), false);
 });

@@ -1,4 +1,5 @@
 import type {
+  AgentRound,
   AgentToolStep,
   ChatMessage,
   GenerationStats,
@@ -495,7 +496,8 @@ export async function runLiveOllamaAgentLoop(params: {
     text: string,
     steps: AgentToolStep[],
     stats?: GenerationStats,
-    thinking?: StreamThinkingMeta
+    thinking?: StreamThinkingMeta,
+    rounds?: AgentRound[]
   ) => void;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
   onDeleteFile?: (path: string) => void | Promise<void>;
@@ -509,6 +511,7 @@ export async function runLiveOllamaAgentLoop(params: {
     text: string;
     thinking: string;
     steps: AgentToolStep[];
+    rounds: AgentRound[];
     stats: GenerationStats;
   }> {
   const {
@@ -543,6 +546,7 @@ export async function runLiveOllamaAgentLoop(params: {
   );
 
   const steps: AgentToolStep[] = [];
+  const rounds: AgentRound[] = [];
   let finalText = '';
   let lastThinking = '';
   let lastStats: GenerationStats = {};
@@ -564,7 +568,7 @@ export async function runLiveOllamaAgentLoop(params: {
       onChunk: (accumulated, stats, thinking) => {
         if (stats) lastStats = stats;
         if (thinking?.thinking) lastThinking = thinking.thinking;
-        onUpdate(accumulated, [...steps], stats, thinking);
+        onUpdate(accumulated, [...steps], stats, thinking, [...rounds]);
       },
     });
 
@@ -580,15 +584,22 @@ export async function runLiveOllamaAgentLoop(params: {
       onUpdate(finalText, [...steps], lastStats, {
         thinking: lastThinking || undefined,
         isThinking: false,
-      });
+      }, [...rounds]);
       break;
     }
 
     wireMessages.push({
       role: 'assistant',
       content: turnResult.text,
+      ...(turnResult.thinking ? { thinking: turnResult.thinking } : {}),
       ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),
     });
+
+    const round: AgentRound = {
+      thinking: turnResult.thinking || undefined,
+      text: turnResult.text,
+      stepIds: [],
+    };
 
     for (const call of calls) {
       const stepId = `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -603,10 +614,11 @@ export async function runLiveOllamaAgentLoop(params: {
             : 'running',
       };
       steps.push(step);
+      round.stepIds.push(stepId);
       onUpdate(turnResult.text, [...steps], lastStats, {
         thinking: lastThinking || undefined,
         isThinking: false,
-      });
+      }, [...rounds]);
 
       const started = performance.now();
       const result = await executeWorkspaceTool(call.name, call.arguments, {
@@ -633,7 +645,7 @@ export async function runLiveOllamaAgentLoop(params: {
       onUpdate(turnResult.text, [...steps], lastStats, {
         thinking: lastThinking || undefined,
         isThinking: false,
-      });
+      }, [...rounds]);
 
       wireMessages.push({
         role: 'tool',
@@ -641,8 +653,9 @@ export async function runLiveOllamaAgentLoop(params: {
       });
     }
 
+    rounds.push(round);
     finalText = turnResult.text;
   }
 
-  return { text: finalText, thinking: lastThinking, steps, stats: lastStats };
+  return { text: finalText, thinking: lastThinking, steps, rounds, stats: lastStats };
 }

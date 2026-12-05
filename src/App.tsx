@@ -18,6 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  AgentRound,
   AgentToolStep,
   ArtifactVersion,
   ChatMessage,
@@ -1252,7 +1253,7 @@ export default function App() {
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
             signal: controller.signal,
-            onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?) => {
+            onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?, rounds?: AgentRound[]) => {
               updateActiveSession((sess) => ({
                 ...sess,
                 messages: sess.messages.map((m) =>
@@ -1262,6 +1263,7 @@ export default function App() {
                         content: accumulated,
                         stats,
                         agentSteps: steps,
+                        agentRounds: rounds,
                         thinking: thinkingMeta?.thinking,
                         isThinking: thinkingMeta?.isThinking,
                       }
@@ -1307,6 +1309,7 @@ export default function App() {
                     content: result.text,
                     stats: result.stats,
                     agentSteps: result.steps,
+                    agentRounds: result.rounds,
                     thinking: result.thinking,
                     isThinking: false,
                   }
