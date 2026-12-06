@@ -499,5 +499,6 @@ replacement lines
 
 Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
-- Keep prose concise and focus strictly on technical changes or answers.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
+- Keep prose concise and focus strictly on technical changes or answers.
+- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
 }
