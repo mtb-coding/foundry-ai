@@ -19,8 +19,10 @@ from backend import (
     is_allowed_api_host,
     is_allowed_api_origin,
     is_blocked_ip_address,
+    is_news_like_query,
     normalize_ollama_base,
     parse_duckduckgo_html_results,
+    parse_google_news_rss,
     requires_foundry_token,
     resolve_contained_path,
     resolve_safe_write_path,
@@ -462,7 +464,41 @@ class BackendTest(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_google_news_rss_and_news_detection(self) -> None:
+        self.assertTrue(is_news_like_query("latest world news"))
+        self.assertTrue(is_news_like_query("breaking headlines today"))
+        self.assertFalse(is_news_like_query("python asyncio gather example"))
+
+        rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <item>
+            <title>Earlier Story - Desk</title>
+            <link>https://news.google.com/rss/articles/old</link>
+            <pubDate>Thu, 03 Dec 2026 09:00:00 GMT</pubDate>
+            <source>Desk</source>
+          </item>
+          <item>
+            <title>Fresh Headline &amp; Brief - Reuters</title>
+            <link>https://news.google.com/rss/articles/new</link>
+            <pubDate>Sat, 05 Dec 2026 21:00:00 GMT</pubDate>
+            <source>Reuters</source>
+          </item>
+          <item>
+            <title>Blocked Scheme</title>
+            <link>javascript:alert(1)</link>
+            <pubDate>Sat, 05 Dec 2026 22:00:00 GMT</pubDate>
+          </item>
+        </channel></rss>"""
+
+        items = parse_google_news_rss(rss_xml, 5)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["title"], "Fresh Headline & Brief - Reuters")
+        self.assertIn("Published: Sat, 05 Dec 2026 21:00:00 GMT", items[0]["snippet"])
+        self.assertIn("Source: Reuters", items[0]["snippet"])
+        self.assertEqual(items[1]["title"], "Earlier Story - Desk")
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

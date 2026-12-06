@@ -5,7 +5,9 @@ import {
   htmlToCleanMarkdown,
   interleaveSearchResults,
   isBlockedIpAddress,
+  isNewsLikeQuery,
   parseDuckDuckGoHtmlResults,
+  parseGoogleNewsRss,
   searchWebFree,
   validatePublicFetchUrl,
 } from './webTools';
@@ -300,3 +302,100 @@ test('searchWebFree returns ok:true with empty results when online with no match
   assert.equal(offlineRes.ok, false);
   assert.match(offlineRes.error || '', /unreachable|unavailable/i);
 });
+
+test('searchWebFree filters irrelevant stopword-only MDN results on non-web queries', async () => {
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('html.duckduckgo.com')) {
+      return new Response('', { status: 202 });
+    }
+    if (url.includes('developer.mozilla.org')) {
+      return new Response(
+        JSON.stringify({
+          documents: [
+            { title: 'in', mdn_url: '/en-US/docs/Web/JavaScript/Reference/Operators/in', summary: 'The in operator returns true if property is in object.' },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('wikipedia.org')) {
+      return new Response(
+        JSON.stringify({
+          query: { search: [{ title: 'Tokyo', snippet: 'Tokyo has a humid subtropical climate.' }] },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  }) as typeof fetch;
+
+  const res = await searchWebFree('weather in tokyo', 5, mockFetch);
+  assert.equal(res.ok, true);
+  assert.equal(res.results.some((r) => r.url.includes('developer.mozilla.org')), false);
+  assert.equal(res.results[0]?.title, 'Tokyo');
+});
+
+test('isNewsLikeQuery and parseGoogleNewsRss prioritize newest dated headlines', () => {
+  assert.equal(isNewsLikeQuery('latest world news'), true);
+  assert.equal(isNewsLikeQuery('what happened today in Iran'), true);
+  assert.equal(isNewsLikeQuery('react useeffect cleanup'), false);
+
+  const rss = `<?xml version="1.0" encoding="UTF-8"?>
+  <rss version="2.0"><channel>
+    <item>
+      <title>Older Update - Wire Service</title>
+      <link>https://news.google.com/rss/articles/older1</link>
+      <pubDate>Thu, 03 Dec 2026 08:00:00 GMT</pubDate>
+      <source url="https://wire.example">Wire Service</source>
+    </item>
+    <item>
+      <title>Breaking &amp; Newest Story - Reuters</title>
+      <link>https://news.google.com/rss/articles/newer2</link>
+      <pubDate>Sat, 05 Dec 2026 22:00:00 GMT</pubDate>
+      <source url="https://reuters.example">Reuters</source>
+    </item>
+    <item>
+      <title>Bad Scheme</title>
+      <link>javascript:alert(1)</link>
+      <pubDate>Sat, 05 Dec 2026 23:00:00 GMT</pubDate>
+    </item>
+  </channel></rss>`;
+
+  const parsed = parseGoogleNewsRss(rss, 5);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].title, 'Breaking & Newest Story - Reuters');
+  assert.match(parsed[0].snippet, /Published: Sat, 05 Dec 2026 22:00:00 GMT/);
+  assert.match(parsed[0].snippet, /Source: Reuters/);
+  assert.equal(parsed[1].title, 'Older Update - Wire Service');
+});
+
+test('searchWebFree routes news queries to Google News RSS and recency-filtered DuckDuckGo', async () => {
+  const seenUrls: string[] = [];
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.includes('news.google.com/rss')) {
+      return new Response(
+        `<rss><channel><item><title>World Summit Opens - AP</title><link>https://news.google.com/rss/articles/abc</link><pubDate>Sat, 05 Dec 2026 19:00:00 GMT</pubDate><source>AP</source></item></channel></rss>`,
+        { status: 200 }
+      );
+    }
+    if (url.includes('html.duckduckgo.com')) {
+      return new Response(
+        `<div class="result"><a class="result__a" href="https://example.com/news-story">Fresh Report</a><a class="result__snippet">Today summary.</a></div>`,
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await searchWebFree('latest world news', 5, mockFetch);
+  assert.equal(res.ok, true);
+  assert.equal(seenUrls.some((u) => u.includes('news.google.com/rss/headlines/section/topic/WORLD')), true);
+  assert.equal(seenUrls.some((u) => u.includes('html.duckduckgo.com') && u.includes('df=w')), true);
+  assert.match(res.provider || '', /google-news/);
+  assert.equal(res.results[0].title, 'World Summit Opens - AP');
+  assert.match(res.results[0].snippet, /Sat, 05 Dec 2026/);
+});
+

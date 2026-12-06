@@ -5,13 +5,15 @@ import type {
   GenerationStats,
   InferenceSettings,
   MemoryEntry,
+  StreamInterruption,
   WorkspaceFile,
 } from '../types/harness';
 import { inferLanguageFromPath, type HarnessPromptOptions } from './harnessParser';
 import { applySurgicalPatch } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
-import type { WebFetchApiResponse, WebSearchApiResponse } from './webApi';
+import type { WebFetchApiResponse, WebSearchApiResponse, WebSearchRequestOptions } from './webApi';
+import { createMaxAgentStepsInterruption } from './streamInterruption';
 import {
   buildOllamaMessagesPayload,
   streamOllamaWireTurn,
@@ -190,7 +192,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'web_search',
       description:
-        'Search the public web for up-to-date documentation, library APIs, error solutions, or facts (free, no API key). Returns titles, URLs, and text snippets; follow up with fetch_url on any returned URL to read the full page content.',
+        'Search the public web or real-time news for up-to-date documentation, library APIs, error solutions, or current events (free, no API key). Returns titles, URLs, snippets, and publication dates; follow up with fetch_url on any returned URL to read the full page.',
       parameters: {
         type: 'object',
         properties: {
@@ -198,6 +200,16 @@ export const AGENT_TOOL_DEFINITIONS = [
           max_results: {
             type: 'number',
             description: 'Maximum number of search results to return (1-10, default 6)',
+          },
+          topic: {
+            type: 'string',
+            enum: ['general', 'news'],
+            description: 'Use "news" for breaking news, headlines, or current events (pulls timestamped live news feeds); default "general".',
+          },
+          recency: {
+            type: 'string',
+            enum: ['day', 'week', 'month', 'year'],
+            description: 'Optional recency filter (e.g. "day" or "week" for recent news or releases).',
           },
         },
         required: ['query'],
@@ -314,7 +326,11 @@ export interface ToolExecutionContext {
     remove: (target: string) => boolean;
   };
   webActions?: {
-    search: (query: string, maxResults?: number) => Promise<WebSearchApiResponse>;
+    search: (
+      query: string,
+      maxResults?: number,
+      options?: WebSearchRequestOptions
+    ) => Promise<WebSearchApiResponse>;
     fetchUrl: (url: string, maxChars?: number) => Promise<WebFetchApiResponse>;
   };
   compactContext?: (opts?: {
@@ -557,7 +573,15 @@ export async function executeWorkspaceTool(
       const query = String(args.query || '').trim();
       if (!query) return { status: 'error', output: 'Empty web search query.' };
       const maxResults = Math.max(1, Math.min(10, Number(args.max_results || 6)));
-      const res = await ctx.webActions.search(query, maxResults);
+      const rawTopic = typeof args.topic === 'string' ? args.topic.trim().toLowerCase() : '';
+      const rawRecency = typeof args.recency === 'string' ? args.recency.trim().toLowerCase() : '';
+      const searchOptions: WebSearchRequestOptions = {
+        ...(rawTopic === 'news' || rawTopic === 'general' ? { topic: rawTopic } : {}),
+        ...(rawRecency === 'day' || rawRecency === 'week' || rawRecency === 'month' || rawRecency === 'year'
+          ? { recency: rawRecency }
+          : {}),
+      };
+      const res = await ctx.webActions.search(query, maxResults, searchOptions);
       if (!res.ok || res.results.length === 0) {
         return {
           status: 'error',
@@ -655,6 +679,7 @@ export async function runLiveOllamaAgentLoop(params: {
     steps: AgentToolStep[];
     rounds: AgentRound[];
     stats: GenerationStats;
+    interruption?: StreamInterruption;
   }> {
   const {
     model,
@@ -697,6 +722,8 @@ export async function runLiveOllamaAgentLoop(params: {
   let finalText = '';
   let lastThinking = '';
   let lastStats: GenerationStats = {};
+  let interruption: StreamInterruption | undefined;
+  let finishedCleanly = false;
   const maxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
 
   for (let turn = 0; turn < maxSteps; turn++) {
@@ -740,6 +767,8 @@ export async function runLiveOllamaAgentLoop(params: {
     if (calls.length === 0) {
       finalText = turnResult.text;
       lastThinking = turnResult.thinking;
+      interruption = turnResult.interruption;
+      finishedCleanly = true;
       onUpdate(finalText, [...steps], lastStats, {
         thinking: lastThinking || undefined,
         isThinking: false,
@@ -846,7 +875,16 @@ export async function runLiveOllamaAgentLoop(params: {
 
     rounds.push(round);
     finalText = turnResult.text;
+    if (turnResult.interruption && turnResult.interruption.kind !== 'length') {
+      interruption = turnResult.interruption;
+      finishedCleanly = true;
+      break;
+    }
   }
 
-  return { text: finalText, thinking: lastThinking, steps, rounds, stats: lastStats };
+  if (!finishedCleanly && !interruption && !signal.aborted) {
+    interruption = createMaxAgentStepsInterruption(maxSteps);
+  }
+
+  return { text: finalText, thinking: lastThinking, steps, rounds, stats: lastStats, interruption };
 }

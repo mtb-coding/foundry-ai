@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpRight,
   Brain,
   Check,
@@ -15,7 +16,9 @@ import {
   Layers,
   Pencil,
   Play,
+  Quote,
   RotateCcw,
+  StopCircle,
   Terminal,
   Wrench,
   X,
@@ -28,6 +31,7 @@ import type {
   ParsedPatchOp,
 } from '../types/harness';
 import { parseAssistantResponse } from '../utils/harnessParser';
+import { normalizeQuotedText } from '../utils/messageQuotes';
 import { formatBytes } from '../utils/workspaceTree';
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -49,8 +53,23 @@ interface ChatMessageCardProps {
   onApproveCommand?: (stepId: string, approved: boolean) => void;
   onEditAndRegenerate?: (messageId: string, newContent: string) => void;
   onForkFromMessage?: (messageId: string) => void;
+  onQuoteSelection?: (quote: { messageId: string; text: string; model?: string }) => void;
   memoryEnabled?: boolean;
   onOpenMemory?: () => void;
+}
+
+function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): boolean {
+  let curr: Node | null = node;
+  while (curr && curr !== boundary) {
+    if (curr instanceof HTMLElement) {
+      const tag = curr.tagName;
+      if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        return true;
+      }
+    }
+    curr = curr.parentNode;
+  }
+  return false;
 }
 
 function summarizeStepArgs(step: AgentToolStep): string {
@@ -229,12 +248,110 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   onApproveCommand,
   onEditAndRegenerate,
   onForkFromMessage,
+  onQuoteSelection,
   memoryEnabled = true,
   onOpenMemory,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(message.content);
+  const [selectionPopover, setSelectionPopover] = useState<{
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const assistantBodyRef = useRef<HTMLDivElement | null>(null);
+
+  const inspectAssistantSelection = useCallback(() => {
+    if (message.role !== 'assistant' || !onQuoteSelection) {
+      setSelectionPopover(null);
+      return;
+    }
+    const container = assistantBodyRef.current;
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionPopover(null);
+      return;
+    }
+
+    const anchorNode = sel.anchorNode;
+    const focusNode = sel.focusNode;
+    if (
+      !anchorNode ||
+      !focusNode ||
+      !container.contains(anchorNode) ||
+      !container.contains(focusNode) ||
+      isInsideInteractiveControl(anchorNode, container) ||
+      isInsideInteractiveControl(focusNode, container)
+    ) {
+      setSelectionPopover(null);
+      return;
+    }
+
+    const normalized = normalizeQuotedText(sel.toString());
+    if (normalized.length < 2) {
+      setSelectionPopover(null);
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelectionPopover(null);
+      return;
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    const preferredTop = rect.top - containerRect.top - 40;
+    const top = preferredTop >= -8 ? preferredTop : rect.bottom - containerRect.top + 8;
+    const centerLeft = rect.left - containerRect.left + rect.width / 2;
+    const minLeft = 48;
+    const maxLeft = Math.max(minLeft, containerRect.width - 48);
+    const left = Math.min(Math.max(centerLeft, minLeft), maxLeft);
+
+    setSelectionPopover({ text: normalized, top, left });
+  }, [message.role, onQuoteSelection]);
+
+  useEffect(() => {
+    if (!selectionPopover) return;
+    const handleSelectionChange = () => {
+      const sel = window.getSelection();
+      const container = assistantBodyRef.current;
+      if (
+        !sel ||
+        sel.isCollapsed ||
+        !container ||
+        !sel.anchorNode ||
+        !container.contains(sel.anchorNode)
+      ) {
+        setSelectionPopover(null);
+      }
+    };
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-testid="quote-selection-btn"]')) return;
+      if (assistantBodyRef.current && target && !assistantBodyRef.current.contains(target)) {
+        setSelectionPopover(null);
+      }
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    document.addEventListener('mousedown', handleMouseDown);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      document.removeEventListener('mousedown', handleMouseDown);
+    };
+  }, [selectionPopover]);
+
+  const handleConfirmQuote = () => {
+    if (!selectionPopover || !onQuoteSelection) return;
+    onQuoteSelection({
+      messageId: message.id,
+      text: selectionPopover.text,
+      model: message.model,
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelectionPopover(null);
+  };
 
   if (message.role === 'user') {
     const handleSaveEdit = (e: React.FormEvent) => {
@@ -313,8 +430,27 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             </form>
           ) : (
             <>
-              <div className="rounded-2xl rounded-tr-sm px-4 py-2.5 bg-blue-600 text-white text-[14.5px] leading-relaxed shadow-sm whitespace-pre-wrap">
-                {message.content}
+              <div className="rounded-2xl rounded-tr-sm px-4 py-2.5 bg-blue-600 text-white text-[14.5px] leading-relaxed shadow-sm space-y-2">
+                {message.quotes && message.quotes.length > 0 && (
+                  <div className="space-y-1.5">
+                    {message.quotes.map((q) => (
+                      <div
+                        key={q.id}
+                        data-testid="sent-message-quote"
+                        className="rounded-md bg-white/12 border-l-2 border-white/80 px-2.5 py-1.5 text-xs text-blue-50/95 space-y-0.5"
+                      >
+                        <div className="flex items-center gap-1 text-[10.5px] font-medium text-blue-100/80">
+                          <Quote className="w-3 h-3 shrink-0" />
+                          <span>{q.model ? `Quoted from ${q.model}` : 'Quoted excerpt'}</span>
+                        </div>
+                        <div className="whitespace-pre-wrap line-clamp-3 leading-snug">
+                          {q.text}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="whitespace-pre-wrap">{message.content}</div>
               </div>
               {(onEditAndRegenerate || onForkFromMessage) && (
                 <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pr-1">
@@ -451,6 +587,27 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         <ToolStepsPanel steps={allSteps} onApproveCommand={onApproveCommand} />
       )}
 
+      <div
+        ref={assistantBodyRef}
+        onMouseUp={inspectAssistantSelection}
+        onKeyUp={inspectAssistantSelection}
+        className="relative space-y-3"
+      >
+        {selectionPopover && (
+          <button
+            type="button"
+            data-testid="quote-selection-btn"
+            aria-label="Quote selected text"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleConfirmQuote}
+            style={{ top: selectionPopover.top, left: selectionPopover.left }}
+            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-medium shadow-lg border border-slate-700/80 dark:border-slate-200 hover:bg-blue-600 dark:hover:bg-blue-500 dark:hover:text-white transition-colors whitespace-nowrap"
+          >
+            <Quote className="w-3.5 h-3.5 shrink-0" />
+            <span>Quote</span>
+          </button>
+        )}
+
       {(rounds || []).map((round, i) => {
         const roundParsed = parseAssistantResponse(round.text, { isFinal: true });
         const roundThinking = joinThinking(round.thinking, roundParsed.thinking);
@@ -473,7 +630,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       {thinkingText && <ThinkingPanel text={thinkingText} live={isThinkingNow} />}
 
 
-      {message.error && (
+      {message.error && !message.interruption && (
         <div className="flex items-start gap-2.5 p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div className="space-y-1">
@@ -792,10 +949,45 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           </div>
         )}
       </div>
+      </div>
 
       {currentSteps.length > 0 && (
         <ToolStepsPanel steps={currentSteps} onApproveCommand={onApproveCommand} />
       )}
+
+      {message.interruption && !isStreaming && (() => {
+        const info = message.interruption;
+        const isWarning =
+          info.kind === 'stopped' || info.kind === 'length' || info.kind === 'max_steps';
+        const Icon =
+          info.kind === 'stopped'
+            ? StopCircle
+            : isWarning
+            ? AlertTriangle
+            : AlertCircle;
+        return (
+          <div
+            role={isWarning ? 'status' : 'alert'}
+            data-testid="stream-interruption-notice"
+            className={`flex items-start gap-2.5 px-3 py-2.5 rounded-lg border text-xs ${
+              isWarning
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+            }`}
+          >
+            <Icon className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-medium">{info.title}</div>
+              <div className="opacity-90 leading-relaxed">{info.reason}</div>
+              {info.detail && info.detail !== info.reason && (
+                <div className="font-mono text-[11px] opacity-80 break-words pt-0.5">
+                  {info.detail}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

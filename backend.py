@@ -27,7 +27,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -345,7 +347,7 @@ def scan_directory_files(root_dir: str, max_files: int = 400) -> dict[str, str]:
     return files
 
 
-WEB_USER_AGENT = "Mozilla/5.0 (compatible; FoundryLocalStudio/1.0; +https://localhost) AppleWebKit/537.36"
+WEB_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0"
 WEB_API_USER_AGENT = "FoundryLocalStudio/1.0 (https://localhost; local coding assistant)"
 WEB_MAX_BYTES = 1_500_000
 WEB_MAX_REDIRECTS = 3
@@ -794,11 +796,27 @@ def _search_ddg_instant(encoded: str, query: str, limit: int) -> tuple[str, bool
     return ("duckduckgo-instant", True, results)
 
 
-def _search_mdn_docs(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+_SEARCH_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "what", "when", "where",
+    "which", "who", "why", "how", "are", "was", "were", "has", "have", "had",
+    "can", "could", "would", "should", "into", "onto", "about", "after", "before",
+    "latest", "current", "best", "new", "top", "version", "guide", "tutorial",
+}
+
+
+def _extract_meaningful_query_terms(query: str) -> list[str]:
+    return [
+        t for t in re.split(r"[^a-z0-9+#.-]+", query.lower())
+        if len(t) >= 3 and t not in _SEARCH_STOPWORDS
+    ]
+
+
+def _search_mdn_docs(encoded: str, raw_query: str, limit: int) -> tuple[str, bool, list[dict]]:
     size = min(limit, 4)
     ok, data = _fetch_api_json(f"https://developer.mozilla.org/api/v1/search?q={encoded}&size={size}")
     if not ok or not isinstance(data, dict):
         return ("mdn", False, [])
+    meaningful_terms = _extract_meaningful_query_terms(raw_query)
     results: list[dict] = []
     for doc in data.get("documents") or []:
         if len(results) >= size or not isinstance(doc, dict):
@@ -810,11 +828,19 @@ def _search_mdn_docs(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
         safe = _resolve_safe_http_url(mdn_url, "https://developer.mozilla.org")
         if not safe:
             continue
+        clean_title = _strip_html_tags(title)
+        clean_summary = _strip_html_tags(str(doc.get("summary") or ""))
+        if meaningful_terms:
+            haystack = f"{clean_title} {mdn_url} {clean_summary}".lower()
+            matched = sum(1 for term in meaningful_terms if term in haystack)
+            required = 2 if len(meaningful_terms) >= 3 else 1
+            if matched < required:
+                continue
         results.append(
             {
-                "title": f"{_strip_html_tags(title)} — MDN Web Docs",
+                "title": f"{clean_title} — MDN Web Docs",
                 "url": safe,
-                "snippet": _strip_html_tags(str(doc.get("summary") or "")),
+                "snippet": clean_summary,
             }
         )
     return ("mdn", True, results)
@@ -945,17 +971,122 @@ def _search_hackernews(encoded: str, limit: int) -> tuple[str, bool, list[dict]]
     return ("hackernews", True, results)
 
 
-def search_web_free(raw_query: str, max_results: int = 6) -> dict:
-    query = (raw_query or "").strip()
-    limit = max(1, min(10, int(max_results or 6)))
-    if not query:
-        return {"ok": False, "query": "", "results": [], "error": "Search query is required."}
+_DDG_RECENCY_MAP = {"day": "d", "week": "w", "month": "m", "year": "y"}
+_GNEWS_WHEN_MAP = {"day": "1d", "week": "7d", "month": "30d", "year": "1y"}
 
-    encoded = urllib.parse.quote_plus(query)
+
+def is_news_like_query(query: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(news|headlines|breaking|current events|world news|top stories|today'?s news|latest news|what happened|happening today|recent news)\b",
+            query,
+            flags=re.I,
+        )
+    )
+
+
+def _is_generic_news_query(query: str) -> bool:
+    cleaned = re.sub(
+        r"\b(the|today|today's|latest|current|breaking|top|recent|world|global|international|daily|summary|headlines|news|stories|updates|what|is|are|in|of|for|search|find|give|me)\b",
+        " ",
+        query.lower(),
+    )
+    cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
+    return len(cleaned) == 0
+
+
+def parse_google_news_rss(raw_xml: str, max_results: int = 6) -> list[dict]:
+    parsed_items: list[tuple[float, dict]] = []
+    try:
+        root = ET.fromstring(raw_xml)
+        for item in root.findall(".//item"):
+            title = _strip_html_tags(item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            pub_date = (item.findtext("pubDate") or "").strip()
+            source_el = item.find("source")
+            source = _strip_html_tags(source_el.text or "").strip() if source_el is not None and source_el.text else ""
+            safe = _resolve_safe_http_url(link)
+            if not title or not safe:
+                continue
+            ts = 0.0
+            if pub_date:
+                try:
+                    ts = parsedate_to_datetime(pub_date).timestamp()
+                except Exception:
+                    ts = 0.0
+            meta = []
+            if pub_date:
+                meta.append(f"Published: {pub_date}")
+            if source:
+                meta.append(f"Source: {source}")
+            parsed_items.append(
+                (
+                    ts,
+                    {
+                        "title": title,
+                        "url": safe,
+                        "snippet": " · ".join(meta) or "Google News headline",
+                    },
+                )
+            )
+    except Exception:
+        return []
+
+    parsed_items.sort(key=lambda pair: pair[0], reverse=True)
+    seen: set[str] = set()
+    out: list[dict] = []
+    for _ts, entry in parsed_items:
+        if len(out) >= max_results:
+            break
+        key = _normalize_url_for_dedup(entry["url"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(entry)
+    return out
+
+
+def _search_google_news_rss(query: str, limit: int, recency: str | None) -> tuple[str, bool, list[dict]]:
+    is_generic = _is_generic_news_query(query)
+    is_world = bool(re.search(r"\b(world|global|international|geopolitics)\b", query, flags=re.I))
+    when_window = _GNEWS_WHEN_MAP.get(recency or "week", "7d")
+    if is_generic:
+        url = (
+            "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-US&gl=US&ceid=US:en"
+            if is_world
+            else "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en"
+        )
+    else:
+        url = (
+            "https://news.google.com/rss/search?q="
+            + urllib.parse.quote_plus(f"{query} when:{when_window}")
+            + "&hl=en-US&gl=US&ceid=US:en"
+        )
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": WEB_USER_AGENT,
+                "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=6.5) as res:
+            if res.status != 200:
+                return ("google-news", False, [])
+            raw_xml = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
+            return ("google-news", True, parse_google_news_rss(raw_xml, limit))
+    except Exception:
+        return ("google-news", False, [])
+
+
+def _search_ddg_html(encoded: str, limit: int, recency: str | None) -> tuple[str, list[dict]] | None:
+    df_code = _DDG_RECENCY_MAP.get(recency or "")
+    df_param = f"&df={df_code}" if df_code else ""
     ddg_challenged = False
     for provider, url, timeout in (
-        ("duckduckgo-html", f"https://html.duckduckgo.com/html/?q={encoded}", 3.5),
-        ("duckduckgo-lite", f"https://lite.duckduckgo.com/lite/?q={encoded}", 3.0),
+        ("duckduckgo-html", f"https://html.duckduckgo.com/html/?q={encoded}{df_param}", 6.5),
+        ("duckduckgo-lite", f"https://lite.duckduckgo.com/lite/?q={encoded}{df_param}", 4.5),
     ):
         if ddg_challenged:
             break
@@ -964,7 +1095,7 @@ def search_web_free(raw_query: str, max_results: int = 6) -> dict:
                 url,
                 headers={
                     "User-Agent": WEB_USER_AGENT,
-                    "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
@@ -976,9 +1107,43 @@ def search_web_free(raw_query: str, max_results: int = 6) -> dict:
                     raw_html = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
                     parsed = parse_duckduckgo_html_results(raw_html, limit)
                     if parsed:
-                        return {"ok": True, "query": query, "provider": provider, "results": parsed}
+                        return (provider, parsed)
         except Exception:
             continue
+    return None
+
+
+def search_web_free(
+    raw_query: str,
+    max_results: int = 6,
+    topic: str | None = None,
+    recency: str | None = None,
+) -> dict:
+    query = (raw_query or "").strip()
+    limit = max(1, min(10, int(max_results or 6)))
+    if not query:
+        return {"ok": False, "query": "", "results": [], "error": "Search query is required."}
+
+    encoded = urllib.parse.quote_plus(query)
+    news_mode = topic == "news" or is_news_like_query(query)
+    effective_recency = recency if recency in _DDG_RECENCY_MAP else ("week" if news_mode else None)
+
+    if news_mode:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            news_future = executor.submit(_search_google_news_rss, query, limit, effective_recency)
+            ddg_future = executor.submit(_search_ddg_html, encoded, min(limit, 4), effective_recency)
+            news_name, _news_ok, news_items = news_future.result()
+            ddg_match = ddg_future.result()
+        news_buckets: list[tuple[str, list[dict]]] = [(news_name, news_items)]
+        if ddg_match and ddg_match[1]:
+            news_buckets.append(ddg_match)
+        results, providers = interleave_search_results(news_buckets, limit)
+        if results:
+            return {"ok": True, "query": query, "provider": "+".join(providers), "results": results}
+
+    ddg_result = _search_ddg_html(encoded, limit, effective_recency)
+    if ddg_result and ddg_result[1]:
+        return {"ok": True, "query": query, "provider": ddg_result[0], "results": ddg_result[1]}
 
     # Parallel aggregation across verified free zero-key official JSON APIs
     with ThreadPoolExecutor(max_workers=5) as executor:
@@ -987,7 +1152,7 @@ def search_web_free(raw_query: str, max_results: int = 6) -> dict:
             executor.submit(_search_stackoverflow, encoded, limit),
             executor.submit(_search_wikipedia_full_text, encoded, limit),
             executor.submit(_search_hackernews, encoded, limit),
-            executor.submit(_search_mdn_docs, encoded, limit),
+            executor.submit(_search_mdn_docs, encoded, query, limit),
         ]
         bucket_outcomes = [f.result() for f in futures]
 
@@ -1277,6 +1442,13 @@ class FoundryHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except Exception as err:
+            try:
+                err_line = f'\n{json.dumps({"error": f"Ollama stream interrupted: {err}"})}\n'.encode("utf-8")
+                self.wfile.write(err_line)
+                self.wfile.flush()
+            except Exception:
+                pass
 
     def _handle_workspace_bind(self) -> None:
         data = self._read_json_body()
@@ -1384,7 +1556,11 @@ class FoundryHandler(BaseHTTPRequestHandler):
             return
         query = str(data.get("query") or "").strip()
         max_results = int(data.get("maxResults") or 6)
-        result = search_web_free(query, max_results)
+        raw_topic = str(data.get("topic") or "").strip().lower()
+        raw_recency = str(data.get("recency") or "").strip().lower()
+        topic = raw_topic if raw_topic in ("news", "general") else None
+        recency = raw_recency if raw_recency in _DDG_RECENCY_MAP else None
+        result = search_web_free(query, max_results, topic=topic, recency=recency)
         self._send_json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_GATEWAY, result)
 
     def _serve_static(self, req_path: str) -> None:

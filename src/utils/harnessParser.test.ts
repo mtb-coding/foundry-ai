@@ -354,6 +354,9 @@ test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_conte
   assert.doesNotMatch(agentWithoutWeb, /\bweb_search\b/);
   assert.doesNotMatch(agentWithoutWeb, /\bfetch_url\b/);
   assert.match(agentWithoutWeb, /\bcompact_context\b/);
+  assert.match(agentWithWeb, /Current date: \d{4}-\d{2}-\d{2}\./);
+  assert.match(agentWithWeb, /topic="news"/);
 });
+
 
 

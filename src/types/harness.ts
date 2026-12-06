@@ -105,17 +105,42 @@ export interface RagChunkHit {
   snippet: string;
 }
 
+export type StreamInterruptionKind =
+  | 'stopped'
+  | 'length'
+  | 'unloaded'
+  | 'connection_closed'
+  | 'max_steps'
+  | 'network_error'
+  | 'server_error';
+
+export interface StreamInterruption {
+  kind: StreamInterruptionKind;
+  title: string;
+  reason: string;
+  detail?: string;
+}
+
+export interface QuotedExcerpt {
+  id: string;
+  messageId: string;
+  text: string;
+  model?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   attachments?: UploadedAttachment[];
+  quotes?: QuotedExcerpt[];
   createdAt: number;
   model?: string;
   stats?: GenerationStats;
   thinking?: string;
   isThinking?: boolean;
   error?: string;
+  interruption?: StreamInterruption;
   agentSteps?: AgentToolStep[];
   /** Present only for agent-loop messages. Earlier rounds that ended in tool calls, oldest first. */
   agentRounds?: AgentRound[];

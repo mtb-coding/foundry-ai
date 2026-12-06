@@ -18,6 +18,14 @@ export interface WebFetchResult {
   error?: string;
 }
 
+export type WebSearchTopic = 'general' | 'news';
+export type WebSearchRecency = 'day' | 'week' | 'month' | 'year';
+
+export interface WebSearchOptions {
+  topic?: WebSearchTopic;
+  recency?: WebSearchRecency;
+}
+
 export interface WebSearchResponse {
   ok: boolean;
   query: string;
@@ -30,7 +38,7 @@ const MAX_DOWNLOAD_BYTES = 1_500_000; // 1.5 MB
 const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 10_000;
 const USER_AGENT =
-  'Mozilla/5.0 (compatible; FoundryLocalStudio/1.0; +https://localhost) AppleWebKit/537.36';
+  'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0';
 const API_USER_AGENT =
   'FoundryLocalStudio/1.0 (https://localhost; local coding assistant)';
 
@@ -703,8 +711,23 @@ async function searchDuckDuckGoInstant(
   return { provider: 'duckduckgo-instant', ok: true, results };
 }
 
+const SEARCH_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'when', 'where',
+  'which', 'who', 'why', 'how', 'are', 'was', 'were', 'has', 'have', 'had',
+  'can', 'could', 'would', 'should', 'into', 'onto', 'about', 'after', 'before',
+  'latest', 'current', 'best', 'new', 'top', 'version', 'guide', 'tutorial',
+]);
+
+function extractMeaningfulQueryTerms(query: string): string[] {
+  return query
+    .toLowerCase()
+    .split(/[^a-z0-9+#.-]+/)
+    .filter((t) => t.length >= 3 && !SEARCH_STOPWORDS.has(t));
+}
+
 async function searchMdnDocs(
   encodedQuery: string,
+  rawQuery: string,
   limit: number,
   fetchFn: typeof fetch
 ): Promise<ProviderSearchBucket> {
@@ -719,16 +742,26 @@ async function searchMdnDocs(
   const data = res.data as {
     documents?: Array<{ title?: string; mdn_url?: string; summary?: string }>;
   };
+  const meaningfulTerms = extractMeaningfulQueryTerms(rawQuery);
   const results: WebSearchResult[] = [];
   for (const doc of data.documents || []) {
     if (results.length >= size) break;
     if (!doc.title || !doc.mdn_url) continue;
     const url = resolveSafeHttpUrl(doc.mdn_url, 'https://developer.mozilla.org');
     if (!url) continue;
+    const cleanTitle = stripTags(doc.title);
+    const cleanSummary = stripTags(doc.summary || '');
+    // Filter out loose stopword-only MDN hits (e.g. JS "in" operator for "weather in tokyo")
+    if (meaningfulTerms.length > 0) {
+      const haystack = `${cleanTitle} ${doc.mdn_url} ${cleanSummary}`.toLowerCase();
+      const matchedCount = meaningfulTerms.filter((term) => haystack.includes(term)).length;
+      const requiredMatches = meaningfulTerms.length >= 3 ? 2 : 1;
+      if (matchedCount < requiredMatches) continue;
+    }
     results.push({
-      title: `${stripTags(doc.title)} — MDN Web Docs`,
+      title: `${cleanTitle} — MDN Web Docs`,
       url,
-      snippet: stripTags(doc.summary || ''),
+      snippet: cleanSummary,
     });
   }
   return { provider: 'mdn', ok: true, results };
@@ -891,25 +924,135 @@ async function searchHackerNews(
   return { provider: 'hackernews', ok: true, results };
 }
 
-export async function searchWebFree(
-  rawQuery: string,
-  maxResults = 6,
-  fetchFn: typeof fetch = fetch
-): Promise<WebSearchResponse> {
-  const query = rawQuery.trim();
-  const limit = Math.max(1, Math.min(10, Number(maxResults || 6)));
-  if (!query) {
-    return { ok: false, query: '', results: [], error: 'Search query is required.' };
+const DDG_RECENCY_MAP: Record<WebSearchRecency, string> = {
+  day: 'd',
+  week: 'w',
+  month: 'm',
+  year: 'y',
+};
+
+const GNEWS_WHEN_MAP: Record<WebSearchRecency, string> = {
+  day: '1d',
+  week: '7d',
+  month: '30d',
+  year: '1y',
+};
+
+export function isNewsLikeQuery(query: string): boolean {
+  return /\b(news|headlines|breaking|current events|world news|top stories|today'?s news|latest news|what happened|happening today|recent news)\b/i.test(
+    query
+  );
+}
+
+function isGenericNewsQuery(query: string): boolean {
+  const cleaned = query
+    .toLowerCase()
+    .replace(/\b(the|today|today's|latest|current|breaking|top|recent|world|global|international|daily|summary|headlines|news|stories|updates|what|is|are|in|of|for|search|find|give|me)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return cleaned.length === 0;
+}
+
+function extractXmlTagText(block: string, tag: string): string {
+  const m = block.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+  if (!m) return '';
+  const inner = m[1].replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, '$1');
+  return decodeHtmlEntities(stripTags(inner)).trim();
+}
+
+export function parseGoogleNewsRss(xml: string, maxResults = 6): WebSearchResult[] {
+  const items: Array<{ title: string; url: string; snippet: string; ts: number }> = [];
+  const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRegex.exec(xml)) !== null) {
+    const block = m[1];
+    const title = extractXmlTagText(block, 'title');
+    const link = extractXmlTagText(block, 'link');
+    const pubDate = extractXmlTagText(block, 'pubDate');
+    const source = extractXmlTagText(block, 'source');
+    const url = resolveSafeHttpUrl(link);
+    if (!title || !url) continue;
+    const parsedTs = pubDate ? Date.parse(pubDate) : NaN;
+    const ts = Number.isFinite(parsedTs) ? parsedTs : 0;
+    const meta: string[] = [];
+    if (pubDate) meta.push(`Published: ${pubDate}`);
+    if (source) meta.push(`Source: ${source}`);
+    items.push({
+      title,
+      url,
+      snippet: meta.join(' · ') || 'Google News headline',
+      ts,
+    });
   }
 
-  const encoded = encodeURIComponent(query);
+  // Sort newest headlines first so the model always sees today's news at the top
+  items.sort((a, b) => b.ts - a.ts);
+  const seen = new Set<string>();
+  const out: WebSearchResult[] = [];
+  for (const item of items) {
+    if (out.length >= maxResults) break;
+    const key = normalizeUrlForDedup(item.url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ title: item.title, url: item.url, snippet: item.snippet });
+  }
+  return out;
+}
 
-  // 1. Fast probe of DuckDuckGo HTML (free, no API key).
-  // Skip Lite immediately if DDG returns HTTP 202 (bot anomaly challenge).
+async function searchGoogleNewsRss(
+  query: string,
+  limit: number,
+  recency: WebSearchRecency | undefined,
+  fetchFn: typeof fetch
+): Promise<ProviderSearchBucket> {
+  const isGeneric = isGenericNewsQuery(query);
+  const isWorld = /\b(world|global|international|geopolitics)\b/i.test(query);
+  const whenWindow = GNEWS_WHEN_MAP[recency || 'week'];
+  const url = isGeneric
+    ? isWorld
+      ? 'https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-US&gl=US&ceid=US:en'
+      : 'https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en'
+    : `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:${whenWindow}`)}&hl=en-US&gl=US&ceid=US:en`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+  try {
+    const res = await fetchFn(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      return { provider: 'google-news', ok: false, results: [] };
+    }
+    const xml = await res.text();
+    return {
+      provider: 'google-news',
+      ok: true,
+      results: parseGoogleNewsRss(xml, limit),
+    };
+  } catch {
+    clearTimeout(timer);
+    return { provider: 'google-news', ok: false, results: [] };
+  }
+}
+
+async function searchDuckDuckGoHtml(
+  encoded: string,
+  limit: number,
+  recency: WebSearchRecency | undefined,
+  fetchFn: typeof fetch
+): Promise<{ provider: string; results: WebSearchResult[] } | null> {
+  const dfParam = recency ? `&df=${DDG_RECENCY_MAP[recency]}` : '';
   let ddgChallenged = false;
   for (const candidate of [
-    { name: 'duckduckgo-html', url: `https://html.duckduckgo.com/html/?q=${encoded}`, timeoutMs: 3500 },
-    { name: 'duckduckgo-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}`, timeoutMs: 3000 },
+    { name: 'duckduckgo-html', url: `https://html.duckduckgo.com/html/?q=${encoded}${dfParam}`, timeoutMs: 6500 },
+    { name: 'duckduckgo-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}${dfParam}`, timeoutMs: 4500 },
   ]) {
     if (ddgChallenged) break;
     const controller = new AbortController();
@@ -919,7 +1062,7 @@ export async function searchWebFree(
         method: 'GET',
         headers: {
           'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9',
         },
         signal: controller.signal,
@@ -933,21 +1076,67 @@ export async function searchWebFree(
         const html = await res.text();
         const parsed = parseDuckDuckGoHtmlResults(html, limit);
         if (parsed.length > 0) {
-          return { ok: true, query, provider: candidate.name, results: parsed };
+          return { provider: candidate.name, results: parsed };
         }
       }
     } catch {
       clearTimeout(timer);
     }
   }
+  return null;
+}
 
-  // 2. Parallel aggregation across verified free zero-key official JSON APIs
+export async function searchWebFree(
+  rawQuery: string,
+  maxResults = 6,
+  fetchFn: typeof fetch = fetch,
+  options?: WebSearchOptions
+): Promise<WebSearchResponse> {
+  const query = rawQuery.trim();
+  const limit = Math.max(1, Math.min(10, Number(maxResults || 6)));
+  if (!query) {
+    return { ok: false, query: '', results: [], error: 'Search query is required.' };
+  }
+
+  const encoded = encodeURIComponent(query);
+  const newsMode = options?.topic === 'news' || isNewsLikeQuery(query);
+  const effectiveRecency: WebSearchRecency | undefined = options?.recency || (newsMode ? 'week' : undefined);
+
+  // 0. For news/current-events queries, run real-time Google News RSS (sorted newest-first with pubDate)
+  //    in parallel with recency-filtered DuckDuckGo HTML (for direct fetchable publisher links).
+  if (newsMode) {
+    const [newsBucket, ddgMatch] = await Promise.all([
+      searchGoogleNewsRss(query, limit, effectiveRecency, fetchFn),
+      searchDuckDuckGoHtml(encoded, Math.min(limit, 4), effectiveRecency, fetchFn),
+    ]);
+    const newsBuckets: Array<{ provider: string; results: WebSearchResult[] }> = [newsBucket];
+    if (ddgMatch && ddgMatch.results.length > 0) {
+      newsBuckets.push({ provider: ddgMatch.provider, results: ddgMatch.results });
+    }
+    const { results, providers } = interleaveSearchResults(newsBuckets, limit);
+    if (results.length > 0) {
+      return {
+        ok: true,
+        query,
+        provider: providers.join('+'),
+        results,
+      };
+    }
+  }
+
+  // 1. Primary general-web search via DuckDuckGo HTML (free, no API key).
+  const ddgResult = await searchDuckDuckGoHtml(encoded, limit, effectiveRecency, fetchFn);
+  if (ddgResult && ddgResult.results.length > 0) {
+    return { ok: true, query, provider: ddgResult.provider, results: ddgResult.results };
+  }
+
+  // 2. Fallback: parallel aggregation across verified free zero-key official JSON APIs
   const buckets = await Promise.all([
     searchDuckDuckGoInstant(encoded, query, limit, fetchFn),
     searchStackOverflow(encoded, limit, fetchFn),
     searchWikipediaFullText(encoded, limit, fetchFn),
     searchHackerNews(encoded, limit, fetchFn),
-    searchMdnDocs(encoded, limit, fetchFn),
+    searchMdnDocs(encoded, query, limit, fetchFn),
   ]);
 
   const anyProviderSucceeded = buckets.some((b) => b.ok);

@@ -324,6 +324,12 @@ async function startServer() {
       if (!res.headersSent) {
         res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to connect to Ollama' });
       } else {
+        const msg = err instanceof Error ? err.message : 'Upstream connection dropped';
+        try {
+          res.write(`\n${JSON.stringify({ error: `Ollama stream interrupted: ${msg}` })}\n`);
+        } catch {
+          // client socket already closed
+        }
         res.end();
       }
     }
@@ -474,7 +480,14 @@ async function startServer() {
   app.post('/api/web/search', requireFoundryToken, async (req, res) => {
     const query = String(req.body?.query || '').trim();
     const maxResults = req.body?.maxResults !== undefined ? Number(req.body.maxResults) : 6;
-    const result = await searchWebFree(query, maxResults);
+    const rawTopic = typeof req.body?.topic === 'string' ? req.body.topic.trim().toLowerCase() : '';
+    const rawRecency = typeof req.body?.recency === 'string' ? req.body.recency.trim().toLowerCase() : '';
+    const topic = rawTopic === 'news' || rawTopic === 'general' ? rawTopic : undefined;
+    const recency =
+      rawRecency === 'day' || rawRecency === 'week' || rawRecency === 'month' || rawRecency === 'year'
+        ? rawRecency
+        : undefined;
+    const result = await searchWebFree(query, maxResults, fetch, { topic, recency });
     res.status(result.ok ? 200 : 502).json(result);
   });
 

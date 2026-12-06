@@ -51,10 +51,16 @@ export async function fetchUrlAsMarkdown(
   }
 }
 
+export interface WebSearchRequestOptions {
+  topic?: 'general' | 'news';
+  recency?: 'day' | 'week' | 'month' | 'year';
+}
+
 export async function searchWeb(
   query: string,
   maxResults = 6,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: WebSearchRequestOptions
 ): Promise<WebSearchApiResponse> {
   try {
     const res = await fetch('/api/web/search', {
@@ -63,7 +69,12 @@ export async function searchWeb(
         'Content-Type': 'application/json',
         ...foundryAuthHeaders(),
       },
-      body: JSON.stringify({ query, maxResults }),
+      body: JSON.stringify({
+        query,
+        maxResults,
+        ...(options?.topic ? { topic: options.topic } : {}),
+        ...(options?.recency ? { recency: options.recency } : {}),
+      }),
       signal,
     });
     const data = (await res.json()) as WebSearchApiResponse;

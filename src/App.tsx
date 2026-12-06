@@ -29,6 +29,7 @@ import type {
   ParsedArtifact,
   ParsedFileOp,
   ParsedPatchOp,
+  QuotedExcerpt,
   RagChunkHit,
   StudioSession,
   UploadedAttachment,
@@ -76,6 +77,8 @@ import {
   writeDiskFile,
 } from './utils/workspaceApi';
 import { fetchUrlAsMarkdown, searchWeb } from './utils/webApi';
+import { appendUniqueQuote } from './utils/messageQuotes';
+import { classifyStreamError } from './utils/streamInterruption';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -266,6 +269,8 @@ export default function App() {
 
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
+  const [quotes, setQuotes] = useState<QuotedExcerpt[]>([]);
+  const [quoteFocusNonce, setQuoteFocusNonce] = useState(0);
   const [isStreaming, setIsStreaming] = useState(false);
   const [thinkingSupported, setThinkingSupported] = useState(false);
 
@@ -284,6 +289,7 @@ export default function App() {
   const [indexError, setIndexError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const userStoppedRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const isResizingRef = useRef(false);
@@ -1130,6 +1136,7 @@ export default function App() {
       diskRoot?: string
     ) => {
       setIsStreaming(true);
+      userStoppedRef.current = false;
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -1349,7 +1356,8 @@ export default function App() {
             memoryActions: settings.memoryEnabled ? memoryActions : undefined,
             webActions: settings.webToolsEnabled
               ? {
-                  search: (q, maxResults) => searchWeb(q, maxResults, controller.signal),
+                  search: (q, maxResults, options) =>
+                    searchWeb(q, maxResults, controller.signal, options),
                   fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
                 }
               : undefined,
@@ -1425,6 +1433,7 @@ export default function App() {
                     agentRounds: result.rounds,
                     thinking: result.thinking,
                     isThinking: false,
+                    interruption: result.interruption,
                   }
                 : m
             ),
@@ -1469,6 +1478,7 @@ export default function App() {
                     stats: result.stats,
                     thinking: result.thinking,
                     isThinking: false,
+                    interruption: result.interruption,
                   }
                 : m
             ),
@@ -1476,18 +1486,33 @@ export default function App() {
           syncParsedOutputToSession(assistantMsgId, result.text, true);
         }
       } catch (err) {
-        if ((err as Error)?.name !== 'AbortError') {
-          const message = err instanceof Error ? err.message : 'Request failed';
-          updateActiveSession((sess) => ({
-            ...sess,
-            messages: sess.messages.map((m) =>
-              m.id === assistantMsgId ? { ...m, error: message } : m
-            ),
-          }));
-        }
+        const currentMsg = activeSessionRef.current.messages.find((m) => m.id === assistantMsgId);
+        const hadPartialOutput = Boolean(
+          currentMsg &&
+            (currentMsg.content.trim().length > 0 ||
+              (currentMsg.thinking && currentMsg.thinking.trim().length > 0) ||
+              (currentMsg.agentSteps && currentMsg.agentSteps.length > 0))
+        );
+        const interruption = classifyStreamError(err, {
+          userStopped: userStoppedRef.current,
+          hadPartialOutput,
+        });
+        updateActiveSession((sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  isThinking: false,
+                  interruption,
+                }
+              : m
+          ),
+        }));
       } finally {
         setIsStreaming(false);
         abortRef.current = null;
+        userStoppedRef.current = false;
       }
     },
     [
@@ -1503,16 +1528,30 @@ export default function App() {
     ]
   );
 
+  const handleQuoteSelection = useCallback(
+    (incoming: { messageId: string; text: string; model?: string }) => {
+      setQuotes((prev) => appendUniqueQuote(prev, incoming));
+      setQuoteFocusNonce((n) => n + 1);
+    },
+    []
+  );
+
   const handleSubmit = useCallback(
     async (overridePrompt?: string) => {
       const text = (overridePrompt ?? prompt).trim();
-      if ((!text && attachments.length === 0) || isStreaming) return;
+      const pendingQuotes = !overridePrompt && quotes.length > 0 ? [...quotes] : [];
+      if ((!text && attachments.length === 0 && pendingQuotes.length === 0) || isStreaming) return;
 
       const userMsg: ChatMessage = {
         id: `msg-u-${Date.now()}`,
         role: 'user',
-        content: text || 'Please review the attached files.',
+        content:
+          text ||
+          (pendingQuotes.length > 0
+            ? 'Please explain or expand on the quoted excerpt above.'
+            : 'Please review the attached files.'),
         attachments: attachments.length > 0 ? [...attachments] : undefined,
+        quotes: pendingQuotes.length > 0 ? pendingQuotes : undefined,
         createdAt: Date.now(),
       };
 
@@ -1527,7 +1566,10 @@ export default function App() {
 
       const nextTitle =
         activeSession.messages.length === 0
-          ? text.slice(0, 36) || attachments[0]?.name || 'New Session'
+          ? text.slice(0, 36) ||
+            pendingQuotes[0]?.text.slice(0, 36) ||
+            attachments[0]?.name ||
+            'New Session'
           : activeSession.title;
 
       const historyForModel = [...activeSession.messages, userMsg];
@@ -1539,7 +1581,10 @@ export default function App() {
         messages: [...sess.messages, userMsg, assistantPlaceholder],
       }));
 
-      if (!overridePrompt) setPrompt('');
+      if (!overridePrompt) {
+        setPrompt('');
+        setQuotes([]);
+      }
       setAttachments([]);
 
       await executeAssistantTurn(
@@ -1552,6 +1597,7 @@ export default function App() {
     [
       prompt,
       attachments,
+      quotes,
       isStreaming,
       activeModel,
       activeSession.messages,
@@ -1636,6 +1682,7 @@ export default function App() {
   }, []);
 
   const handleStop = () => {
+    userStoppedRef.current = true;
     for (const [id, resolver] of Object.entries(pendingCommandApprovalsRef.current)) {
       resolver(false);
       delete pendingCommandApprovalsRef.current[id];
@@ -1652,6 +1699,7 @@ export default function App() {
     setSelectedFilePath(null);
     setPrompt('');
     setAttachments([]);
+    setQuotes([]);
   };
 
   const handleDeleteSession = (id: string) => {
@@ -1768,6 +1816,7 @@ export default function App() {
                       setActiveSessionId(sess.id);
                       setActiveArtifactId(null);
                       setSelectedFilePath(null);
+                      setQuotes([]);
                     }}
                     className="flex-1 min-w-0 text-left"
                   >
@@ -2056,6 +2105,7 @@ export default function App() {
                         onApproveCommand={handleApproveCommand}
                         onEditAndRegenerate={handleEditAndRegenerate}
                         onForkFromMessage={handleForkFromMessage}
+                        onQuoteSelection={handleQuoteSelection}
                         memoryEnabled={settings.memoryEnabled}
                         onOpenMemory={() => setMemoryOpen(true)}
                       />
@@ -2120,6 +2170,11 @@ export default function App() {
                   onRemoveAttachment={(id) =>
                     setAttachments((prev) => prev.filter((a) => a.id !== id))
                   }
+                  quotes={quotes}
+                  onRemoveQuote={(id) =>
+                    setQuotes((prev) => prev.filter((q) => q.id !== id))
+                  }
+                  quoteFocusNonce={quoteFocusNonce}
                   onUploadFiles={handleUploadFiles}
                   workspaceFiles={activeSession.files}
                   onAttachWorkspaceFile={handleAttachWorkspaceFile}
@@ -2233,6 +2288,7 @@ export default function App() {
                   activeModel={activeModel}
                   workspaceFiles={activeSession.files}
                   theme={theme}
+                  isStreamActive={isStreaming}
                 />
               ) : (
                 <WorkspaceExplorer

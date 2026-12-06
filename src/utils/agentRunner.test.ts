@@ -656,4 +656,59 @@ test('runLiveOllamaAgentLoop lets the model search snippets first and then brows
   assert.match(result.text, /controller\.abort/);
 });
 
+test('runLiveOllamaAgentLoop reports max_steps interruption when tool rounds hit maxAgentSteps', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'src/index.ts': { path: 'src/index.ts', content: 'export const ok = true;', language: 'ts', updatedAt: 1, createdBy: 'user' },
+  };
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'm1', role: 'user', content: 'Keep inspecting files', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, maxAgentSteps: 2 },
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async () => ({
+      text: '',
+      thinking: '',
+      toolCalls: [{ function: { name: 'list_files', arguments: {} } }],
+      stats: {},
+    }),
+  });
+
+  assert.equal(result.steps.length, 2);
+  assert.equal(result.interruption?.kind, 'max_steps');
+  assert.match(result.interruption?.reason || '', /2 tool-calling rounds/i);
+});
+
+test('runLiveOllamaAgentLoop propagates stream interruption from the final turn', async () => {
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'm1', role: 'user', content: 'Write a long essay', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async () => ({
+      text: 'Partial answer before cutoff...',
+      thinking: '',
+      toolCalls: [],
+      stats: { evalCount: 4096 },
+      interruption: {
+        kind: 'length',
+        title: 'Output stopped at token limit',
+        reason: 'Reached Max Output Tokens limit.',
+      },
+    }),
+  });
+
+  assert.equal(result.text, 'Partial answer before cutoff...');
+  assert.equal(result.interruption?.kind, 'length');
+  assert.equal(result.interruption?.title, 'Output stopped at token limit');
+});
+
+
 

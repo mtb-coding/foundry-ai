@@ -4,6 +4,7 @@ import type {
   InferenceSettings,
   OllamaModelInfo,
   RunningOllamaModel,
+  StreamInterruption,
   WorkspaceFile,
 } from '../types/harness';
 import { buildHarnessSystemPrompt, estimateTokens, type HarnessPromptOptions } from './harnessParser';
@@ -14,6 +15,8 @@ import {
 } from './contextCompaction';
 import { isLikelyEmbeddingModel } from './embeddings';
 import { foundryAuthHeaders } from './foundryAuth';
+import { formatUserMessageWithQuotes } from './messageQuotes';
+import { classifyOllamaDoneReason } from './streamInterruption';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -444,7 +447,10 @@ export function buildOllamaMessagesPayload(
 
   for (const msg of activeMessages) {
     if (msg.role === 'system') continue;
-    let content = msg.content;
+    let content =
+      msg.role === 'user' && msg.quotes && msg.quotes.length > 0
+        ? formatUserMessageWithQuotes(msg.content, msg.quotes)
+        : msg.content;
     const images: string[] = [];
 
     if (msg.attachments && msg.attachments.length > 0) {
@@ -486,6 +492,7 @@ export async function streamOllamaWireTurn(params: {
   thinking: string;
   toolCalls: NativeToolCall[];
   stats: GenerationStats;
+  interruption?: StreamInterruption;
 }> {
   const { model, wireMessages, settings, tools, signal, onChunk } = params;
   const cleanEndpoint = getCleanEndpoint(settings.endpoint);
@@ -507,7 +514,7 @@ export async function streamOllamaWireTurn(params: {
     think: boolean | undefined;
     numPredict: number;
     budget: number | null;
-  }): Promise<'ok' | 'budget'> => {
+  }): Promise<{ outcome: 'ok' | 'budget'; receivedDone: boolean; doneReason?: string }> => {
     const body: Record<string, unknown> = {
       model,
       stream: true,
@@ -536,6 +543,8 @@ export async function streamOllamaWireTurn(params: {
     }
 
     let cutByBudget = false;
+    let receivedDone = false;
+    let doneReason: string | undefined;
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -572,6 +581,10 @@ export async function streamOllamaWireTurn(params: {
           toolCalls = [...toolCalls, ...parsed.message.tool_calls];
         }
         if (parsed.done) {
+          receivedDone = true;
+          if (typeof parsed.done_reason === 'string' && parsed.done_reason.trim()) {
+            doneReason = parsed.done_reason.trim();
+          }
           const evalCount = parsed.eval_count as number | undefined;
           const evalDuration = parsed.eval_duration as number | undefined;
           const promptEvalCount = parsed.prompt_eval_count as number | undefined;
@@ -631,20 +644,20 @@ export async function streamOllamaWireTurn(params: {
         }
       } catch (e) {
         if (cutByBudget && (e as Error)?.name === 'AbortError') {
-          return 'budget';
+          return { outcome: 'budget', receivedDone, doneReason };
         }
         throw e;
       }
     } catch (e) {
       if (cutByBudget && (e as Error)?.name === 'AbortError') {
-        return 'budget';
+        return { outcome: 'budget', receivedDone, doneReason };
       }
       throw e;
     } finally {
       signal.removeEventListener('abort', onUserAbort);
     }
 
-    return cutByBudget ? 'budget' : 'ok';
+    return { outcome: cutByBudget ? 'budget' : 'ok', receivedDone, doneReason };
   };
 
   const thinkValue = thinkRequestValue(model, settings);
@@ -658,25 +671,34 @@ export async function streamOllamaWireTurn(params: {
     budget: thinkingBudget,
   });
 
-  if (first === 'budget' && !signal.aborted && !deltas.content) {
+  let finalPass = first;
+  if (first.outcome === 'budget' && !signal.aborted && !deltas.content) {
     const reserved = Math.max(1, settings.maxTokens - estimateTokens(deltas.thinking));
-    const retry = await runPass({
+    finalPass = await runPass({
       messages: buildThinkCutoffRetryMessages(wireMessages, deltas.thinking),
       think: false,
       numPredict: reserved,
       budget: null,
     });
-    void retry;
     onChunk(deltas.content, finalStats, {
       thinking: deltas.thinking || undefined,
       isThinking: false,
     });
   }
 
+  const interruption =
+    !signal.aborted && finalPass.outcome === 'ok'
+      ? classifyOllamaDoneReason({
+          doneReason: finalPass.doneReason,
+          receivedDone: finalPass.receivedDone,
+          maxTokens: settings.maxTokens,
+        })
+      : undefined;
+
   if (!finalStats.durationMs) {
     finalStats.durationMs = Math.round(performance.now() - startedAt);
   }
-  return { text: deltas.content, thinking: deltas.thinking, toolCalls, stats: finalStats };
+  return { text: deltas.content, thinking: deltas.thinking, toolCalls, stats: finalStats, interruption };
 }
 
 export async function streamOllamaChat(params: {
@@ -689,7 +711,7 @@ export async function streamOllamaChat(params: {
   compactedMessageCount?: number;
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats, thinking?: StreamThinkingMeta) => void;
-}): Promise<{ text: string; thinking: string; stats: GenerationStats }> {
+}): Promise<{ text: string; thinking: string; stats: GenerationStats; interruption?: StreamInterruption }> {
   const wireMessages = buildOllamaMessagesPayload(
     params.messages,
     params.settings,
@@ -705,7 +727,7 @@ export async function streamOllamaChat(params: {
     signal: params.signal,
     onChunk: params.onChunk,
   });
-  return { text: res.text, thinking: res.thinking, stats: res.stats };
+  return { text: res.text, thinking: res.thinking, stats: res.stats, interruption: res.interruption };
 }
 
 export async function summarizeCompactionWithOllama(params: {

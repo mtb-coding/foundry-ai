@@ -406,7 +406,7 @@ You have access to workspace tools: ${toolNames.join(', ')}.
 - Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.
 - Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
         webToolsEnabled
-          ? '\n- Use web_search to look up current libraries, error messages, docs, or facts (returns titles, URLs, and snippets). When a snippet does not have enough detail or code examples, call fetch_url on the most relevant returned URL (or links inside fetched pages) to browse and read the full page as clean Markdown.'
+          ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.'
           : ''
       }${
         compactionToolEnabled
@@ -433,7 +433,11 @@ You have access to workspace tools: ${toolNames.join(', ')}.
       ? `\n\n<compacted_history_summary>\nSummary of earlier turns in this session:\n${compactedSummary.trim()}\n</compacted_history_summary>`
       : '';
 
-  return `${STANDARD_ENGINEER_INTRO}${customInstructionsBlock}
+  const currentDateIso = new Date().toISOString().slice(0, 10);
+
+  return `${STANDARD_ENGINEER_INTRO}
+
+Current date: ${currentDateIso}.${customInstructionsBlock}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 
