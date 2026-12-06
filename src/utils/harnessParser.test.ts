@@ -376,6 +376,30 @@ Summary body.
   assert.equal(parsed.artifacts[1].type, 'document');
 });
 
+test('parseAssistantResponse normalizes latex/tex artifacts and system prompt recommends LaTeX for PDFs', () => {
+  const raw = `<artifact id="paper-1" type="latex" title="Research Paper" language="latex">
+\\documentclass{article}
+\\begin{document}Hello\\end{document}
+</artifact>
+<artifact id="cv-1" type="tex" title="Resume">
+\\documentclass{article}
+\\begin{document}CV\\end{document}
+</artifact>`;
+
+  const parsed = parseAssistantResponse(raw);
+  assert.equal(parsed.artifacts.length, 2);
+  assert.equal(parsed.artifacts[0].type, 'latex');
+  assert.equal(parsed.artifacts[0].language, 'latex');
+  assert.equal(parsed.artifacts[1].type, 'latex');
+  assert.equal(parsed.artifacts[1].language, 'latex');
+  assert.equal(inferLanguageFromPath('paper.tex'), 'latex');
+
+  const prompt = buildHarnessSystemPrompt('standard', '', {}, false);
+  assert.match(prompt, /type="latex" language="latex"/);
+  assert.match(prompt, /\\documentclass/);
+});
+
+
 
 
 

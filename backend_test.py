@@ -12,6 +12,7 @@ from backend import (
     FOUNDRY_TOKEN,
     FoundryHandler,
     _fetch_api_json,
+    compile_latex_local,
     delete_workspace_file,
     html_to_clean_markdown,
     inject_foundry_token,
@@ -496,6 +497,53 @@ class BackendTest(unittest.TestCase):
         self.assertIn("Published: Sat, 05 Dec 2026 21:00:00 GMT", items[0]["snippet"])
         self.assertIn("Source: Reuters", items[0]["snippet"])
         self.assertEqual(items[1]["title"], "Earlier Story - Desk")
+
+    def test_latex_compile_auth_and_validation(self) -> None:
+        self.assertTrue(requires_foundry_token("/api/latex/compile"))
+        empty = compile_latex_local("   ")
+        self.assertFalse(empty["ok"])
+        oversized = compile_latex_local("x" * (512 * 1024 + 32))
+        self.assertFalse(oversized["ok"])
+        self.assertIn("size limit", oversized["error"])
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), FoundryHandler)
+        port = proxy.server_address[1]
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        try:
+            unauth = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/latex/compile",
+                data=json.dumps({"source": "\\documentclass{article}\\begin{document}Hi\\end{document}"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as unauth_ctx:
+                urllib.request.urlopen(unauth, timeout=3)
+            self.assertEqual(unauth_ctx.exception.code, 401)
+
+            bad_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/latex/compile",
+                data=json.dumps({"source": "   "}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+                urllib.request.urlopen(bad_req, timeout=3)
+            self.assertEqual(bad_ctx.exception.code, 400)
+
+            ok_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/latex/compile",
+                data=json.dumps({"source": "\\documentclass{article}\\begin{document}Hi\\end{document}"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
+                method="POST",
+            )
+            with urllib.request.urlopen(ok_req, timeout=5) as res:
+                self.assertEqual(res.status, 200)
+                payload = json.loads(res.read().decode("utf-8"))
+                self.assertIn("ok", payload)
+                self.assertIn("available", payload)
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
 
 
 if __name__ == "__main__":

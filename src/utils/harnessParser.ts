@@ -39,6 +39,8 @@ export function inferLanguageFromPath(filePath: string): string {
     toml: 'toml',
     txt: 'plaintext',
     csv: 'csv',
+    tex: 'latex',
+    latex: 'latex',
   };
   return map[ext] || 'plaintext';
 }
@@ -48,6 +50,9 @@ export function normalizeArtifactType(rawType?: string, language?: string): Arti
   const lang = (language || '').toLowerCase();
   if (t.includes('react') || t === 'tsx' || t === 'jsx' || lang === 'tsx' || lang === 'jsx') {
     return 'react';
+  }
+  if (t === 'latex' || t === 'tex' || lang === 'latex' || lang === 'tex') {
+    return 'latex';
   }
   if (t.includes('html') || lang === 'html') {
     return 'html';
@@ -203,7 +208,12 @@ export function parseAssistantResponse(
         id: attrs.id || attrs.identifier || `artifact-${autoArtifactCount}`,
         title: attrs.title || `Artifact ${autoArtifactCount}`,
         type,
-        language: type === 'react' && !attrs.language ? 'tsx' : language,
+        language:
+          type === 'react' && !attrs.language
+            ? 'tsx'
+            : type === 'latex' && !attrs.language
+            ? 'latex'
+            : language,
         content,
         isStreaming,
       };
@@ -460,7 +470,8 @@ Supported artifact types:
 - type="html" (standalone HTML/CSS/JS document)
 - type="svg" (standalone SVG graphic)
 - type="mermaid" (Mermaid diagram syntax rendered to SVG)
-- type="document" (downloadable & printable document—reports, proposals, resumes, invoices, memos, briefs, guides—previewed as a formatted page with one-click Print, PDF, and Word DOCX export; write clean structured Markdown with headings, tables, and lists, or standalone HTML/CSS for custom layouts)
+- type="latex" language="latex" (PREFERRED for PDFs, academic papers, technical reports, proposals, resumes/CVs, invoices, exams, and any custom-formatted printable document—write complete, compilable LaTeX starting with \`\\documentclass[11pt]{article}\`, standard packages like \`geometry\`, \`amsmath\`, \`amssymb\`, \`booktabs\`, \`hyperref\`, \`\\title{...}\`, \`\\author{...}\`, \`\\date{\\today}\`, \`\\begin{document}\`, \`\\maketitle\`, sections, equations, tables, and lists; Foundry previews it live with KaTeX math and compiles it to PDF via a local TeX engine when available or its built-in PDF/Print/DOCX engine otherwise)
+- type="document" (simpler printable Markdown or standalone HTML/CSS document when the user specifically requests Markdown/HTML instead of LaTeX)
 - type="markdown" (structured markdown notes, also exportable to Print/PDF/DOCX)
 
 When creating a NEW file in the workspace, use:

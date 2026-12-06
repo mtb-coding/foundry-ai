@@ -1,13 +1,21 @@
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import { tryParseMarkdownTable, type TableAlignment } from './markdownTables';
+import {
+  buildPrintableLatexHtml,
+  isLatexDocumentContent,
+  latexInlineToPlainText,
+  latexMathToPlainText,
+  parseLatexDocument,
+} from './latexDocument';
+import { foundryAuthHeaders } from './foundryAuth';
 
 export type DocumentPageSize = 'letter' | 'a4';
 
 export interface DocumentExportInput {
   title: string;
   content: string;
-  format?: 'markdown' | 'html' | 'text';
+  format?: 'markdown' | 'html' | 'latex' | 'text';
   pageSize?: DocumentPageSize;
   subtitle?: string;
 }
@@ -369,9 +377,103 @@ export function extractBlocksFromHtml(html: string): DocumentBlock[] {
   return blocks;
 }
 
+export function detectDocumentFormat(
+  content: string,
+  explicit?: DocumentExportInput['format']
+): 'markdown' | 'html' | 'latex' | 'text' {
+  if (explicit) return explicit;
+  if (isLatexDocumentContent(content)) return 'latex';
+  if (isHtmlDocumentContent(content)) return 'html';
+  return 'markdown';
+}
+
+export function extractBlocksFromLatex(source: string): DocumentBlock[] {
+  const parsed = parseLatexDocument(source);
+  const blocks: DocumentBlock[] = [];
+
+  if (parsed.title) {
+    blocks.push({ kind: 'heading', level: 1, text: parsed.title });
+  }
+  const metaParts = [parsed.author, parsed.date].filter(Boolean);
+  if (metaParts.length > 0) {
+    blocks.push({ kind: 'paragraph', text: metaParts.join(' — ') });
+  }
+
+  for (const b of parsed.blocks) {
+    switch (b.kind) {
+      case 'section': {
+        const headingText = [b.number, latexInlineToPlainText(b.title)].filter(Boolean).join(' ');
+        blocks.push({
+          kind: 'heading',
+          level: b.level === 1 ? 2 : 3,
+          text: headingText,
+        });
+        break;
+      }
+      case 'abstract':
+        blocks.push({
+          kind: 'blockquote',
+          text: `Abstract: ${latexInlineToPlainText(b.text)}`,
+        });
+        break;
+      case 'paragraph':
+        blocks.push({ kind: 'paragraph', text: latexInlineToPlainText(b.text) });
+        break;
+      case 'math': {
+        const eq = latexMathToPlainText(b.tex);
+        const suffix = b.number !== undefined ? `   (${b.number})` : '';
+        blocks.push({ kind: 'code', language: 'tex', code: `${eq}${suffix}` });
+        break;
+      }
+      case 'list':
+        blocks.push({
+          kind: 'list',
+          ordered: b.ordered,
+          items: b.items.map((it) =>
+            it.label
+              ? `**${latexInlineToPlainText(it.label)}** ${latexInlineToPlainText(it.text)}`
+              : latexInlineToPlainText(it.text)
+          ),
+        });
+        break;
+      case 'quote':
+        blocks.push({ kind: 'blockquote', text: latexInlineToPlainText(b.text) });
+        break;
+      case 'code':
+        blocks.push({ kind: 'code', language: b.language, code: b.code });
+        break;
+      case 'table':
+        blocks.push({
+          kind: 'table',
+          headers: b.headers.map((h) => latexInlineToPlainText(h)),
+          alignments: b.alignments,
+          rows: b.rows.map((r) => r.map((c) => latexInlineToPlainText(c))),
+        });
+        break;
+      case 'callout': {
+        const head = b.title ? `${b.label} (${latexInlineToPlainText(b.title)}).` : `${b.label}.`;
+        blocks.push({
+          kind: 'blockquote',
+          text: `${head} ${latexInlineToPlainText(b.body)}`,
+        });
+        break;
+      }
+      case 'hr':
+      case 'pagebreak':
+        blocks.push({ kind: 'hr' });
+        break;
+      case 'toc':
+        break;
+    }
+  }
+  return blocks;
+}
+
 export function extractDocumentBlocks(input: DocumentExportInput): DocumentBlock[] {
-  const format =
-    input.format || (isHtmlDocumentContent(input.content) ? 'html' : 'markdown');
+  const format = detectDocumentFormat(input.content, input.format);
+  if (format === 'latex') {
+    return extractBlocksFromLatex(input.content);
+  }
   if (format === 'html') {
     return extractBlocksFromHtml(input.content);
   }
@@ -408,13 +510,41 @@ function renderInlineHtml(text: string): string {
   return out;
 }
 
+function collectActiveKatexCss(): string {
+  if (typeof document === 'undefined') return '';
+  const rules: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      const cssRules = sheet.cssRules;
+      if (!cssRules) continue;
+      for (const rule of Array.from(cssRules)) {
+        const text = rule.cssText;
+        if (text.includes('katex') || text.includes('KaTeX')) {
+          rules.push(text);
+        }
+      }
+    } catch {
+      // Ignore cross-origin stylesheets
+    }
+  }
+  return rules.join('\n');
+}
+
 /**
  * Generates a self-contained, print-ready HTML document with @page rules and clean editorial CSS.
  */
 export function buildPrintableHtmlDocument(input: DocumentExportInput): string {
   const pageSize = input.pageSize === 'a4' ? 'A4' : 'letter';
-  const format =
-    input.format || (isHtmlDocumentContent(input.content) ? 'html' : 'markdown');
+  const format = detectDocumentFormat(input.content, input.format);
+
+  if (format === 'latex') {
+    return buildPrintableLatexHtml(
+      input.content,
+      input.title || 'LaTeX Document',
+      input.pageSize === 'a4' ? 'a4' : 'letter',
+      collectActiveKatexCss()
+    );
+  }
 
   if (format === 'html') {
     const printCss = `<style data-foundry-print="1">@page{size:${pageSize};margin:0.65in;}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}</style>`;
@@ -571,6 +701,11 @@ ${printCss}
  * Generates a real, multi-page, selectable-text PDF binary (Uint8Array) using jsPDF.
  */
 export function generatePdfBytes(input: DocumentExportInput): Uint8Array {
+  const format = detectDocumentFormat(input.content, input.format);
+  if (format === 'latex') {
+    return generateLatexFallbackPdfBytes(input);
+  }
+
   const pageSize = input.pageSize === 'a4' ? 'a4' : 'letter';
   const doc = new jsPDF({
     unit: 'pt',
@@ -827,6 +962,325 @@ export function generatePdfBytes(input: DocumentExportInput): Uint8Array {
   return new Uint8Array(doc.output('arraybuffer'));
 }
 
+/**
+ * Generates an academic serif PDF fallback for LaTeX documents when no local TeX compiler is installed.
+ */
+function generateLatexFallbackPdfBytes(input: DocumentExportInput): Uint8Array {
+  const parsed = parseLatexDocument(input.content);
+  const pageSize = input.pageSize === 'a4' ? 'a4' : 'letter';
+  const doc = new jsPDF({
+    unit: 'pt',
+    format: pageSize,
+    orientation: 'portrait',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 62;
+  const marginTop = 64;
+  const marginBottom = 60;
+  const contentWidth = pageWidth - marginX * 2;
+  let y = marginTop;
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > pageHeight - marginBottom) {
+      doc.addPage();
+      y = marginTop;
+    }
+  };
+
+  const docTitle = parsed.title || input.title || 'LaTeX Document';
+
+  if (parsed.hasMaketitle) {
+    doc.setFont('times', 'bold');
+    doc.setFontSize(19);
+    doc.setTextColor(15, 23, 42);
+    const tLines = doc.splitTextToSize(sanitizePdfText(docTitle), contentWidth - 20);
+    for (const line of tLines) {
+      doc.text(line, pageWidth / 2, y, { align: 'center' });
+      y += 23;
+    }
+    if (parsed.author) {
+      y += 4;
+      doc.setFont('times', 'normal');
+      doc.setFontSize(11.5);
+      doc.setTextColor(31, 41, 55);
+      doc.text(sanitizePdfText(parsed.author), pageWidth / 2, y, { align: 'center' });
+      y += 16;
+    }
+    if (parsed.date) {
+      doc.setFont('times', 'normal');
+      doc.setFontSize(10);
+      doc.setTextColor(75, 85, 99);
+      doc.text(sanitizePdfText(parsed.date), pageWidth / 2, y, { align: 'center' });
+      y += 14;
+    }
+    y += 4;
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.75);
+    doc.line(marginX + 32, y, pageWidth - marginX - 32, y);
+    y += 20;
+  }
+
+  for (const block of parsed.blocks) {
+    if (block.kind === 'pagebreak') {
+      doc.addPage();
+      y = marginTop;
+      continue;
+    }
+    if (block.kind === 'hr') {
+      ensureSpace(16);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.75);
+      doc.line(marginX, y + 4, pageWidth - marginX, y + 4);
+      y += 16;
+      continue;
+    }
+    if (block.kind === 'toc') {
+      continue;
+    }
+    if (block.kind === 'abstract') {
+      doc.setFont('times', 'bold');
+      doc.setFontSize(9.5);
+      const bodyText = sanitizePdfText(latexInlineToPlainText(block.text));
+      doc.setFont('times', 'normal');
+      doc.setFontSize(9.8);
+      const lines = doc.splitTextToSize(bodyText, contentWidth - 48);
+      const boxH = lines.length * 13.5 + 28;
+      ensureSpace(boxH + 10);
+      doc.setFillColor(248, 250, 252);
+      doc.rect(marginX + 16, y - 8, contentWidth - 32, boxH, 'F');
+      doc.setFont('times', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text('ABSTRACT', pageWidth / 2, y + 6, { align: 'center' });
+      doc.setFont('times', 'normal');
+      doc.setFontSize(9.8);
+      doc.setTextColor(30, 41, 59);
+      let ay = y + 21;
+      for (const line of lines) {
+        doc.text(line, marginX + 26, ay);
+        ay += 13.5;
+      }
+      y += boxH + 10;
+      continue;
+    }
+    if (block.kind === 'section') {
+      const size = block.level === 1 ? 14 : block.level === 2 ? 12 : 11;
+      const lineH = Math.round(size * 1.35);
+      const topGap = block.level === 1 ? 14 : 10;
+      const headingText = [block.number, latexInlineToPlainText(block.title)]
+        .filter(Boolean)
+        .join('  ');
+      doc.setFont('times', 'bold');
+      doc.setFontSize(size);
+      const lines = doc.splitTextToSize(sanitizePdfText(headingText), contentWidth);
+      ensureSpace(topGap + lines.length * lineH + 22);
+      if (y > marginTop) y += topGap;
+      doc.setTextColor(15, 23, 42);
+      doc.text(lines, marginX, y);
+      y += lines.length * lineH + 4;
+      continue;
+    }
+    if (block.kind === 'paragraph') {
+      doc.setFont('times', 'normal');
+      doc.setFontSize(11);
+      doc.setTextColor(17, 24, 39);
+      const lines = doc.splitTextToSize(
+        sanitizePdfText(latexInlineToPlainText(block.text)),
+        contentWidth
+      );
+      for (const line of lines) {
+        ensureSpace(16);
+        if (block.centered) {
+          doc.text(line, pageWidth / 2, y, { align: 'center' });
+        } else {
+          doc.text(line, marginX, y);
+        }
+        y += 15.5;
+      }
+      y += 6;
+      continue;
+    }
+    if (block.kind === 'math') {
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(10);
+      const eqText = sanitizePdfText(latexMathToPlainText(block.tex));
+      const lines = doc.splitTextToSize(eqText, contentWidth - 48);
+      const boxH = lines.length * 14 + 14;
+      ensureSpace(boxH + 8);
+      doc.setFillColor(248, 250, 252);
+      doc.rect(marginX, y - 8, contentWidth, boxH, 'F');
+      doc.setTextColor(15, 23, 42);
+      let ey = y + 4;
+      for (const line of lines) {
+        doc.text(line, pageWidth / 2, ey, { align: 'center' });
+        ey += 14;
+      }
+      if (block.number !== undefined) {
+        doc.setFont('times', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`(${block.number})`, pageWidth - marginX - 6, y + boxH / 2 - 4, { align: 'right' });
+      }
+      y += boxH + 6;
+      continue;
+    }
+    if (block.kind === 'list') {
+      doc.setFont('times', 'normal');
+      doc.setFontSize(11);
+      doc.setTextColor(17, 24, 39);
+      const indent = 18;
+      block.items.forEach((item, idx) => {
+        const marker = block.ordered ? `${idx + 1}.` : '-';
+        const fullText = item.label
+          ? `${latexInlineToPlainText(item.label)}: ${latexInlineToPlainText(item.text)}`
+          : latexInlineToPlainText(item.text);
+        const lines = doc.splitTextToSize(sanitizePdfText(fullText), contentWidth - indent);
+        lines.forEach((line: string, lIdx: number) => {
+          ensureSpace(16);
+          if (lIdx === 0) {
+            doc.setFont('times', 'bold');
+            doc.text(marker, marginX + 2, y);
+            doc.setFont('times', 'normal');
+          }
+          doc.text(line, marginX + indent, y);
+          y += 15;
+        });
+        y += 2;
+      });
+      y += 5;
+      continue;
+    }
+    if (block.kind === 'quote' || block.kind === 'callout') {
+      const text =
+        block.kind === 'callout'
+          ? `${block.label}${block.title ? ` (${latexInlineToPlainText(block.title)})` : ''}. ${latexInlineToPlainText(
+              block.body
+            )}`
+          : latexInlineToPlainText(block.text);
+      doc.setFont('times', block.kind === 'callout' && block.isProof ? 'normal' : 'italic');
+      doc.setFontSize(10.5);
+      const lines = doc.splitTextToSize(sanitizePdfText(text), contentWidth - 24);
+      const boxH = lines.length * 14.5 + 14;
+      ensureSpace(boxH + 8);
+      doc.setFillColor(248, 250, 252);
+      doc.rect(marginX, y - 9, contentWidth, boxH, 'F');
+      doc.setFillColor(30, 41, 59);
+      doc.rect(marginX, y - 9, 2.5, boxH, 'F');
+      doc.setTextColor(30, 41, 59);
+      let qy = y + 3;
+      for (const line of lines) {
+        doc.text(line, marginX + 12, qy);
+        qy += 14.5;
+      }
+      y += boxH + 6;
+      continue;
+    }
+    if (block.kind === 'code') {
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8.8);
+      const wrapped: string[] = [];
+      for (const rawLine of block.code.split('\n')) {
+        const parts = doc.splitTextToSize(sanitizePdfText(rawLine || ' '), contentWidth - 18);
+        wrapped.push(...(parts.length > 0 ? parts : [' ']));
+      }
+      const lineH = 12.5;
+      const boxH = wrapped.length * lineH + 12;
+      ensureSpace(Math.min(boxH + 8, pageHeight - marginTop - marginBottom));
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(marginX, y - 8, contentWidth, boxH, 'FD');
+      doc.setTextColor(30, 41, 59);
+      let cy = y + 3;
+      for (const line of wrapped) {
+        if (cy > pageHeight - marginBottom) {
+          doc.addPage();
+          cy = marginTop;
+        }
+        doc.text(line, marginX + 9, cy);
+        cy += lineH;
+      }
+      y = cy + 10;
+      continue;
+    }
+    if (block.kind === 'table' && block.headers.length > 0) {
+      if (block.caption) {
+        ensureSpace(22);
+        doc.setFont('times', 'italic');
+        doc.setFontSize(9.8);
+        doc.setTextColor(51, 65, 85);
+        doc.text(sanitizePdfText(latexInlineToPlainText(block.caption)), pageWidth / 2, y, {
+          align: 'center',
+        });
+        y += 14;
+      }
+      const colCount = block.headers.length;
+      const colWidth = contentWidth / colCount;
+      const cellPadX = 6;
+      const cellPadY = 5;
+      const lineH = 13;
+
+      const renderRow = (cells: string[], isHeader: boolean, isLast: boolean) => {
+        doc.setFont('times', isHeader ? 'bold' : 'normal');
+        doc.setFontSize(9.8);
+        const wrappedCells = Array.from({ length: colCount }, (_, cIdx) => {
+          const text = sanitizePdfText(latexInlineToPlainText(cells[cIdx] || ''));
+          const lines = doc.splitTextToSize(text || ' ', Math.max(24, colWidth - cellPadX * 2));
+          return lines.length > 0 ? lines : [' '];
+        });
+        const maxLines = Math.max(...wrappedCells.map((l) => l.length));
+        const rowH = maxLines * lineH + cellPadY * 2;
+        if (y + rowH > pageHeight - marginBottom) {
+          doc.addPage();
+          y = marginTop;
+          if (!isHeader) renderRow(block.headers, true, false);
+        }
+        if (isHeader) {
+          doc.setDrawColor(15, 23, 42);
+          doc.setLineWidth(1.2);
+          doc.line(marginX, y, pageWidth - marginX, y);
+        }
+        doc.setTextColor(15, 23, 42);
+        for (let c = 0; c < colCount; c += 1) {
+          const x = marginX + c * colWidth;
+          wrappedCells[c].forEach((line: string, lIdx: number) => {
+            doc.text(line, x + cellPadX, y + cellPadY + 9 + lIdx * lineH);
+          });
+        }
+        y += rowH;
+        if (isHeader) {
+          doc.setDrawColor(71, 85, 105);
+          doc.setLineWidth(0.7);
+          doc.line(marginX, y, pageWidth - marginX, y);
+        } else if (isLast) {
+          doc.setDrawColor(15, 23, 42);
+          doc.setLineWidth(1.2);
+          doc.line(marginX, y, pageWidth - marginX, y);
+        }
+      };
+
+      ensureSpace(44);
+      renderRow(block.headers, true, block.rows.length === 0);
+      block.rows.forEach((row, rIdx) => {
+        renderRow(row, false, rIdx === block.rows.length - 1);
+      });
+      y += 14;
+    }
+  }
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFont('times', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${p}`, pageWidth / 2, pageHeight - 30, { align: 'center' });
+  }
+
+  return new Uint8Array(doc.output('arraybuffer'));
+}
+
 function buildWordRunsXml(text: string): string {
   return parseInlineRuns(text)
     .map((run) => {
@@ -1047,6 +1501,71 @@ function triggerBlobDownload(bytes: Uint8Array | string, mimeType: string, filen
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export interface LatexCompileResult {
+  ok: boolean;
+  available: boolean;
+  engine?: string;
+  pdfBytes?: Uint8Array;
+  error?: string;
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Attempts native LaTeX -> PDF compilation through Foundry's local backend (/api/latex/compile)
+ * using an installed TeX engine (tectonic, xelatex, pdflatex, or lualatex) when available.
+ */
+export async function compileLatexViaBackend(source: string): Promise<LatexCompileResult> {
+  try {
+    const res = await fetch('/api/latex/compile', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...foundryAuthHeaders(),
+      },
+      body: JSON.stringify({ source }),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      available?: boolean;
+      engine?: string;
+      pdfBase64?: string;
+      error?: string;
+    } | null;
+
+    if (!data) {
+      return { ok: false, available: false, error: `HTTP ${res.status}` };
+    }
+    if (data.ok && data.pdfBase64) {
+      return {
+        ok: true,
+        available: true,
+        engine: data.engine || 'latex',
+        pdfBytes: decodeBase64ToBytes(data.pdfBase64),
+      };
+    }
+    return {
+      ok: false,
+      available: Boolean(data.available),
+      engine: data.engine,
+      error: data.error || 'LaTeX compilation failed',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      available: false,
+      error: err instanceof Error ? err.message : 'Unable to reach LaTeX compiler endpoint',
+    };
+  }
+}
+
 export function downloadPdfDocument(input: DocumentExportInput): void {
   const pdfBytes = generatePdfBytes(input);
   triggerBlobDownload(
@@ -1054,6 +1573,41 @@ export function downloadPdfDocument(input: DocumentExportInput): void {
     'application/pdf',
     slugifyDocumentFilename(input.title, 'pdf')
   );
+}
+
+/**
+ * Exports a PDF using native local TeX compilation for LaTeX documents when available,
+ * seamlessly falling back to Foundry's built-in PDF generator if no TeX engine is installed.
+ */
+export async function downloadSmartPdfDocument(
+  input: DocumentExportInput
+): Promise<{ engine: string; native: boolean; compileError?: string }> {
+  const format = detectDocumentFormat(input.content, input.format);
+  if (format === 'latex') {
+    const compiled = await compileLatexViaBackend(input.content);
+    if (compiled.ok && compiled.pdfBytes) {
+      triggerBlobDownload(
+        compiled.pdfBytes,
+        'application/pdf',
+        slugifyDocumentFilename(input.title, 'pdf')
+      );
+      return { engine: compiled.engine || 'latex', native: true };
+    }
+    const fallbackBytes = generatePdfBytes({ ...input, format: 'latex' });
+    triggerBlobDownload(
+      fallbackBytes,
+      'application/pdf',
+      slugifyDocumentFilename(input.title, 'pdf')
+    );
+    return {
+      engine: 'built-in',
+      native: false,
+      compileError: compiled.available ? compiled.error : undefined,
+    };
+  }
+
+  downloadPdfDocument(input);
+  return { engine: 'built-in', native: false };
 }
 
 export async function downloadDocxDocument(input: DocumentExportInput): Promise<void> {

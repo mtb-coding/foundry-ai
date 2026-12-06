@@ -38,9 +38,11 @@ import { normalizeQuotedText } from '../utils/messageQuotes';
 import {
   downloadDocxDocument,
   downloadPdfDocument,
+  downloadSmartPdfDocument,
   isHtmlDocumentContent,
   printDocument,
 } from '../utils/documentExport';
+import { isLatexDocumentContent } from '../utils/latexDocument';
 import { formatBytes } from '../utils/workspaceTree';
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -660,18 +662,25 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             const art = seg.artifact;
             const isActive = activeArtifactId === art.id;
             const lineCount = art.content.split('\n').length;
+            const isLatexDoc =
+              art.type === 'latex' ||
+              (art.type === 'document' && isLatexDocumentContent(art.content));
             const isDocArtifact =
-              art.type === 'document' || art.type === 'markdown' || art.type === 'html';
+              art.type === 'latex' ||
+              art.type === 'document' ||
+              art.type === 'markdown' ||
+              art.type === 'html';
             const showInlineArtifact =
               !art.isStreaming && (art.type === 'svg' || art.type === 'mermaid');
             const docExportInput = {
               title: art.title || 'Document',
               content: art.content,
-              format:
-                art.type === 'html' ||
-                (art.type === 'document' && isHtmlDocumentContent(art.content))
-                  ? ('html' as const)
-                  : ('markdown' as const),
+              format: isLatexDoc
+                ? ('latex' as const)
+                : art.type === 'html' ||
+                  (art.type === 'document' && isHtmlDocumentContent(art.content))
+                ? ('html' as const)
+                : ('markdown' as const),
             };
 
             return (
@@ -690,7 +699,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     className="flex items-center gap-3 min-w-0 flex-1 text-left"
                   >
                     <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1B202C] border border-slate-200 dark:border-slate-700/80 flex items-center justify-center shrink-0">
-                      {art.type === 'document' || art.type === 'markdown' ? (
+                      {art.type === 'latex' || art.type === 'document' || art.type === 'markdown' ? (
                         <FileText className="w-4 h-4 text-blue-500" />
                       ) : (
                         <Layers className="w-4 h-4 text-blue-500" />
@@ -704,6 +713,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                         <span>
                           {art.type === 'react'
                             ? 'React Component'
+                            : isLatexDoc
+                            ? 'LaTeX Document'
                             : art.type === 'document'
                             ? 'Printable Document'
                             : art.type.toUpperCase()}
@@ -728,7 +739,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => downloadPdfDocument(docExportInput)}
+                          onClick={() => {
+                            void downloadSmartPdfDocument(docExportInput);
+                          }}
                           aria-label={`Download ${art.title} as PDF`}
                           title="Download PDF"
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1A1F2B] text-slate-700 dark:text-slate-200 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"

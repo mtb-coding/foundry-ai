@@ -447,6 +447,74 @@ export async function streamDemoResponse(params: {
   const steps: AgentToolStep[] = [];
   let fullResponse = '';
 
+function buildLatexDocumentDemo(): string {
+  return `I've typeset a **LaTeX Proposal Document** in Artifact Studio with live KaTeX math preview. Use the toolbar to switch **Letter / A4**, **Print**, download a **PDF** (compiled via your local TeX engine when installed, or Foundry's built-in serif PDF engine otherwise), export **DOCX**, or grab the raw \`.tex\` source.
+
+<artifact id="local-ai-proposal" type="latex" title="Local AI Rollout Proposal" language="latex">
+\\documentclass[11pt,letterpaper]{article}
+\\usepackage[margin=1in]{geometry}
+\\usepackage{amsmath,amssymb,amsthm}
+\\usepackage{booktabs}
+\\usepackage{hyperref}
+
+\\title{Local AI Engineering Rollout Proposal}
+\\author{Platform Engineering Group \\and Foundry Infrastructure Team}
+\\date{\\today}
+
+\\begin{document}
+\\maketitle
+
+\\begin{abstract}
+Deploying local Ollama inference across engineering workstations eliminates recurring per-token cloud API spend, keeps proprietary source code strictly on-device, and provides predictable interactive latency. This proposal defines a 6-week phased rollout for a 25-engineer organization.
+\\end{abstract}
+
+\\section{Objectives \\& Cost Model}
+Let $N = 25$ denote active engineering seats and $T_i$ represent monthly token volume per workstation. Under a cloud API rate $c_{\\text{api}}$ versus amortized local hardware cost $C_{\\text{hw}}$ over $M = 36$ months, the monthly savings $\\Delta C$ satisfy:
+\\begin{equation}
+\\Delta C = \\sum_{i=1}^{N} c_{\\text{api}} T_i - \\frac{C_{\\text{hw}}}{M}
+\\end{equation}
+
+\\begin{theorem}[Zero-Egress Latency Bound]
+For quantized 14B--32B weights resident in unified memory with bandwidth $B$ (GB/s) and model footprint $S$ (GB), steady-state decode throughput obeys $r_{\\text{tok}} \\approx \\eta \\cdot \\frac{B}{S}$ with memory efficiency $\\eta \\in [0.65, 0.85]$.
+\\end{theorem}
+
+\\section{Rollout Schedule \\& Budget}
+\\begin{table}[htbp]
+\\centering
+\\caption{Six-week phased deployment milestones and one-time costs.}
+\\begin{tabular}{lllr}
+\\toprule
+Phase & Timeline & Key Deliverables & Cost \\\\
+\\midrule
+Phase 1: Pilot & Weeks 1--2 & 5 seats, local benchmarks, security sign-off & \\$0 \\\\
+Phase 2: Onboarding & Weeks 3--4 & Shared workspace templates, embedding index & \\$1,200 \\\\
+Phase 3: Production & Weeks 5--6 & Full 25-seat rollout, offline CI hooks & \\$0 \\\\
+\\bottomrule
+\\end{tabular}
+\\end{table}
+
+\\section{Recommended Hardware Baseline}
+\\begin{enumerate}
+  \\item \\textbf{Standard Seat (14B Q4\\_K\\_M):} 16 GB unified memory or 12 GB discrete VRAM (45--65 tok/s).
+  \\item \\textbf{Power Seat (32B Q4\\_K\\_M):} 32 GB unified memory or 24 GB VRAM (28--40 tok/s).
+  \\item \\textbf{Embeddings:} \\texttt{nomic-embed-text} ($\\approx 275$ MB RAM, sub-20ms retrieval latency).
+\\end{enumerate}
+
+\\newpage
+\\section{Security \\& Offline Verification}
+All inference endpoints bind strictly to loopback (\\texttt{127.0.0.1}), ensuring zero outbound source-code transmission during coding or document generation.
+
+\\subsection{Workstation Provisioning Checklist}
+\\begin{itemize}
+  \\item Verify local Ollama service health at \\texttt{http://127.0.0.1:11434/api/version}.
+  \\item Pre-pull approved quantized models and lock SHA-256 manifests for reproducible builds.
+  \\item Confirm optional local TeX engine availability (\\texttt{tectonic} or \\texttt{xelatex}) for native PDF builds.
+\\end{itemize}
+
+\\end{document}
+</artifact>`;
+}
+
 function buildPrintableDocumentDemo(): string {
   return `I've created a print-ready **Project Proposal Document** in Artifact Studio. Use the toolbar buttons to switch between **Letter / A4**, **Print**, or download it directly as a **PDF** or **Word (.docx)** file.
 
@@ -485,7 +553,7 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
 
   const hasKanban = Boolean(workspaceFiles['src/types/kanban.ts']) || messages.some((m) => m.content.includes('sprint-kanban'));
   const isBuildOrRefineIntent =
-    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|svg|logo|icon|vector|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor|pdf|document|report|proposal|resume|invoice|memo|docx|printable)\b/i.test(
+    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|svg|logo|icon|vector|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor|pdf|latex|tex|document|report|proposal|paper|resume|invoice|memo|docx|printable)\b/i.test(
       lower
     );
 
@@ -576,9 +644,13 @@ export interface KanbanTask {
       .join('\n');
     fullResponse = `Using semantic context retrieved via **${ragModel || 'embedding model'}**, here are the most relevant sections in your workspace:\n\n${refs}\n\nWhen connected to your local Ollama server, these exact code chunks are automatically injected into the model's context window so it answers accurately without guessing.`;
   } else if (
-    /\b(pdf|docx|word doc|printable|document|proposal|report|resume|invoice|memo)\b/i.test(lower)
+    /\b(latex|tex|pdf|paper|docx|word doc|printable|document|proposal|report|resume|invoice|memo)\b/i.test(
+      lower
+    )
   ) {
-    fullResponse = buildPrintableDocumentDemo();
+    fullResponse = /\bmarkdown\b/i.test(lower)
+      ? buildPrintableDocumentDemo()
+      : buildLatexDocumentDemo();
   } else if (lower.includes('svg') || lower.includes('logo') || lower.includes('vector') || lower.includes('icon')) {
     fullResponse = buildSvgLogoDemo();
   } else if (lower.includes('mermaid') || lower.includes('diagram') || lower.includes('architecture')) {

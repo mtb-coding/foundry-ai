@@ -1751,6 +1751,8 @@ export default function App() {
         ? 'svg'
         : art.type === 'mermaid'
         ? 'mmd'
+        : art.type === 'latex'
+        ? 'tex'
         : art.type === 'markdown'
         ? 'md'
         : art.type === 'document'

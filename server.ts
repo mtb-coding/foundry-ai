@@ -18,6 +18,7 @@ import {
 } from './localSecurity';
 import { deleteWorkspaceFile, resolveSafeWritePath } from './workspacePaths';
 import { fetchPublicUrlAsMarkdown, searchWebFree } from './webTools';
+import { compileLatexLocal } from './latexCompiler';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -489,6 +490,17 @@ async function startServer() {
         : undefined;
     const result = await searchWebFree(query, maxResults, fetch, { topic, recency });
     res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  // Sandboxed Local LaTeX -> PDF compilation (tectonic / xelatex / pdflatex / lualatex)
+  app.post('/api/latex/compile', requireFoundryToken, async (req, res) => {
+    const source = typeof req.body?.source === 'string' ? req.body.source : '';
+    if (!source.trim()) {
+      res.status(400).json({ ok: false, available: false, error: 'LaTeX source is required.' });
+      return;
+    }
+    const result = await compileLatexLocal(source);
+    res.status(200).json(result);
   });
 
   const sendIndexedHtml = (res: Response, filePath: string) => {

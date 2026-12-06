@@ -9,6 +9,7 @@ Usage:
 
 from __future__ import annotations
 
+import base64
 import gzip
 import hmac
 import html as html_mod
@@ -18,6 +19,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -1174,6 +1176,137 @@ def search_web_free(
     }
 
 
+LATEX_ENGINES = ("tectonic", "xelatex", "pdflatex", "lualatex")
+MAX_LATEX_SOURCE_BYTES = 512 * 1024
+LATEX_COMPILE_TIMEOUT_SEC = 25
+
+
+def _summarize_latex_log(stdout: str, stderr: str) -> str:
+    combined = f"{stdout or ''}\n{stderr or ''}".strip()
+    if not combined:
+        return "LaTeX compilation failed without output."
+    lines = combined.splitlines()
+    for idx, line in enumerate(lines):
+        if line.startswith("!"):
+            return "\n".join(lines[idx : idx + 12])[:2000]
+    return "\n".join(lines[-16:])[:2000]
+
+
+def compile_latex_local(raw_source: str) -> dict:
+    source = raw_source.strip() if isinstance(raw_source, str) else ""
+    if not source:
+        return {"ok": False, "available": False, "error": "LaTeX source is required."}
+    if len(source.encode("utf-8")) > MAX_LATEX_SOURCE_BYTES:
+        return {"ok": False, "available": False, "error": "LaTeX source exceeds the 512 KB size limit."}
+
+    engine_name: str | None = None
+    engine_bin: str | None = None
+    for candidate in LATEX_ENGINES:
+        found = shutil.which(candidate)
+        if found:
+            engine_name = candidate
+            engine_bin = found
+            break
+
+    if not engine_name or not engine_bin:
+        return {
+            "ok": False,
+            "available": False,
+            "error": "No local TeX compiler installed (tectonic, xelatex, pdflatex, or lualatex). Using built-in PDF engine.",
+        }
+
+    safe_env = os.environ.copy()
+    safe_env["openin_any"] = "p"
+    safe_env["openout_any"] = "p"
+
+    with tempfile.TemporaryDirectory(prefix="foundry-tex-") as tmp_dir:
+        tex_path = Path(tmp_dir) / "document.tex"
+        pdf_path = Path(tmp_dir) / "document.pdf"
+        tex_path.write_text(source, encoding="utf-8")
+
+        try:
+            if engine_name == "tectonic":
+                proc = subprocess.run(
+                    [engine_bin, "-o", tmp_dir, str(tex_path)],
+                    cwd=tmp_dir,
+                    env=safe_env,
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=LATEX_COMPILE_TIMEOUT_SEC,
+                )
+            else:
+                args = [
+                    engine_bin,
+                    "-no-shell-escape",
+                    "-interaction=nonstopmode",
+                    "-halt-on-error",
+                    "-output-directory",
+                    tmp_dir,
+                    str(tex_path),
+                ]
+                proc = subprocess.run(
+                    args,
+                    cwd=tmp_dir,
+                    env=safe_env,
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=LATEX_COMPILE_TIMEOUT_SEC,
+                )
+                if proc.returncode == 0:
+                    try:
+                        subprocess.run(
+                            args,
+                            cwd=tmp_dir,
+                            env=safe_env,
+                            shell=False,
+                            capture_output=True,
+                            text=True,
+                            timeout=LATEX_COMPILE_TIMEOUT_SEC,
+                        )
+                    except Exception:
+                        pass
+
+            if proc.returncode != 0 or not pdf_path.is_file():
+                return {
+                    "ok": False,
+                    "available": True,
+                    "engine": engine_name,
+                    "error": _summarize_latex_log(proc.stdout, proc.stderr),
+                }
+
+            pdf_bytes = pdf_path.read_bytes()
+            if len(pdf_bytes) < 8 or not pdf_bytes.startswith(b"%PDF-"):
+                return {
+                    "ok": False,
+                    "available": True,
+                    "engine": engine_name,
+                    "error": f"{engine_name} produced an invalid PDF output.",
+                }
+
+            return {
+                "ok": True,
+                "available": True,
+                "engine": engine_name,
+                "pdfBase64": base64.b64encode(pdf_bytes).decode("ascii"),
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "available": True,
+                "engine": engine_name,
+                "error": f"{engine_name} timed out after {LATEX_COMPILE_TIMEOUT_SEC} seconds.",
+            }
+        except Exception as err:
+            return {
+                "ok": False,
+                "available": True,
+                "engine": engine_name,
+                "error": str(err) or "LaTeX compilation failed.",
+            }
+
+
 class FoundryHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -1284,6 +1417,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_web_fetch()
         elif parsed.path == "/api/web/search":
             self._handle_web_search()
+        elif parsed.path == "/api/latex/compile":
+            self._handle_latex_compile()
         else:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint not found"})
 
@@ -1562,6 +1697,20 @@ class FoundryHandler(BaseHTTPRequestHandler):
         recency = raw_recency if raw_recency in _DDG_RECENCY_MAP else None
         result = search_web_free(query, max_results, topic=topic, recency=recency)
         self._send_json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_GATEWAY, result)
+
+    def _handle_latex_compile(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        source = data.get("source") if isinstance(data.get("source"), str) else ""
+        if not source.strip():
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "available": False, "error": "LaTeX source is required."},
+            )
+            return
+        result = compile_latex_local(source)
+        self._send_json(HTTPStatus.OK, result)
 
     def _serve_static(self, req_path: str) -> None:
         if not DIST_DIR.exists():

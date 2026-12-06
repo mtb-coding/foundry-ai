@@ -26,14 +26,27 @@ import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes
 import {
   buildPrintableHtmlDocument,
   downloadDocxDocument,
-  downloadPdfDocument,
+  downloadSmartPdfDocument,
   isHtmlDocumentContent,
+  parseInlineRuns,
+  parseMarkdownToBlocks,
   printDocument,
   type DocumentPageSize,
 } from '../utils/documentExport';
+import {
+  isLatexDocumentContent,
+  parseLatexDocument,
+  parseLatexInline,
+  renderLatexMathToHtml,
+  type LatexInlineNode,
+} from '../utils/latexDocument';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { CodeEditor } from './CodeEditor';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
+import {
+  PaginatedDocumentView,
+  type PaginatedBlockItem,
+} from './PaginatedDocumentView';
 
 interface ArtifactStudioProps {
   artifact: ParsedArtifact | null;
@@ -153,6 +166,533 @@ const MermaidDiagramView: React.FC<{
   );
 };
 
+const renderDocumentInline = (text: string) =>
+  parseInlineRuns(text).map((run, idx) => {
+    if (run.code) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-slate-100 text-slate-900 font-mono text-[12.5px]"
+        >
+          {run.text}
+        </code>
+      );
+    }
+    if (run.bold) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-950">
+          {run.text}
+        </strong>
+      );
+    }
+    if (run.italic) {
+      return (
+        <em key={idx} className="italic">
+          {run.text}
+        </em>
+      );
+    }
+    return <React.Fragment key={idx}>{run.text}</React.Fragment>;
+  });
+
+const MarkdownDocumentSheet: React.FC<{
+  title: string;
+  content: string;
+  pageSize: DocumentPageSize;
+  isStreaming: boolean;
+}> = ({ title, content, pageSize, isStreaming }) => {
+  const blocks = useMemo(() => parseMarkdownToBlocks(content), [content]);
+
+  const items = useMemo<PaginatedBlockItem[]>(() => {
+    const out: PaginatedBlockItem[] = [];
+    const firstIsH1 = blocks[0]?.kind === 'heading' && blocks[0].level === 1;
+
+    if (!firstIsH1 && title.trim()) {
+      out.push({
+        key: 'md-title',
+        keepWithNext: true,
+        node: (
+          <header className="pb-3 border-b-2 border-slate-200">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-950">{title.trim()}</h1>
+          </header>
+        ),
+      });
+    }
+
+    blocks.forEach((block, idx) => {
+      if (block.kind === 'hr') {
+        out.push({
+          key: `hr-${idx}`,
+          node: <hr className="border-0 border-t border-slate-300 my-1" />,
+        });
+        return;
+      }
+      if (block.kind === 'heading') {
+        const headingNode =
+          block.level === 1 ? (
+            <h1 className="text-2xl font-bold tracking-tight text-slate-950 pt-1 pb-1.5">
+              {renderDocumentInline(block.text)}
+            </h1>
+          ) : block.level === 2 ? (
+            <h2 className="text-[17px] font-bold text-slate-950 pt-2 pb-1 border-b border-slate-200">
+              {renderDocumentInline(block.text)}
+            </h2>
+          ) : (
+            <h3 className="text-[15px] font-semibold text-slate-900 pt-1">
+              {renderDocumentInline(block.text)}
+            </h3>
+          );
+        out.push({ key: `h-${idx}`, keepWithNext: true, node: headingNode });
+        return;
+      }
+      if (block.kind === 'paragraph') {
+        out.push({
+          key: `p-${idx}`,
+          node: <p className="text-slate-800">{renderDocumentInline(block.text)}</p>,
+        });
+        return;
+      }
+      if (block.kind === 'blockquote') {
+        out.push({
+          key: `bq-${idx}`,
+          node: (
+            <blockquote className="pl-3.5 pr-4 py-2.5 border-l-[3px] border-blue-600 bg-slate-50 text-slate-700 rounded-r space-y-1">
+              {block.text.split('\n').map((line, lIdx) => (
+                <p key={lIdx}>{renderDocumentInline(line)}</p>
+              ))}
+            </blockquote>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'list') {
+        const Tag = block.ordered ? 'ol' : 'ul';
+        out.push({
+          key: `list-${idx}`,
+          node: (
+            <Tag
+              className={`${
+                block.ordered ? 'list-decimal' : 'list-disc'
+              } pl-6 space-y-1 text-slate-800`}
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx}>{renderDocumentInline(item)}</li>
+              ))}
+            </Tag>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'code') {
+        out.push({
+          key: `code-${idx}`,
+          node: (
+            <pre className="p-3 rounded-md bg-slate-50 border border-slate-200 overflow-x-auto text-[12.5px] leading-relaxed font-mono text-slate-800">
+              <code>{block.code}</code>
+            </pre>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'table') {
+        out.push({
+          key: `tbl-${idx}`,
+          node: (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-[13.5px] text-slate-800">
+                <thead>
+                  <tr className="bg-slate-100">
+                    {block.headers.map((header, hIdx) => (
+                      <th
+                        key={hIdx}
+                        style={{ textAlign: block.alignments[hIdx] || 'left' }}
+                        className="border border-slate-300 px-3 py-2 font-semibold text-slate-950"
+                      >
+                        {renderDocumentInline(header)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          style={{ textAlign: block.alignments[cIdx] || 'left' }}
+                          className="border border-slate-300 px-3 py-2 align-top"
+                        >
+                          {renderDocumentInline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ),
+        });
+      }
+    });
+
+    return out;
+  }, [blocks, title]);
+
+  return (
+    <PaginatedDocumentView
+      items={items}
+      pageSize={pageSize}
+      variant="markdown"
+      title={title}
+      isStreaming={isStreaming}
+      streamingLabel="Writing document..."
+      testId="markdown-document-sheet"
+    />
+  );
+};
+
+const renderLatexNodes = (nodes: LatexInlineNode[]): React.ReactNode =>
+  nodes.map((node, idx) => {
+    switch (node.kind) {
+      case 'text':
+        return <React.Fragment key={idx}>{node.text}</React.Fragment>;
+      case 'bold':
+        return (
+          <strong key={idx} className="font-bold text-slate-950">
+            {renderLatexNodes(node.children)}
+          </strong>
+        );
+      case 'italic':
+        return (
+          <em key={idx} className="italic">
+            {renderLatexNodes(node.children)}
+          </em>
+        );
+      case 'underline':
+        return (
+          <span key={idx} className="underline underline-offset-2">
+            {renderLatexNodes(node.children)}
+          </span>
+        );
+      case 'smallcaps':
+        return (
+          <span key={idx} className="uppercase tracking-wider text-[0.88em]">
+            {renderLatexNodes(node.children)}
+          </span>
+        );
+      case 'code':
+        return (
+          <code
+            key={idx}
+            className="px-1 py-0.5 rounded bg-slate-100 text-slate-900 font-mono text-[12.5px]"
+          >
+            {node.text}
+          </code>
+        );
+      case 'math':
+        return (
+          <span
+            key={idx}
+            className="inline-block align-baseline"
+            dangerouslySetInnerHTML={{ __html: renderLatexMathToHtml(node.tex, false) }}
+          />
+        );
+      case 'link':
+        return (
+          <a
+            key={idx}
+            href={node.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-blue-700 hover:underline"
+          >
+            {renderLatexNodes(node.children)}
+          </a>
+        );
+      case 'linebreak':
+        return <br key={idx} />;
+    }
+  });
+
+const renderLatexInline = (text: string) => renderLatexNodes(parseLatexInline(text));
+
+const LatexDocumentSheet: React.FC<{
+  title: string;
+  content: string;
+  pageSize: DocumentPageSize;
+  isStreaming: boolean;
+}> = ({ title, content, pageSize, isStreaming }) => {
+  const parsed = useMemo(() => parseLatexDocument(content), [content]);
+  const displayTitle = parsed.title || title || 'LaTeX Document';
+
+  const items = useMemo<PaginatedBlockItem[]>(() => {
+    const out: PaginatedBlockItem[] = [];
+
+    if (parsed.hasMaketitle) {
+      out.push({
+        key: 'tex-titleblock',
+        keepWithNext: true,
+        node: (
+          <header className="text-center pb-4 border-b border-slate-200 space-y-1.5">
+            <h1 className="text-[24px] font-bold tracking-tight text-slate-950 leading-snug">
+              {displayTitle}
+            </h1>
+            {parsed.author && <div className="text-[14.5px] text-slate-700">{parsed.author}</div>}
+            {parsed.date && <div className="text-[13px] text-slate-500">{parsed.date}</div>}
+          </header>
+        ),
+      });
+    }
+
+    parsed.blocks.forEach((block, idx) => {
+      if (block.kind === 'pagebreak') {
+        out.push({
+          key: `pb-${idx}`,
+          isBreakMarkerOnly: true,
+          node: null,
+        });
+        return;
+      }
+      if (block.kind === 'hr') {
+        out.push({
+          key: `hr-${idx}`,
+          node: <hr className="border-0 border-t border-slate-300 my-1" />,
+        });
+        return;
+      }
+      if (block.kind === 'abstract') {
+        out.push({
+          key: `abs-${idx}`,
+          node: (
+            <section className="mx-3 sm:mx-6 px-5 py-3.5 bg-slate-50 border-l-2 border-slate-400 text-[13.5px] leading-relaxed">
+              <div className="text-center font-bold text-[11.5px] uppercase tracking-widest text-slate-700 mb-1.5">
+                Abstract
+              </div>
+              <p className="text-slate-800 text-justify">{renderLatexInline(block.text)}</p>
+            </section>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'toc') {
+        if (block.entries.length === 0) return;
+        out.push({
+          key: `toc-${idx}`,
+          node: (
+            <nav className="p-4 rounded border border-slate-200 bg-slate-50/70 space-y-1.5">
+              <div className="font-bold text-[14px] text-slate-900">Contents</div>
+              <ul className="space-y-1 text-[13.5px] text-slate-700">
+                {block.entries.map((e, eIdx) => (
+                  <li
+                    key={eIdx}
+                    className={
+                      e.level === 2
+                        ? 'pl-4'
+                        : e.level === 3
+                        ? 'pl-8'
+                        : 'font-semibold text-slate-900'
+                    }
+                  >
+                    {e.number && <span className="mr-2 text-slate-500">{e.number}</span>}
+                    {renderLatexInline(e.title)}
+                  </li>
+                ))}
+              </ul>
+            </nav>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'section') {
+        const Tag = block.level === 1 ? 'h2' : block.level === 2 ? 'h3' : 'h4';
+        const cls =
+          block.level === 1
+            ? 'text-[18px] font-bold text-slate-950 pt-2'
+            : block.level === 2
+            ? 'text-[15.5px] font-bold text-slate-900 pt-1.5'
+            : 'text-[14.5px] font-bold text-slate-900 pt-1';
+        out.push({
+          key: `sec-${idx}`,
+          keepWithNext: true,
+          node: (
+            <Tag className={cls}>
+              {block.number && <span className="mr-2.5 text-slate-600">{block.number}</span>}
+              {renderLatexInline(block.title)}
+            </Tag>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'paragraph') {
+        out.push({
+          key: `p-${idx}`,
+          node: (
+            <p className={`text-slate-800 ${block.centered ? 'text-center' : 'text-justify'}`}>
+              {renderLatexInline(block.text)}
+            </p>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'math') {
+        out.push({
+          key: `math-${idx}`,
+          node: (
+            <div
+              data-testid="latex-display-math"
+              className="py-1 flex items-center justify-center gap-3 overflow-x-auto"
+            >
+              <div
+                className="flex-1 text-center overflow-x-auto"
+                dangerouslySetInnerHTML={{ __html: renderLatexMathToHtml(block.tex, true) }}
+              />
+              {block.number !== undefined && (
+                <span className="text-[13.5px] text-slate-600 shrink-0 tabular-nums">
+                  ({block.number})
+                </span>
+              )}
+            </div>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'list') {
+        const Tag = block.ordered ? 'ol' : 'ul';
+        out.push({
+          key: `list-${idx}`,
+          node: (
+            <Tag
+              className={`${
+                block.ordered ? 'list-decimal' : 'list-disc'
+              } pl-6 space-y-1 text-slate-800`}
+            >
+              {block.items.map((item, itemIdx) => (
+                <li key={itemIdx}>
+                  {item.label && (
+                    <strong className="font-bold text-slate-950 mr-1.5">
+                      {renderLatexInline(item.label)}
+                    </strong>
+                  )}
+                  {renderLatexInline(item.text)}
+                </li>
+              ))}
+            </Tag>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'quote') {
+        out.push({
+          key: `quote-${idx}`,
+          node: (
+            <blockquote className="mx-4 pl-4 py-1.5 border-l-2 border-slate-400 text-slate-700 italic">
+              {renderLatexInline(block.text)}
+            </blockquote>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'callout') {
+        out.push({
+          key: `callout-${idx}`,
+          node: (
+            <div
+              className={`px-4 py-2.5 border-l-[2.5px] ${
+                block.isProof
+                  ? 'border-slate-300 bg-transparent'
+                  : 'border-slate-800 bg-slate-50/90'
+              }`}
+            >
+              <span className="font-bold text-slate-950">
+                {block.label}
+                {block.title && <> ({renderLatexInline(block.title)})</>}.{' '}
+              </span>
+              <span className={block.isProof ? 'text-slate-800' : 'italic text-slate-800'}>
+                {renderLatexInline(block.body)}
+              </span>
+              {block.isProof && (
+                <span className="float-right text-slate-600 not-italic" aria-hidden="true">
+                  &#9633;
+                </span>
+              )}
+            </div>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'code') {
+        out.push({
+          key: `code-${idx}`,
+          node: (
+            <pre className="p-3 rounded bg-slate-50 border border-slate-200 overflow-x-auto text-[12.5px] leading-relaxed font-mono text-slate-800">
+              <code>{block.code}</code>
+            </pre>
+          ),
+        });
+        return;
+      }
+      if (block.kind === 'table') {
+        out.push({
+          key: `tbl-${idx}`,
+          node: (
+            <figure className="space-y-2 overflow-x-auto">
+              {block.caption && (
+                <figcaption className="text-center text-[13px] italic text-slate-600">
+                  {renderLatexInline(block.caption)}
+                </figcaption>
+              )}
+              <table className="w-full border-collapse text-[13.5px] text-slate-800 border-y-[1.5px] border-slate-900">
+                <thead>
+                  <tr className="border-b border-slate-700">
+                    {block.headers.map((header, hIdx) => (
+                      <th
+                        key={hIdx}
+                        style={{ textAlign: block.alignments[hIdx] || 'left' }}
+                        className="px-3 py-2 font-bold text-slate-950"
+                      >
+                        {renderLatexInline(header)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {block.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="border-b border-slate-200/80 last:border-b-0">
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          style={{ textAlign: block.alignments[cIdx] || 'left' }}
+                          className="px-3 py-2 align-top"
+                        >
+                          {renderLatexInline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </figure>
+          ),
+        });
+      }
+    });
+
+    return out;
+  }, [parsed, displayTitle]);
+
+  return (
+    <PaginatedDocumentView
+      items={items}
+      pageSize={pageSize}
+      variant="latex"
+      title={displayTitle}
+      isStreaming={isStreaming}
+      streamingLabel="Typesetting LaTeX..."
+      testId="latex-document-sheet"
+    />
+  );
+};
+
 export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   artifact,
   versions,
@@ -173,6 +713,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [savedToast, setSavedToast] = useState(false);
   const [pageSize, setPageSize] = useState<DocumentPageSize>('letter');
   const [exportToast, setExportToast] = useState<'pdf' | 'docx' | null>(null);
+  const [pdfExporting, setPdfExporting] = useState(false);
   const [sandboxReady, setSandboxReady] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleEntry[]>([]);
@@ -287,12 +828,17 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       return;
     }
 
+    const isLatexSource =
+      artifact.type === 'latex' ||
+      (artifact.type === 'document' && isLatexDocumentContent(artifact.content));
+
     const extMap: Record<string, string> = {
       react: 'tsx',
       html: 'html',
       svg: 'svg',
       markdown: 'md',
-      document: isHtmlDocumentContent(artifact.content) ? 'html' : 'md',
+      latex: 'tex',
+      document: isLatexSource ? 'tex' : isHtmlDocumentContent(artifact.content) ? 'html' : 'md',
       mermaid: 'mmd',
       code: artifact.language || 'txt',
     };
@@ -310,23 +856,38 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const isLatexArtifact =
+    artifact.type === 'latex' ||
+    (artifact.type === 'document' && isLatexDocumentContent(artifact.content));
+
   const isDocumentExportable =
-    artifact.type === 'document' || artifact.type === 'markdown' || artifact.type === 'html';
+    artifact.type === 'latex' ||
+    artifact.type === 'document' ||
+    artifact.type === 'markdown' ||
+    artifact.type === 'html';
 
   const documentExportPayload = {
     title: artifact.title || 'Document',
     content: artifact.content,
-    format:
-      artifact.type === 'html' || (artifact.type === 'document' && isHtmlDocumentContent(artifact.content))
-        ? ('html' as const)
-        : ('markdown' as const),
+    format: isLatexArtifact
+      ? ('latex' as const)
+      : artifact.type === 'html' ||
+        (artifact.type === 'document' && isHtmlDocumentContent(artifact.content))
+      ? ('html' as const)
+      : ('markdown' as const),
     pageSize,
   };
 
-  const handleDownloadPdf = () => {
-    downloadPdfDocument(documentExportPayload);
-    setExportToast('pdf');
-    setTimeout(() => setExportToast((curr) => (curr === 'pdf' ? null : curr)), 1600);
+  const handleDownloadPdf = async () => {
+    if (pdfExporting) return;
+    setPdfExporting(true);
+    try {
+      await downloadSmartPdfDocument(documentExportPayload);
+      setExportToast('pdf');
+      setTimeout(() => setExportToast((curr) => (curr === 'pdf' ? null : curr)), 1600);
+    } finally {
+      setPdfExporting(false);
+    }
   };
 
   const handleDownloadDocx = async () => {
@@ -523,16 +1084,21 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 type="button"
                 data-testid="artifact-pdf-btn"
                 onClick={handleDownloadPdf}
+                disabled={pdfExporting}
                 aria-label="Download PDF"
-                title="Download PDF"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0"
+                title={
+                  isLatexArtifact
+                    ? 'Compile & download PDF (uses local TeX engine if installed, else built-in PDF)'
+                    : 'Download PDF'
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0"
               >
                 {exportToast === 'pdf' ? (
                   <Check className="w-3.5 h-3.5" />
                 ) : (
                   <FileDown className="w-3.5 h-3.5" />
                 )}
-                PDF
+                {pdfExporting ? 'PDF...' : 'PDF'}
               </button>
 
               <button
@@ -618,10 +1184,27 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               </div>
             )}
 
-            {artifact.type === 'html' && (
+            {artifact.type === 'html' && artifact.isStreaming && (
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+                <div
+                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                    isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
+                  }`}
+                >
+                  {isStreamActive
+                    ? 'Streaming HTML document... Preview renders automatically on completion'
+                    : 'Incomplete HTML document — output stream was interrupted before completion'}
+                </div>
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                  {artifact.content}
+                </pre>
+              </div>
+            )}
+
+            {artifact.type === 'html' && !artifact.isStreaming && (
               <div className={`h-full flex-1 flex flex-col bg-white ${viewportWidthClass}`}>
                 <iframe
-                  key={`html-${reloadNonce}-${artifact.content.length}`}
+                  key={`html-${artifact.id}-${reloadNonce}`}
                   srcDoc={artifact.content}
                   title={artifact.title}
                   sandbox="allow-scripts"
@@ -630,7 +1213,24 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               </div>
             )}
 
-            {artifact.type === 'svg' && (
+            {artifact.type === 'svg' && artifact.isStreaming && (
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+                <div
+                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                    isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
+                  }`}
+                >
+                  {isStreamActive
+                    ? 'Streaming SVG graphic... Preview renders automatically on completion'
+                    : 'Incomplete SVG graphic — output stream was interrupted before completion'}
+                </div>
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                  {artifact.content}
+                </pre>
+              </div>
+            )}
+
+            {artifact.type === 'svg' && !artifact.isStreaming && (
               <div className="w-full h-full flex items-center justify-center p-6 overflow-auto">
                 <div className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   <InlineRenderablePreview
@@ -652,26 +1252,67 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               />
             )}
 
-            {artifact.type === 'document' && (
-              <div
-                data-testid="document-paper-preview"
-                className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-slate-200/70 dark:bg-[#080A0F] flex flex-col items-center"
-              >
-                <div
-                  className={`w-full ${
-                    pageSize === 'a4' ? 'max-w-[794px]' : 'max-w-[816px]'
-                  } flex-1 min-h-[760px] bg-white rounded-sm shadow-lg border border-slate-300/80 dark:border-slate-800 overflow-hidden flex flex-col`}
-                >
-                  <iframe
-                    key={`doc-${pageSize}-${artifact.id}-${artifact.content.length}`}
-                    srcDoc={buildPrintableHtmlDocument(documentExportPayload)}
-                    title={artifact.title}
-                    sandbox=""
-                    className="w-full flex-1 min-h-[760px] border-0 bg-white"
-                  />
+            {artifact.type === 'document' &&
+              !isLatexArtifact &&
+              isHtmlDocumentContent(artifact.content) &&
+              artifact.isStreaming && (
+                <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+                  <div
+                    className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                      isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
+                    }`}
+                  >
+                    {isStreamActive
+                      ? 'Streaming formatted HTML document... Page preview renders automatically on completion'
+                      : 'Incomplete HTML document — output stream was interrupted before completion'}
+                  </div>
+                  <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                    {artifact.content}
+                  </pre>
                 </div>
-              </div>
-            )}
+              )}
+
+            {(artifact.type === 'latex' ||
+              (artifact.type === 'document' &&
+                !(
+                  !isLatexArtifact &&
+                  isHtmlDocumentContent(artifact.content) &&
+                  artifact.isStreaming
+                ))) &&
+              (isLatexArtifact ? (
+                <LatexDocumentSheet
+                  title={artifact.title}
+                  content={artifact.content}
+                  pageSize={pageSize}
+                  isStreaming={artifact.isStreaming}
+                />
+              ) : isHtmlDocumentContent(artifact.content) ? (
+                <div
+                  data-testid="document-paper-preview"
+                  className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-slate-200/70 dark:bg-[#080A0F] flex flex-col items-center"
+                >
+                  <div
+                    className={`w-full ${
+                      pageSize === 'a4' ? 'max-w-[794px]' : 'max-w-[816px]'
+                    } shrink-0 min-h-[760px] bg-white rounded-sm shadow-lg border border-slate-300/80 dark:border-slate-800 overflow-hidden flex flex-col`}
+                  >
+                    <iframe
+                      key={`doc-${pageSize}-${artifact.id}-${reloadNonce}`}
+                      srcDoc={buildPrintableHtmlDocument(documentExportPayload)}
+                      title={artifact.title}
+                      sandbox=""
+                      className="w-full flex-1 min-h-[760px] border-0 bg-white"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <MarkdownDocumentSheet
+                  title={artifact.title}
+                  content={artifact.content}
+                  pageSize={pageSize}
+                  isStreaming={artifact.isStreaming}
+                />
+              ))}
 
             {artifact.type === 'markdown' && (
               <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0D1016]">
