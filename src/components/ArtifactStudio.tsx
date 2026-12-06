@@ -1637,7 +1637,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   ref={iframeRef}
                   src="/preview.html"
                   title={artifact.title}
-                  sandbox="allow-scripts"
+                  sandbox="allow-scripts allow-forms"
                   className="w-full h-full flex-1 border-0"
                 />
               </div>
@@ -1666,7 +1666,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   key={`html-${artifact.id}-${reloadNonce}`}
                   srcDoc={effectiveContent}
                   title={artifact.title}
-                  sandbox="allow-scripts"
+                  sandbox="allow-scripts allow-forms"
                   className="w-full h-full flex-1 border-0"
                 />
               </div>

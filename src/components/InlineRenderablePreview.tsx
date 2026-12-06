@@ -172,7 +172,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
       <iframe
         srcDoc={content}
         title={title}
-        sandbox="allow-scripts"
+        sandbox="allow-scripts allow-forms"
         className={`w-full border-0 bg-white ${compact ? 'h-64' : 'h-full min-h-[320px]'}`}
       />
     );

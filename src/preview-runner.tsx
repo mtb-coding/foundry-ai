@@ -310,6 +310,13 @@ window.addEventListener('error', (event) => {
   postToParent({ type: 'PREVIEW_ERROR', message: event.message || 'Uncaught runtime error' });
 });
 
+// Prevent unhandled native form submissions from reloading /preview.html and wiping the app
+document.addEventListener('submit', (event) => {
+  if (!event.defaultPrevented) {
+    event.preventDefault();
+  }
+});
+
 window.addEventListener('message', (event) => {
   if (event.source !== window.parent) return;
   const data = event.data;
