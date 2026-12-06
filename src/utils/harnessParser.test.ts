@@ -356,7 +356,26 @@ test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_conte
   assert.match(agentWithoutWeb, /\bcompact_context\b/);
   assert.match(agentWithWeb, /Current date: \d{4}-\d{2}-\d{2}\./);
   assert.match(agentWithWeb, /topic="news"/);
+  assert.match(agentWithWeb, /type="document"/);
 });
+
+test('parseAssistantResponse normalizes document and pdf artifact tags to type=document', () => {
+  const raw = `<artifact id="q4-report" type="document" title="Q4 Report" language="markdown">
+# Q4 Report
+Summary body.
+</artifact>
+
+<artifact id="invoice-pdf" type="pdf" title="Invoice">
+# Invoice
+</artifact>`;
+
+  const parsed = parseAssistantResponse(raw);
+  assert.equal(parsed.artifacts.length, 2);
+  assert.equal(parsed.artifacts[0].type, 'document');
+  assert.equal(parsed.artifacts[0].title, 'Q4 Report');
+  assert.equal(parsed.artifacts[1].type, 'document');
+});
+
 
 
 

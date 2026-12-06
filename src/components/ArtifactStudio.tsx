@@ -7,9 +7,12 @@ import {
   Download,
   Eye,
   FileDiff,
+  FileDown,
+  FileText,
   FolderPlus,
   Layers,
   Monitor,
+  Printer,
   RefreshCw,
   Smartphone,
   Tablet,
@@ -20,6 +23,14 @@ import mermaid from 'mermaid';
 import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
 import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes';
+import {
+  buildPrintableHtmlDocument,
+  downloadDocxDocument,
+  downloadPdfDocument,
+  isHtmlDocumentContent,
+  printDocument,
+  type DocumentPageSize,
+} from '../utils/documentExport';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { CodeEditor } from './CodeEditor';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
@@ -160,6 +171,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [viewport, setViewport] = useState<ViewportSize>('desktop');
   const [copied, setCopied] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [pageSize, setPageSize] = useState<DocumentPageSize>('letter');
+  const [exportToast, setExportToast] = useState<'pdf' | 'docx' | null>(null);
   const [sandboxReady, setSandboxReady] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleEntry[]>([]);
@@ -279,6 +292,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       html: 'html',
       svg: 'svg',
       markdown: 'md',
+      document: isHtmlDocumentContent(artifact.content) ? 'html' : 'md',
       mermaid: 'mmd',
       code: artifact.language || 'txt',
     };
@@ -294,6 +308,35 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     a.download = `${artifact.id || 'artifact'}.${ext}`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const isDocumentExportable =
+    artifact.type === 'document' || artifact.type === 'markdown' || artifact.type === 'html';
+
+  const documentExportPayload = {
+    title: artifact.title || 'Document',
+    content: artifact.content,
+    format:
+      artifact.type === 'html' || (artifact.type === 'document' && isHtmlDocumentContent(artifact.content))
+        ? ('html' as const)
+        : ('markdown' as const),
+    pageSize,
+  };
+
+  const handleDownloadPdf = () => {
+    downloadPdfDocument(documentExportPayload);
+    setExportToast('pdf');
+    setTimeout(() => setExportToast((curr) => (curr === 'pdf' ? null : curr)), 1600);
+  };
+
+  const handleDownloadDocx = async () => {
+    await downloadDocxDocument(documentExportPayload);
+    setExportToast('docx');
+    setTimeout(() => setExportToast((curr) => (curr === 'docx' ? null : curr)), 1600);
+  };
+
+  const handlePrint = () => {
+    printDocument(documentExportPayload);
   };
 
   const handleSaveFile = () => {
@@ -452,6 +495,64 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             </button>
           )}
 
+          {isDocumentExportable && !artifact.isStreaming && (
+            <>
+              <select
+                aria-label="Page size"
+                value={pageSize}
+                onChange={(e) => setPageSize(e.target.value as DocumentPageSize)}
+                className="text-xs font-mono bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 text-slate-700 dark:text-slate-300"
+              >
+                <option value="letter">Letter</option>
+                <option value="a4">A4</option>
+              </select>
+
+              <button
+                type="button"
+                data-testid="artifact-print-btn"
+                onClick={handlePrint}
+                aria-label="Print document"
+                title="Print or Save as PDF via browser print"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Print</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="artifact-pdf-btn"
+                onClick={handleDownloadPdf}
+                aria-label="Download PDF"
+                title="Download PDF"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                {exportToast === 'pdf' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                PDF
+              </button>
+
+              <button
+                type="button"
+                data-testid="artifact-docx-btn"
+                onClick={handleDownloadDocx}
+                aria-label="Download Word document"
+                title="Download Word (.docx)"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
+              >
+                {exportToast === 'docx' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5" />
+                )}
+                DOCX
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={handleSaveFile}
@@ -475,6 +576,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             type="button"
             onClick={handleDownload}
             aria-label="Download artifact"
+            title="Download source file"
             className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
@@ -548,6 +650,27 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 theme={theme}
                 onSvgReady={setRenderedMermaidSvg}
               />
+            )}
+
+            {artifact.type === 'document' && (
+              <div
+                data-testid="document-paper-preview"
+                className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-slate-200/70 dark:bg-[#080A0F] flex flex-col items-center"
+              >
+                <div
+                  className={`w-full ${
+                    pageSize === 'a4' ? 'max-w-[794px]' : 'max-w-[816px]'
+                  } flex-1 min-h-[760px] bg-white rounded-sm shadow-lg border border-slate-300/80 dark:border-slate-800 overflow-hidden flex flex-col`}
+                >
+                  <iframe
+                    key={`doc-${pageSize}-${artifact.id}-${artifact.content.length}`}
+                    srcDoc={buildPrintableHtmlDocument(documentExportPayload)}
+                    title={artifact.title}
+                    sandbox=""
+                    className="w-full flex-1 min-h-[760px] border-0 bg-white"
+                  />
+                </div>
+              </div>
             )}
 
             {artifact.type === 'markdown' && (

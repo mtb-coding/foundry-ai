@@ -8,14 +8,17 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Copy,
   Database,
   FileCode2,
   FileDiff,
+  FileDown,
   FileText,
   GitBranch,
   Layers,
   Pencil,
   Play,
+  Printer,
   Quote,
   RotateCcw,
   StopCircle,
@@ -32,6 +35,12 @@ import type {
 } from '../types/harness';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { normalizeQuotedText } from '../utils/messageQuotes';
+import {
+  downloadDocxDocument,
+  downloadPdfDocument,
+  isHtmlDocumentContent,
+  printDocument,
+} from '../utils/documentExport';
 import { formatBytes } from '../utils/workspaceTree';
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -255,6 +264,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   const [ragExpanded, setRagExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(message.content);
+  const [copiedReply, setCopiedReply] = useState(false);
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string;
     top: number;
@@ -650,8 +660,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             const art = seg.artifact;
             const isActive = activeArtifactId === art.id;
             const lineCount = art.content.split('\n').length;
+            const isDocArtifact =
+              art.type === 'document' || art.type === 'markdown' || art.type === 'html';
             const showInlineArtifact =
               !art.isStreaming && (art.type === 'svg' || art.type === 'mermaid');
+            const docExportInput = {
+              title: art.title || 'Document',
+              content: art.content,
+              format:
+                art.type === 'html' ||
+                (art.type === 'document' && isHtmlDocumentContent(art.content))
+                  ? ('html' as const)
+                  : ('markdown' as const),
+            };
 
             return (
               <div
@@ -662,31 +683,71 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13161E] hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => onOpenArtifact(art)}
-                  className="w-full text-left flex items-center justify-between gap-3 p-3.5"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
+                <div className="flex items-center justify-between gap-2 p-3.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenArtifact(art)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                  >
                     <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1B202C] border border-slate-200 dark:border-slate-700/80 flex items-center justify-center shrink-0">
-                      <Layers className="w-4 h-4 text-blue-500" />
+                      {art.type === 'document' || art.type === 'markdown' ? (
+                        <FileText className="w-4 h-4 text-blue-500" />
+                      ) : (
+                        <Layers className="w-4 h-4 text-blue-500" />
+                      )}
                     </div>
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                         {art.title}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 font-mono tabular-nums">
-                        <span>{art.type === 'react' ? 'React Component' : art.type.toUpperCase()}</span>
+                        <span>
+                          {art.type === 'react'
+                            ? 'React Component'
+                            : art.type === 'document'
+                            ? 'Printable Document'
+                            : art.type.toUpperCase()}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>{art.isStreaming ? 'Streaming...' : `${lineCount} lines`}</span>
                       </div>
                     </div>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isDocArtifact && !art.isStreaming && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => printDocument(docExportInput)}
+                          aria-label={`Print ${art.title}`}
+                          title="Print document"
+                          className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => downloadPdfDocument(docExportInput)}
+                          aria-label={`Download ${art.title} as PDF`}
+                          title="Download PDF"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1A1F2B] text-slate-700 dark:text-slate-200 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                        >
+                          <FileDown className="w-3 h-3" />
+                          PDF
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenArtifact(art)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:opacity-80 whitespace-nowrap shrink-0 pl-1"
+                    >
+                      {isActive ? 'Viewing' : 'Open Studio'}
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
-                    {isActive ? 'Viewing' : 'Open Studio'}
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </span>
-                </button>
+                </div>
 
                 {showInlineArtifact && (
                   <div className="border-t border-slate-200 dark:border-slate-800">
@@ -985,6 +1046,61 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 </div>
               )}
             </div>
+          </div>
+        );
+      })()}
+      {!isStreaming && (() => {
+        const plainProse = parsed.segments
+          .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
+          .map((s) => s.text)
+          .join('\n\n')
+          .trim();
+        if (!plainProse) return null;
+        const firstHeading = plainProse.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+        const exportTitle = firstHeading || `${message.model || 'Foundry'} Response`;
+        const replyDoc = { title: exportTitle, content: plainProse, format: 'markdown' as const };
+        return (
+          <div className="flex items-center gap-2.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText(plainProse).catch(() => {});
+                setCopiedReply(true);
+                setTimeout(() => setCopiedReply(false), 1500);
+              }}
+              aria-label="Copy response"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+              {copiedReply ? 'Copied' : 'Copy'}
+            </button>
+            <button
+              type="button"
+              onClick={() => printDocument(replyDoc)}
+              aria-label="Print response"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <Printer className="w-3 h-3" />
+              Print
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadPdfDocument(replyDoc)}
+              aria-label="Download response as PDF"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <FileDown className="w-3 h-3" />
+              PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadDocxDocument(replyDoc)}
+              aria-label="Download response as Word document"
+              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <FileText className="w-3 h-3" />
+              DOCX
+            </button>
           </div>
         );
       })()}

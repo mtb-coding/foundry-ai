@@ -58,6 +58,16 @@ export function normalizeArtifactType(rawType?: string, language?: string): Arti
   if (t.includes('mermaid') || lang === 'mermaid') {
     return 'mermaid';
   }
+  if (
+    t === 'document' ||
+    t === 'doc' ||
+    t === 'pdf' ||
+    t === 'docx' ||
+    t === 'report' ||
+    t === 'paper'
+  ) {
+    return 'document';
+  }
   if (t.includes('markdown') || t === 'md' || lang === 'markdown' || lang === 'md') {
     return 'markdown';
   }
@@ -450,7 +460,8 @@ Supported artifact types:
 - type="html" (standalone HTML/CSS/JS document)
 - type="svg" (standalone SVG graphic)
 - type="mermaid" (Mermaid diagram syntax rendered to SVG)
-- type="markdown" (structured document)
+- type="document" (downloadable & printable document—reports, proposals, resumes, invoices, memos, briefs, guides—previewed as a formatted page with one-click Print, PDF, and Word DOCX export; write clean structured Markdown with headings, tables, and lists, or standalone HTML/CSS for custom layouts)
+- type="markdown" (structured markdown notes, also exportable to Print/PDF/DOCX)
 
 When creating a NEW file in the workspace, use:
 <foundry_file path="src/path/to/file.tsx">

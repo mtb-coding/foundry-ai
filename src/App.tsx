@@ -78,6 +78,7 @@ import {
 } from './utils/workspaceApi';
 import { fetchUrlAsMarkdown, searchWeb } from './utils/webApi';
 import { appendUniqueQuote } from './utils/messageQuotes';
+import { isHtmlDocumentContent } from './utils/documentExport';
 import { classifyStreamError } from './utils/streamInterruption';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
@@ -1752,6 +1753,10 @@ export default function App() {
         ? 'mmd'
         : art.type === 'markdown'
         ? 'md'
+        : art.type === 'document'
+        ? isHtmlDocumentContent(art.content)
+          ? 'html'
+          : 'md'
         : art.language || 'txt';
     const path = `src/artifacts/${art.id}.${ext}`;
     handleUpsertFile(path, art.content, 'model');

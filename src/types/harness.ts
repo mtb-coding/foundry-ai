@@ -1,4 +1,4 @@
-export type ArtifactType = 'react' | 'html' | 'svg' | 'markdown' | 'code' | 'mermaid';
+export type ArtifactType = 'react' | 'html' | 'svg' | 'markdown' | 'document' | 'code' | 'mermaid';
 
 export interface ParsedArtifact {
   id: string;

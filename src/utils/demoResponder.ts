@@ -447,9 +447,45 @@ export async function streamDemoResponse(params: {
   const steps: AgentToolStep[] = [];
   let fullResponse = '';
 
+function buildPrintableDocumentDemo(): string {
+  return `I've created a print-ready **Project Proposal Document** in Artifact Studio. Use the toolbar buttons to switch between **Letter / A4**, **Print**, or download it directly as a **PDF** or **Word (.docx)** file.
+
+<artifact id="local-ai-proposal" type="document" title="Local AI Rollout Proposal" language="markdown">
+# Local AI Engineering Rollout Proposal
+
+> **Executive Summary:** Deploying local Ollama inference across engineering workstations eliminates recurring per-token API spend, keeps proprietary source code on-device, and enables offline coding workflows with predictable latency.
+
+## 1. Objectives & Scope
+
+This proposal outlines a 6-week phased rollout of **Foundry** paired with local Ollama models for a 25-engineer software team.
+
+- **Zero External Code Egress:** All code indexing, embeddings, and completions execute strictly on local hardware.
+- **Standardized Model Tiering:** Fast 7B–14B models for autocomplete and quick edits; 32B+ models for architectural refactoring.
+- **Reproducible Tooling:** Single-script workspace setup with shared prompt conventions and persistent project memory.
+
+## 2. Rollout Schedule & Budget
+
+| Phase | Timeline | Key Deliverables | Estimated Cost |
+| --- | --- | --- | --- |
+| Phase 1: Pilot | Weeks 1–2 | 5 workstations, local model benchmarks, security sign-off | $0 (existing hardware) |
+| Phase 2: Team Onboarding | Weeks 3–4 | Workspace templates, embedding index setup, team training | $1,200 (internal workshops) |
+| Phase 3: Production | Weeks 5–6 | Full 25-seat rollout, telemetry-free local CI hooks | $0 recurring |
+
+## 3. Recommended Hardware Baseline
+
+1. **Standard Seat (14B Q4_K_M):** 16 GB unified memory or 12 GB discrete VRAM (~45–65 tok/s).
+2. **Power Seat (32B Q4_K_M):** 32 GB unified memory or 24 GB VRAM (~28–40 tok/s).
+3. **Embeddings:** \`nomic-embed-text\` (~275 MB RAM, sub-20ms query latency).
+
+---
+
+*Prepared for Engineering Leadership · Ready for Print, PDF, and DOCX export.*
+</artifact>`;
+}
+
   const hasKanban = Boolean(workspaceFiles['src/types/kanban.ts']) || messages.some((m) => m.content.includes('sprint-kanban'));
   const isBuildOrRefineIntent =
-    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|svg|logo|icon|vector|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor)\b/i.test(
+    /\b(build|create|make|generate|design|app|component|ui|page|dashboard|kanban|sprint|board|synth|sequencer|audio|mermaid|diagram|architecture|svg|logo|icon|vector|patch|edit|refine|spacing|filter|shortcut|mobile|fix|review|refactor|pdf|document|report|proposal|resume|invoice|memo|docx|printable)\b/i.test(
       lower
     );
 
@@ -539,6 +575,10 @@ export interface KanbanTask {
       )
       .join('\n');
     fullResponse = `Using semantic context retrieved via **${ragModel || 'embedding model'}**, here are the most relevant sections in your workspace:\n\n${refs}\n\nWhen connected to your local Ollama server, these exact code chunks are automatically injected into the model's context window so it answers accurately without guessing.`;
+  } else if (
+    /\b(pdf|docx|word doc|printable|document|proposal|report|resume|invoice|memo)\b/i.test(lower)
+  ) {
+    fullResponse = buildPrintableDocumentDemo();
   } else if (lower.includes('svg') || lower.includes('logo') || lower.includes('vector') || lower.includes('icon')) {
     fullResponse = buildSvgLogoDemo();
   } else if (lower.includes('mermaid') || lower.includes('diagram') || lower.includes('architecture')) {
