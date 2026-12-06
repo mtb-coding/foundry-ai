@@ -264,6 +264,8 @@ export type RoutineCadence = 'hourly' | 'daily' | 'weekly';
 
 export type RoutineOfflinePolicy = 'queue' | 'skip';
 
+export type RoutineWorkspaceScope = 'none' | 'session' | 'all_readonly';
+
 export interface Routine {
   id: string;
   name: string;
@@ -279,6 +281,10 @@ export interface Routine {
   model?: string;
   enabled: boolean;
   offlinePolicy: RoutineOfflinePolicy;
+  /** Controls whether the routine can inspect session workspace files. */
+  workspaceScope: RoutineWorkspaceScope;
+  /** Target session ID when workspaceScope === 'session'. */
+  workspaceSessionId?: string;
   createdAt: number;
   updatedAt: number;
   lastRunAt?: number;

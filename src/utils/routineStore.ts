@@ -3,6 +3,9 @@ import type {
   RoutineCadence,
   RoutineOfflinePolicy,
   RoutineRun,
+  RoutineWorkspaceScope,
+  StudioSession,
+  WorkspaceFile,
 } from '../types/harness';
 
 export const ROUTINES_STORAGE_KEY = 'foundry_routines_v1';
@@ -31,6 +34,8 @@ export interface RoutineInput {
   model?: string;
   enabled?: boolean;
   offlinePolicy?: RoutineOfflinePolicy;
+  workspaceScope?: RoutineWorkspaceScope;
+  workspaceSessionId?: string;
   source?: 'user' | 'model';
 }
 
@@ -55,6 +60,158 @@ export function normalizeOfflinePolicy(value: unknown): RoutineOfflinePolicy {
     .toLowerCase();
   if (clean === 'skip' || clean === 'cancel' || clean === 'cancelled') return 'skip';
   return 'queue';
+}
+
+export function normalizeWorkspaceScope(value: unknown): RoutineWorkspaceScope {
+  const clean = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (
+    clean === 'all_readonly' ||
+    clean === 'all_read_only' ||
+    clean === 'all' ||
+    clean === 'all_sessions' ||
+    clean === 'readonly' ||
+    clean === 'read_only'
+  ) {
+    return 'all_readonly';
+  }
+  if (clean === 'session' || clean === 'specific' || clean === 'specific_session' || clean === 'linked') {
+    return 'session';
+  }
+  return 'none';
+}
+
+export function formatRoutineWorkspaceScope(
+  routine: Pick<Routine, 'workspaceScope' | 'workspaceSessionId'>,
+  sessions: Array<Pick<StudioSession, 'id' | 'title'>> = []
+): string {
+  const scope = normalizeWorkspaceScope(routine.workspaceScope);
+  if (scope === 'all_readonly') {
+    return 'All sessions (read-only)';
+  }
+  if (scope === 'session') {
+    if (!routine.workspaceSessionId) return 'Linked session (not selected)';
+    const matched = sessions.find((s) => s.id === routine.workspaceSessionId);
+    return matched ? `Session: ${matched.title}` : 'Linked session (missing)';
+  }
+  return 'No workspace access';
+}
+
+function slugifySessionTitle(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return slug || 'session';
+}
+
+export interface ResolvedRoutineWorkspace {
+  scope: RoutineWorkspaceScope;
+  files: Record<string, WorkspaceFile>;
+  readOnly: boolean;
+  accessDisabled: boolean;
+  linkedSessionId?: string;
+  linkedSessionTitle?: string;
+  sessionCount: number;
+  fileCount: number;
+  /** Human-readable & model-readable summary of workspace access. */
+  scopeNote: string;
+}
+
+/**
+ * Resolves the workspace files and permissions exposed to a routine at execution time.
+ */
+export function resolveRoutineWorkspace(
+  routine: Pick<Routine, 'workspaceScope' | 'workspaceSessionId'>,
+  sessions: Array<Pick<StudioSession, 'id' | 'title' | 'updatedAt' | 'files'>>
+): ResolvedRoutineWorkspace {
+  const scope = normalizeWorkspaceScope(routine.workspaceScope);
+
+  if (scope === 'none') {
+    return {
+      scope: 'none',
+      files: {},
+      readOnly: true,
+      accessDisabled: true,
+      sessionCount: 0,
+      fileCount: 0,
+      scopeNote:
+        'Workspace access is disabled for this routine (isolated from chat session workspaces).',
+    };
+  }
+
+  if (scope === 'session') {
+    const target = routine.workspaceSessionId?.trim();
+    const matched = target
+      ? sessions.find((s) => s.id === target) ||
+        sessions.find((s) => s.title.toLowerCase() === target.toLowerCase())
+      : undefined;
+    if (!matched) {
+      return {
+        scope: 'session',
+        files: {},
+        readOnly: true,
+        accessDisabled: false,
+        sessionCount: 0,
+        fileCount: 0,
+        scopeNote:
+          'This routine is linked to a chat session that no longer exists (0 files available).',
+      };
+    }
+    const files: Record<string, WorkspaceFile> = { ...matched.files };
+    const fileCount = Object.keys(files).length;
+    return {
+      scope: 'session',
+      files,
+      readOnly: false,
+      accessDisabled: false,
+      linkedSessionId: matched.id,
+      linkedSessionTitle: matched.title,
+      sessionCount: 1,
+      fileCount,
+      scopeNote: `Workspace access is linked to session "${matched.title}" (${matched.id}) with ${fileCount} file${fileCount === 1 ? '' : 's'}. You can inspect files with list_files, find_files, search_code, and read_file, or update files in this session with write_file / patch_file.`,
+    };
+  }
+
+  // scope === 'all_readonly'
+  const sortedSessions = [...sessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const files: Record<string, WorkspaceFile> = {};
+  const sessionLines: string[] = [];
+  let sessionsWithFiles = 0;
+
+  for (const session of sortedSessions) {
+    const entries = Object.entries(session.files || {});
+    const shortId = session.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'sess';
+    const prefix = `sessions/${slugifySessionTitle(session.title)}__${shortId}`;
+    if (entries.length > 0) sessionsWithFiles += 1;
+    sessionLines.push(`- ${prefix}/  ("${session.title}", ${entries.length} file${entries.length === 1 ? '' : 's'})`);
+    for (const [rawPath, file] of entries) {
+      const cleanPath = rawPath.replace(/^\/+/, '');
+      const virtualPath = `${prefix}/${cleanPath}`;
+      files[virtualPath] = {
+        ...file,
+        path: virtualPath,
+      };
+    }
+  }
+
+  const fileCount = Object.keys(files).length;
+  const sessionIndex =
+    sessionLines.length > 0
+      ? `\nSession workspace directories:\n${sessionLines.join('\n')}`
+      : '';
+  return {
+    scope: 'all_readonly',
+    files,
+    readOnly: true,
+    accessDisabled: false,
+    sessionCount: sortedSessions.length,
+    fileCount,
+    scopeNote: `Read-only workspace access across ALL ${sortedSessions.length} session${sortedSessions.length === 1 ? '' : 's'} (${sessionsWithFiles} with files, ${fileCount} total file${fileCount === 1 ? '' : 's'}). Files are namespaced under sessions/<session-slug>__<id>/<path>. Use list_files, find_files, search_code, and read_file to search and inspect files. File writes and deletions are disabled.${sessionIndex}`,
+  };
 }
 
 export function parseDayOfWeek(value: unknown, fallback = 1): number {
@@ -174,6 +331,9 @@ export function upsertRoutineEntry(
   const minute = clampInt(input.minute, 0, 59, 0);
   const dayOfWeek = parseDayOfWeek(input.dayOfWeek, 1);
   const offlinePolicy = normalizeOfflinePolicy(input.offlinePolicy);
+  const workspaceScope = normalizeWorkspaceScope(input.workspaceScope);
+  const workspaceSessionId =
+    workspaceScope === 'session' ? input.workspaceSessionId?.trim() || undefined : undefined;
   const model = input.model?.trim() || undefined;
 
   const existingIdx = input.id ? routines.findIndex((r) => r.id === input.id) : -1;
@@ -193,6 +353,8 @@ export function upsertRoutineEntry(
         model,
         enabled: input.enabled ?? existing.enabled,
         offlinePolicy,
+        workspaceScope,
+        workspaceSessionId,
         updatedAt: now,
         nextRunAt,
       }
@@ -207,6 +369,8 @@ export function upsertRoutineEntry(
         model,
         enabled: input.enabled !== false,
         offlinePolicy,
+        workspaceScope,
+        workspaceSessionId,
         createdAt: now,
         updatedAt: now,
         nextRunAt,
@@ -247,6 +411,16 @@ export function patchRoutineEntry(
     patch.offlinePolicy !== undefined
       ? normalizeOfflinePolicy(patch.offlinePolicy)
       : existing.offlinePolicy;
+  const workspaceScope =
+    patch.workspaceScope !== undefined
+      ? normalizeWorkspaceScope(patch.workspaceScope)
+      : normalizeWorkspaceScope(existing.workspaceScope);
+  const workspaceSessionId =
+    workspaceScope === 'session'
+      ? patch.workspaceSessionId !== undefined
+        ? patch.workspaceSessionId.trim() || undefined
+        : existing.workspaceSessionId
+      : undefined;
   const model = patch.model !== undefined ? patch.model.trim() || undefined : existing.model;
   const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : existing.enabled;
 
@@ -268,6 +442,8 @@ export function patchRoutineEntry(
     model,
     enabled,
     offlinePolicy,
+    workspaceScope,
+    workspaceSessionId,
     updatedAt: now,
     nextRunAt: scheduleChanged
       ? computeNextRunAt({ cadence, hour, minute, dayOfWeek }, now)
@@ -370,6 +546,7 @@ export function loadRoutines(storage?: Pick<Storage, 'getItem'>): Routine[] {
         const hour = clampInt(item.hour, 0, 23, 9);
         const minute = clampInt(item.minute, 0, 59, 0);
         const dayOfWeek = parseDayOfWeek(item.dayOfWeek, 1);
+        const workspaceScope = normalizeWorkspaceScope(item.workspaceScope);
         return {
           ...item,
           cadence,
@@ -377,6 +554,11 @@ export function loadRoutines(storage?: Pick<Storage, 'getItem'>): Routine[] {
           minute,
           dayOfWeek,
           offlinePolicy: normalizeOfflinePolicy(item.offlinePolicy),
+          workspaceScope,
+          workspaceSessionId:
+            workspaceScope === 'session' && typeof item.workspaceSessionId === 'string'
+              ? item.workspaceSessionId
+              : undefined,
           enabled: item.enabled !== false,
           nextRunAt:
             typeof item.nextRunAt === 'number' && Number.isFinite(item.nextRunAt)

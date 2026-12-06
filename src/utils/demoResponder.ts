@@ -468,15 +468,38 @@ function extractRoutineNameFromPrompt(prompt: string, fallback = 'Scheduled Rout
   return fallback;
 }
 
-export function buildDemoRoutineOutput(routine: Pick<Routine, 'name' | 'prompt'>, model: string): string {
+export function buildDemoRoutineOutput(
+  routine: Pick<Routine, 'name' | 'prompt'>,
+  model: string,
+  workspaceInfo?: {
+    scopeLabel: string;
+    filePaths: string[];
+    readOnly: boolean;
+    accessDisabled: boolean;
+  }
+): string {
   const timestamp = new Date().toLocaleString();
+  const wsSection = workspaceInfo
+    ? workspaceInfo.accessDisabled
+      ? `- **Workspace Access:** Isolated (no session workspace files exposed).`
+      : `- **Workspace Access:** ${workspaceInfo.scopeLabel} (${workspaceInfo.filePaths.length} accessible ${
+          workspaceInfo.filePaths.length === 1 ? 'file' : 'files'
+        }${workspaceInfo.readOnly ? ', read-only' : ''}).${
+          workspaceInfo.filePaths.length > 0
+            ? `\n- **Sample Files Visible to Workspace Search:** ${workspaceInfo.filePaths
+                .slice(0, 6)
+                .map((p) => `\`${p}\``)
+                .join(', ')}${workspaceInfo.filePaths.length > 6 ? ` (+${workspaceInfo.filePaths.length - 6} more)` : ''}`
+            : ''
+        }`
+    : '';
   return `### ${routine.name}
 
 *Simulated Demo Mode run · ${model} · ${timestamp}*
 
 **Routine Prompt:** ${routine.prompt}
 
-- **Status:** Executed successfully in Demo Mode.
+- **Status:** Executed successfully in Demo Mode.${wsSection ? `\n${wsSection}` : ''}
 - **Summary:** When connected to a live local Ollama server, Foundry sends this prompt directly to \`${model}\` on schedule and saves the full model response right here in your Routine Run History.
 - **Next Steps:** Review or tweak the schedule anytime from the **Routines** panel, or click **Open in Chat** to continue interactively.`;
 }
@@ -685,6 +708,14 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
       if (/\b(resume|enable)\b/i.test(lower)) args.enabled = true;
       if (/\b(skip|cancel if offline)\b/i.test(lower)) args.offline_policy = 'skip';
       if (/\bqueue\b/i.test(lower)) args.offline_policy = 'queue';
+      if (/\b(all sessions|read[- ]?only)\b/i.test(lower)) {
+        args.workspace_scope = 'all_readonly';
+      } else if (/\b(this session|current session|linked session|link to this)\b/i.test(lower)) {
+        args.workspace_scope = 'session';
+        args.workspace_session_id = 'current';
+      } else if (/\b(no workspace|isolated|disable workspace)\b/i.test(lower)) {
+        args.workspace_scope = 'none';
+      }
       const res = await runDemoTool('routine_update', args);
       fullResponse =
         res.status === 'completed'
@@ -708,6 +739,11 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
       const taskMatch = prompt.match(/\bto\s+(.+)$/i);
       const routinePrompt = (taskMatch?.[1] || prompt).trim();
       const offlinePolicy = /\b(skip|cancel if offline)\b/i.test(lower) ? 'skip' : 'queue';
+      const workspaceScope = /\b(all sessions|read[- ]?only)\b/i.test(lower)
+        ? 'all_readonly'
+        : /\b(this session|current session|linked session|link to this)\b/i.test(lower)
+        ? 'session'
+        : 'none';
 
       const args: Record<string, unknown> = {
         name,
@@ -717,6 +753,8 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
         minute: time.minute ?? 0,
         ...(dayMatch ? { day_of_week: parseDayOfWeek(dayMatch[1], 1) } : {}),
         offline_policy: offlinePolicy,
+        workspace_scope: workspaceScope,
+        ...(workspaceScope === 'session' ? { workspace_session_id: 'current' } : {}),
       };
       const res = await runDemoTool('routine_create', args);
       fullResponse =

@@ -399,6 +399,19 @@ test('parseAssistantResponse normalizes latex/tex artifacts and system prompt re
   assert.match(prompt, /\\documentclass/);
 });
 
+test('system prompt documents extended search_code options for all models and gates find_files to routines', () => {
+  const chatPrompt = buildHarnessSystemPrompt('standard', '', {}, true);
+  assert.match(chatPrompt, /search_code \(supports query\/regex, path_filter, case_sensitive, and max_results\)/);
+  assert.doesNotMatch(chatPrompt, /\bfind_files\b/);
+
+  const routinePrompt = buildHarnessSystemPrompt('standard', '', {}, true, {
+    findFilesToolEnabled: true,
+    workspaceReadOnly: true,
+  });
+  assert.match(routinePrompt, /\bfind_files\b/);
+  assert.match(routinePrompt, /search_code \(supports query\/regex, path_filter, case_sensitive, and max_results\)/);
+});
+
 
 
 

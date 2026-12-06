@@ -109,9 +109,11 @@ import {
   computeNextRunAt,
   deleteRoutineEntry,
   evaluateDueRoutines,
+  formatRoutineWorkspaceScope,
   loadRoutineRuns,
   loadRoutines,
   patchRoutineEntry,
+  resolveRoutineWorkspace,
   saveRoutineRuns,
   saveRoutines,
   updateRoutineRun,
@@ -290,6 +292,8 @@ export default function App() {
     () => sessions.find((s) => s.id === activeSessionId) || sessions[0],
     [sessions, activeSessionId]
   );
+  const sessionsRef = useRef<StudioSession[]>(sessions);
+  sessionsRef.current = sessions;
 
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -756,11 +760,32 @@ export default function App() {
     );
   }, []);
 
+  const resolveRoutineSessionTarget = useCallback((rawSessionId?: string): string | undefined => {
+    const clean = rawSessionId?.trim();
+    if (!clean) return undefined;
+    if (clean.toLowerCase() === 'current' || clean.toLowerCase() === 'active') {
+      return activeSessionRef.current.id;
+    }
+    const exactId = sessionsRef.current.find((s) => s.id === clean);
+    if (exactId) return exactId.id;
+    const byTitle =
+      sessionsRef.current.find((s) => s.title.toLowerCase() === clean.toLowerCase()) ||
+      sessionsRef.current.find((s) => s.title.toLowerCase().includes(clean.toLowerCase()));
+    return byTitle ? byTitle.id : clean;
+  }, []);
+
   const routineActions = useMemo(
     () => ({
       list: () => routinesRef.current,
       create: (input: RoutineInput) => {
-        const res = upsertRoutineEntry(routinesRef.current, input);
+        const normalizedInput: RoutineInput = {
+          ...input,
+          workspaceSessionId:
+            input.workspaceScope === 'session'
+              ? resolveRoutineSessionTarget(input.workspaceSessionId) || activeSessionRef.current.id
+              : undefined,
+        };
+        const res = upsertRoutineEntry(routinesRef.current, normalizedInput);
         if (res.saved) {
           routinesRef.current = res.routines;
           setRoutines(res.routines);
@@ -768,7 +793,13 @@ export default function App() {
         return { saved: res.saved, error: res.error };
       },
       update: (target: string, patch: Partial<Omit<RoutineInput, 'id'>>) => {
-        const res = patchRoutineEntry(routinesRef.current, target, patch);
+        const normalizedPatch: Partial<Omit<RoutineInput, 'id'>> = {
+          ...patch,
+          ...(patch.workspaceSessionId !== undefined
+            ? { workspaceSessionId: resolveRoutineSessionTarget(patch.workspaceSessionId) }
+            : {}),
+        };
+        const res = patchRoutineEntry(routinesRef.current, target, normalizedPatch);
         if (res.updated) {
           routinesRef.current = res.routines;
           setRoutines(res.routines);
@@ -784,7 +815,7 @@ export default function App() {
         return { deleted: res.deleted };
       },
     }),
-    []
+    [resolveRoutineSessionTarget]
   );
 
   const handleSaveRoutineFromView = useCallback((input: RoutineInput): Routine | null => {
@@ -954,9 +985,17 @@ export default function App() {
       setRoutines(nextList);
 
       try {
+        const resolvedWs = resolveRoutineWorkspace(routine, sessionsRef.current);
+        const scopeLabel = formatRoutineWorkspaceScope(routine, sessionsRef.current);
+
         if (settings.demoMode) {
           await new Promise((r) => setTimeout(r, 240));
-          const output = buildDemoRoutineOutput(routine, targetModel);
+          const output = buildDemoRoutineOutput(routine, targetModel, {
+            scopeLabel,
+            filePaths: Object.keys(resolvedWs.files).sort(),
+            readOnly: resolvedWs.readOnly,
+            accessDisabled: resolvedWs.accessDisabled,
+          });
           setRoutineRuns((prev) =>
             updateRoutineRun(prev, runId, {
               status: 'completed',
@@ -974,21 +1013,83 @@ export default function App() {
           };
           const routinePromptOptions = {
             memories: memoriesRef.current,
-            sessionId: activeSessionRef.current.id,
+            sessionId: resolvedWs.linkedSessionId || activeSessionRef.current.id,
             memoryEnabled: settings.memoryEnabled,
             webToolsEnabled: settings.webToolsEnabled,
             compactionToolEnabled: false,
             routinesToolEnabled: false,
+            workspaceReadOnly: resolvedWs.readOnly,
+            workspaceAccessDisabled: resolvedWs.accessDisabled,
+            findFilesToolEnabled: !resolvedWs.accessDisabled,
+            runCommandEnabled: false,
+            workspaceScopeNote: resolvedWs.scopeNote,
             profileName: activeProfile.name,
             profileInstructions: activeProfile.instructions,
           };
 
-          if (settings.agentMode && settings.webToolsEnabled) {
+          const shouldUseAgentLoop =
+            settings.agentMode &&
+            (!resolvedWs.accessDisabled || settings.webToolsEnabled || settings.memoryEnabled);
+
+          if (shouldUseAgentLoop) {
+            const linkedSessionId = resolvedWs.linkedSessionId;
+            const handleRoutineUpsertFile = (
+              filePath: string,
+              content: string,
+              previousContent?: string
+            ) => {
+              if (resolvedWs.readOnly || !linkedSessionId) return;
+              const clean = normalizeFilePath(filePath);
+              if (!clean) return;
+              setSessions((prev) =>
+                prev.map((sess) => {
+                  if (sess.id !== linkedSessionId) return sess;
+                  const existing = sess.files[clean];
+                  const nextFile: WorkspaceFile = {
+                    path: clean,
+                    content,
+                    language: inferLanguageFromPath(clean),
+                    updatedAt: Date.now(),
+                    createdBy: 'model',
+                    previousContent:
+                      previousContent !== undefined ? previousContent : existing?.content,
+                  };
+                  return {
+                    ...sess,
+                    updatedAt: Date.now(),
+                    files: { ...sess.files, [clean]: nextFile },
+                  };
+                })
+              );
+            };
+
+            const handleRoutineDeleteFile = (filePath: string) => {
+              if (resolvedWs.readOnly || !linkedSessionId) return;
+              const clean = normalizeFilePath(filePath);
+              if (!clean) return;
+              setSessions((prev) =>
+                prev.map((sess) => {
+                  if (sess.id !== linkedSessionId || !sess.files[clean]) return sess;
+                  const nextFiles = { ...sess.files };
+                  delete nextFiles[clean];
+                  return {
+                    ...sess,
+                    updatedAt: Date.now(),
+                    files: nextFiles,
+                  };
+                })
+              );
+            };
+
             const res = await runLiveOllamaAgentLoop({
               model: targetModel,
               messages: [routineMsg],
               settings,
-              workspaceFiles: {},
+              workspaceFiles: resolvedWs.files,
+              workspaceReadOnly: resolvedWs.readOnly,
+              workspaceAccessDisabled: resolvedWs.accessDisabled,
+              enableFindFiles: !resolvedWs.accessDisabled,
+              disableRunCommand: true,
               promptOptions: routinePromptOptions,
               signal: controller.signal,
               onUpdate: (accumulated) => {
@@ -998,18 +1099,21 @@ export default function App() {
                   );
                 }
               },
-              onUpsertFile: () => {},
+              onUpsertFile: handleRoutineUpsertFile,
+              onDeleteFile: handleRoutineDeleteFile,
               execCommand: async () => ({
                 exitCode: 1,
                 stdout: '',
                 stderr: 'Shell commands are disabled during background routines.',
               }),
               memoryActions: settings.memoryEnabled ? memoryActions : undefined,
-              webActions: {
-                search: (q, maxResults, options) =>
-                  searchWeb(q, maxResults, controller.signal, options),
-                fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
-              },
+              webActions: settings.webToolsEnabled
+                ? {
+                    search: (q, maxResults, options) =>
+                      searchWeb(q, maxResults, controller.signal, options),
+                    fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
+                  }
+                : undefined,
             });
             setRoutineRuns((prev) =>
               updateRoutineRun(prev, runId, {
@@ -1023,7 +1127,7 @@ export default function App() {
               model: targetModel,
               messages: [routineMsg],
               settings,
-              workspaceFiles: {},
+              workspaceFiles: resolvedWs.files,
               promptOptions: routinePromptOptions,
               signal: controller.signal,
               onChunk: (accumulated) => {
@@ -2761,6 +2865,12 @@ export default function App() {
             runningRoutineIds={runningRoutineIds}
             models={chatModels}
             activeModel={activeModel}
+            sessions={sessions.map((s) => ({
+              id: s.id,
+              title: s.title,
+              fileCount: Object.keys(s.files).length,
+            }))}
+            activeSessionId={activeSession.id}
             demoMode={settings.demoMode}
             ollamaOnline={connectionStatus.ok}
             checkingConnection={connectionStatus.checking}
@@ -2905,7 +3015,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 border-t border-slate-200/70 dark:border-slate-800/70 bg-[#F8FAFC] dark:bg-[#0B0D11]">
+            <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 bg-[#F8FAFC] dark:bg-[#0B0D11]">
               <div className="max-w-3xl mx-auto space-y-2">
                 {settings.demoMode && (
                   <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-amber-500/25 bg-amber-500/8 text-xs text-amber-700 dark:text-amber-300">
@@ -2923,31 +3033,18 @@ export default function App() {
                 )}
 
                 {activeSession.messages.length > 0 && (
-                  <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span className="tabular-nums truncate">
-                        Context ~{contextPlan.estimatedTokens.toLocaleString()} / {Math.round(settings.numCtx / 1024)}K tokens
-                      </span>
-                      {settings.memoryEnabled && activeSessionMemories.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setMemoryOpen(true)}
-                          className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-                        >
-                          <Brain className="w-3 h-3" />
-                          {activeSessionMemories.length} {activeSessionMemories.length === 1 ? 'memory' : 'memories'}
-                        </button>
-                      )}
-                    </div>
-                    {contextPlan.messagesToCompact.length > 0 && (
+                  <div className="flex items-center gap-3 px-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    <span className="tabular-nums truncate">
+                      Context ~{contextPlan.estimatedTokens.toLocaleString()} / {Math.round(settings.numCtx / 1024)}K tokens
+                    </span>
+                    {settings.memoryEnabled && activeSessionMemories.length > 0 && (
                       <button
                         type="button"
-                        disabled={isStreaming || compacting}
-                        onClick={handleCompactContext}
-                        className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-500 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        onClick={() => setMemoryOpen(true)}
+                        className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
                       >
-                        <Archive className="w-3 h-3" />
-                        {compacting ? 'Compacting...' : 'Compact Context'}
+                        <Brain className="w-3 h-3" />
+                        {activeSessionMemories.length} {activeSessionMemories.length === 1 ? 'memory' : 'memories'}
                       </button>
                     )}
                   </div>
@@ -2993,6 +3090,11 @@ export default function App() {
                   activeProfileId={activeProfile.id}
                   onSelectProfile={handleSelectProfile}
                   uploadFeedback={uploadFeedback}
+                  canCompactContext={
+                    activeSession.messages.length > 0 && contextPlan.messagesToCompact.length > 0
+                  }
+                  compacting={compacting}
+                  onCompactContext={handleCompactContext}
                 />
               </div>
             </div>

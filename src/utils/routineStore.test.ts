@@ -5,8 +5,10 @@ import {
   deleteRoutineEntry,
   evaluateDueRoutines,
   formatRoutineSchedule,
+  formatRoutineWorkspaceScope,
   parseDayOfWeek,
   patchRoutineEntry,
+  resolveRoutineWorkspace,
   upsertRoutineEntry,
 } from './routineStore';
 
@@ -160,3 +162,70 @@ test('evaluateDueRoutines runs online due/queued routines and queues or skips wh
   assert.equal(online.toRun[1].routine.name, 'S');
   assert.equal(online.toRun[1].trigger, 'scheduled');
 });
+
+test('resolveRoutineWorkspace handles none, specific session, and all_readonly scopes', () => {
+  const sessions: Array<Pick<import('../types/harness').StudioSession, 'id' | 'title' | 'updatedAt' | 'files'>> = [
+    {
+      id: 'sess-alpha',
+      title: 'Sprint Kanban Board',
+      updatedAt: 2000,
+      files: {
+        'src/types/kanban.ts': {
+          path: 'src/types/kanban.ts',
+          content: 'export interface KanbanTask { id: string; }\n// TODO: add priority',
+          language: 'typescript',
+          updatedAt: 2000,
+          createdBy: 'model' as const,
+        },
+      },
+    },
+    {
+      id: 'sess-beta',
+      title: 'Audio Sequencer',
+      updatedAt: 1000,
+      files: {
+        'src/audio/engine.ts': {
+          path: 'src/audio/engine.ts',
+          content: 'export const BPM = 120;',
+          language: 'typescript',
+          updatedAt: 1000,
+          createdBy: 'user' as const,
+        },
+      },
+    },
+  ];
+
+  // 1. None -> isolated
+  const noneRes = resolveRoutineWorkspace({ workspaceScope: 'none' }, sessions);
+  assert.equal(noneRes.accessDisabled, true);
+  assert.equal(noneRes.readOnly, true);
+  assert.equal(Object.keys(noneRes.files).length, 0);
+
+  // 2. Specific Session -> linked session files, writable
+  const sessRes = resolveRoutineWorkspace(
+    { workspaceScope: 'session', workspaceSessionId: 'sess-alpha' },
+    sessions
+  );
+  assert.equal(sessRes.accessDisabled, false);
+  assert.equal(sessRes.readOnly, false);
+  assert.equal(sessRes.linkedSessionId, 'sess-alpha');
+  assert.ok(sessRes.files['src/types/kanban.ts']);
+  assert.equal(sessRes.files['src/audio/engine.ts'], undefined);
+  assert.equal(
+    formatRoutineWorkspaceScope(
+      { workspaceScope: 'session', workspaceSessionId: 'sess-alpha' },
+      sessions
+    ),
+    'Session: Sprint Kanban Board'
+  );
+
+  // 3. All Sessions (Read-only) -> namespaced files from all sessions, readOnly = true
+  const allRes = resolveRoutineWorkspace({ workspaceScope: 'all_readonly' }, sessions);
+  assert.equal(allRes.accessDisabled, false);
+  assert.equal(allRes.readOnly, true);
+  assert.equal(allRes.fileCount, 2);
+  const paths = Object.keys(allRes.files).sort();
+  assert.ok(paths.some((p) => p.includes('sprint-kanban-board') && p.endsWith('src/types/kanban.ts')));
+  assert.ok(paths.some((p) => p.includes('audio-sequencer') && p.endsWith('src/audio/engine.ts')));
+});
+

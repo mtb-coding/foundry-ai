@@ -17,8 +17,10 @@ import type { WebFetchApiResponse, WebSearchApiResponse, WebSearchRequestOptions
 import { createMaxAgentStepsInterruption } from './streamInterruption';
 import {
   formatRoutineSchedule,
+  formatRoutineWorkspaceScope,
   normalizeCadence,
   normalizeOfflinePolicy,
+  normalizeWorkspaceScope,
   parseDayOfWeek,
   type RoutineInput,
 } from './routineStore';
@@ -39,8 +41,34 @@ export const AGENT_TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          directory: { type: 'string', description: 'Optional folder prefix e.g. "src"' },
+          directory: { type: 'string', description: 'Optional folder prefix e.g. "src" or "sessions/"' },
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'find_files',
+      description:
+        'Find workspace files matching a filename, path substring, or glob pattern (e.g. "*.tsx", "src/**/*.ts", "kanban"). Works across all session folders when read-only multi-session access is enabled.',
+      parameters: {
+        type: 'object',
+        properties: {
+          pattern: {
+            type: 'string',
+            description: 'Glob pattern (e.g. "*.md", "**/test*.ts") or case-insensitive path substring',
+          },
+          directory: {
+            type: 'string',
+            description: 'Optional directory prefix to narrow the search',
+          },
+          max_results: {
+            type: 'number',
+            description: 'Maximum file paths to return (default 50, max 200)',
+          },
+        },
+        required: ['pattern'],
       },
     },
   },
@@ -64,11 +92,24 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'search_code',
-      description: 'Search across workspace files for a text pattern or symbol.',
+      description:
+        'Search across workspace files for a text pattern, keyword, or regex, optionally filtered by file path or glob pattern.',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string', description: 'Search substring or regex pattern' },
+          path_filter: {
+            type: 'string',
+            description: 'Optional filename substring or glob filter e.g. "*.ts" or "sessions/my-app"',
+          },
+          case_sensitive: {
+            type: 'boolean',
+            description: 'Set true for case-sensitive search (default false)',
+          },
+          max_results: {
+            type: 'number',
+            description: 'Maximum matching lines to return (default 40, max 100)',
+          },
         },
         required: ['query'],
       },
@@ -315,6 +356,17 @@ export const AGENT_TOOL_DEFINITIONS = [
             description:
               'Behavior if Ollama is offline at scheduled time: "queue" (run automatically once Ollama reconnects, default) or "skip" (cancel missed run)',
           },
+          workspace_scope: {
+            type: 'string',
+            enum: ['none', 'session', 'all_readonly'],
+            description:
+              'Workspace access for this routine: "none" (isolated, default), "session" (link to a specific chat session workspace), or "all_readonly" (read-only access to all sessions)',
+          },
+          workspace_session_id: {
+            type: 'string',
+            description:
+              'Target session ID, session title, or "current" when workspace_scope is "session"',
+          },
           enabled: {
             type: 'boolean',
             description: 'Whether the routine starts enabled (default true)',
@@ -329,7 +381,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'routine_update',
       description:
-        'Edit an existing scheduled Routine by ID or name (change its prompt, cadence, time, model, offline_policy, or enabled/paused status).',
+        'Edit an existing scheduled Routine by ID or name (change its prompt, cadence, time, model, offline_policy, workspace_scope, or enabled/paused status).',
       parameters: {
         type: 'object',
         properties: {
@@ -352,6 +404,15 @@ export const AGENT_TOOL_DEFINITIONS = [
             type: 'string',
             enum: ['queue', 'skip'],
             description: 'Optional updated offline policy ("queue" or "skip")',
+          },
+          workspace_scope: {
+            type: 'string',
+            enum: ['none', 'session', 'all_readonly'],
+            description: 'Optional updated workspace scope ("none", "session", or "all_readonly")',
+          },
+          workspace_session_id: {
+            type: 'string',
+            description: 'Optional target session ID, title, or "current" when workspace_scope is "session"',
           },
           enabled: { type: 'boolean', description: 'Set false to pause or true to resume' },
         },
@@ -424,9 +485,68 @@ export interface CompactContextToolResult {
   message: string;
 }
 
+/**
+ * Matches a workspace path against either a glob pattern (*, **, ?) or a plain case-insensitive substring.
+ */
+export function matchFilePattern(filePath: string, rawPattern: string): boolean {
+  const pattern = rawPattern.trim().replace(/^\/+/, '');
+  if (!pattern) return true;
+  const cleanPath = normalizeFilePath(filePath);
+  const pathLower = cleanPath.toLowerCase();
+  const patLower = pattern.toLowerCase();
+
+  if (!/[*?]/.test(patLower)) {
+    return pathLower.includes(patLower);
+  }
+
+  // Convert glob pattern (*, **, ?) into a regex
+  let reStr = '';
+  for (let i = 0; i < patLower.length; i++) {
+    const ch = patLower[i];
+    if (ch === '*') {
+      if (patLower[i + 1] === '*') {
+        if (patLower[i + 2] === '/') {
+          reStr += '(?:.*/)?';
+          i += 2;
+        } else {
+          reStr += '.*';
+          i += 1;
+        }
+      } else {
+        reStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      reStr += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      reStr += `\\${ch}`;
+    } else {
+      reStr += ch;
+    }
+  }
+
+  try {
+    const fullRegex = new RegExp(`^${reStr}$`, 'i');
+    if (fullRegex.test(cleanPath)) return true;
+    // Also allow basename-only globs like "*.tsx" to match nested paths
+    if (!patLower.includes('/')) {
+      const base = cleanPath.split('/').pop() || cleanPath;
+      if (fullRegex.test(base)) return true;
+    }
+    return false;
+  } catch {
+    return pathLower.includes(patLower);
+  }
+}
+
 export interface ToolExecutionContext {
   files: Record<string, WorkspaceFile>;
   diskRoot?: string;
+  /** When true, file write/patch/delete/command tools are blocked. */
+  workspaceReadOnly?: boolean;
+  /** When true, all workspace inspection and edit tools are blocked. */
+  workspaceAccessDisabled?: boolean;
+  /** When true, shell commands are disabled (e.g. during background routines). */
+  disableRunCommand?: boolean;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
   execCommand?: (command: string, files: Record<string, WorkspaceFile>, diskRoot?: string) => Promise<{
     exitCode: number;
@@ -471,6 +591,39 @@ export async function executeWorkspaceTool(
   ctx: ToolExecutionContext
 ): Promise<{ status: AgentToolStep['status']; output: string }> {
   try {
+    const workspaceReadTools = new Set([
+      'list_files',
+      'find_files',
+      'read_file',
+      'search_code',
+      'semantic_search',
+    ]);
+    const workspaceWriteTools = new Set(['write_file', 'patch_file', 'delete_file']);
+
+    if (
+      ctx.workspaceAccessDisabled &&
+      (workspaceReadTools.has(name) || workspaceWriteTools.has(name) || name === 'run_command')
+    ) {
+      return {
+        status: 'error',
+        output: 'Workspace access is disabled for this routine.',
+      };
+    }
+
+    if (ctx.workspaceReadOnly && (workspaceWriteTools.has(name) || name === 'run_command')) {
+      return {
+        status: 'error',
+        output: 'Workspace is read-only in this context (writes, edits, deletions, and commands are disabled).',
+      };
+    }
+
+    if (ctx.disableRunCommand && name === 'run_command') {
+      return {
+        status: 'error',
+        output: 'Shell commands are disabled during background routines.',
+      };
+    }
+
     if (name === 'list_files') {
       const dir = typeof args.directory === 'string' ? normalizeFilePath(args.directory) : '';
       const keys = Object.keys(ctx.files)
@@ -480,6 +633,25 @@ export async function executeWorkspaceTool(
         return { status: 'completed', output: 'Workspace is empty (0 files).' };
       }
       const lines = keys.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
+      return { status: 'completed', output: lines.join('\n') };
+    }
+
+    if (name === 'find_files') {
+      const pattern = String(args.pattern || '').trim();
+      if (!pattern) return { status: 'error', output: 'Missing search pattern.' };
+      const dir = typeof args.directory === 'string' ? normalizeFilePath(args.directory) : '';
+      const maxResults = Math.max(1, Math.min(200, Number(args.max_results || 50)));
+      const matches = Object.keys(ctx.files)
+        .filter((p) => (!dir || p.startsWith(dir)) && matchFilePattern(p, pattern))
+        .sort()
+        .slice(0, maxResults);
+      if (matches.length === 0) {
+        return {
+          status: 'completed',
+          output: `No files matched pattern "${pattern}"${dir ? ` in "${dir}"` : ''}.`,
+        };
+      }
+      const lines = matches.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
       return { status: 'completed', output: lines.join('\n') };
     }
 
@@ -502,27 +674,38 @@ export async function executeWorkspaceTool(
     if (name === 'search_code') {
       const query = String(args.query || '').trim();
       if (!query) return { status: 'error', output: 'Empty search query.' };
+      const pathFilter = typeof args.path_filter === 'string' ? args.path_filter.trim() : '';
+      const caseSensitive = Boolean(args.case_sensitive);
+      const maxResults = Math.max(1, Math.min(100, Number(args.max_results || 40)));
       const matches: string[] = [];
-      const queryLower = query.toLowerCase();
+      const queryComp = caseSensitive ? query : query.toLowerCase();
       let regex: RegExp | null = null;
       try {
-        regex = new RegExp(query, 'i');
+        regex = new RegExp(query, caseSensitive ? '' : 'i');
       } catch {
         regex = null;
       }
 
       for (const path of Object.keys(ctx.files).sort()) {
+        if (pathFilter && !matchFilePattern(path, pathFilter)) continue;
         const lines = ctx.files[path].content.split('\n');
-        lines.forEach((line, idx) => {
-          const hit = line.toLowerCase().includes(queryLower) || (regex ? regex.test(line) : false);
-          if (hit && matches.length < 40) {
+        for (let idx = 0; idx < lines.length; idx++) {
+          const line = lines[idx];
+          const haystack = caseSensitive ? line : line.toLowerCase();
+          const hit = haystack.includes(queryComp) || (regex ? regex.test(line) : false);
+          if (hit) {
             matches.push(`${path}:${idx + 1}: ${line.trim()}`);
+            if (matches.length >= maxResults) break;
           }
-        });
+        }
+        if (matches.length >= maxResults) break;
       }
       return {
         status: 'completed',
-        output: matches.length > 0 ? matches.join('\n') : `No matches found for "${query}".`,
+        output:
+          matches.length > 0
+            ? matches.join('\n')
+            : `No matches found for "${query}"${pathFilter ? ` in files matching "${pathFilter}"` : ''}.`,
       };
     }
 
@@ -774,7 +957,8 @@ export async function executeWorkspaceTool(
       const lines = list.map((r) => {
         const status = r.enabled ? (r.queuedAt ? 'queued (offline)' : 'active') : 'paused';
         const nextStr = new Date(r.nextRunAt).toLocaleString();
-        return `- ${r.name} (${r.id}) · ${formatRoutineSchedule(r)} · ${status} · offline: ${r.offlinePolicy}${r.model ? ` · model: ${r.model}` : ''} · next: ${nextStr}\n  Prompt: ${r.prompt}`;
+        const wsScope = formatRoutineWorkspaceScope(r);
+        return `- ${r.name} (${r.id}) · ${formatRoutineSchedule(r)} · ${status} · offline: ${r.offlinePolicy} · workspace: ${wsScope}${r.model ? ` · model: ${r.model}` : ''} · next: ${nextStr}\n  Prompt: ${r.prompt}`;
       });
       return { status: 'completed', output: lines.join('\n') };
     }
@@ -788,6 +972,12 @@ export async function executeWorkspaceTool(
       if (!rName || !rPrompt) {
         return { status: 'error', output: 'Both name and prompt are required to create a routine.' };
       }
+      const workspaceScope =
+        args.workspace_scope !== undefined
+          ? normalizeWorkspaceScope(args.workspace_scope)
+          : typeof args.workspace_session_id === 'string' && args.workspace_session_id.trim()
+          ? 'session'
+          : 'none';
       const res = ctx.routineActions.create({
         name: rName,
         prompt: rPrompt,
@@ -801,6 +991,11 @@ export async function executeWorkspaceTool(
           args.offline_policy !== undefined
             ? normalizeOfflinePolicy(args.offline_policy)
             : 'queue',
+        workspaceScope,
+        workspaceSessionId:
+          typeof args.workspace_session_id === 'string' && args.workspace_session_id.trim()
+            ? args.workspace_session_id.trim()
+            : undefined,
         enabled: args.enabled !== undefined ? Boolean(args.enabled) : true,
         source: 'model',
       });
@@ -810,7 +1005,7 @@ export async function executeWorkspaceTool(
       const s = res.saved;
       return {
         status: 'completed',
-        output: `Created routine "${s.name}" (${s.id}) — ${formatRoutineSchedule(s)}, offline policy: ${s.offlinePolicy}, next run: ${new Date(s.nextRunAt).toLocaleString()}.`,
+        output: `Created routine "${s.name}" (${s.id}) — ${formatRoutineSchedule(s)}, workspace: ${formatRoutineWorkspaceScope(s)}, offline policy: ${s.offlinePolicy}, next run: ${new Date(s.nextRunAt).toLocaleString()}.`,
       };
     }
 
@@ -833,6 +1028,15 @@ export async function executeWorkspaceTool(
       if (args.offline_policy !== undefined) {
         patch.offlinePolicy = normalizeOfflinePolicy(args.offline_policy);
       }
+      if (args.workspace_scope !== undefined) {
+        patch.workspaceScope = normalizeWorkspaceScope(args.workspace_scope);
+      }
+      if (typeof args.workspace_session_id === 'string') {
+        patch.workspaceSessionId = args.workspace_session_id;
+        if (args.workspace_scope === undefined && args.workspace_session_id.trim()) {
+          patch.workspaceScope = 'session';
+        }
+      }
       if (args.enabled !== undefined) patch.enabled = Boolean(args.enabled);
 
       const res = ctx.routineActions.update(target, patch);
@@ -842,7 +1046,7 @@ export async function executeWorkspaceTool(
       const u = res.updated;
       return {
         status: 'completed',
-        output: `Updated routine "${u.name}" (${u.id}) — ${formatRoutineSchedule(u)}, ${u.enabled ? 'active' : 'paused'}, offline policy: ${u.offlinePolicy}, next run: ${new Date(u.nextRunAt).toLocaleString()}.`,
+        output: `Updated routine "${u.name}" (${u.id}) — ${formatRoutineSchedule(u)}, ${u.enabled ? 'active' : 'paused'}, workspace: ${formatRoutineWorkspaceScope(u)}, offline policy: ${u.offlinePolicy}, next run: ${new Date(u.nextRunAt).toLocaleString()}.`,
       };
     }
 
@@ -879,6 +1083,10 @@ export async function runLiveOllamaAgentLoop(params: {
   settings: InferenceSettings;
   workspaceFiles: Record<string, WorkspaceFile>;
   diskRoot?: string;
+  workspaceReadOnly?: boolean;
+  workspaceAccessDisabled?: boolean;
+  enableFindFiles?: boolean;
+  disableRunCommand?: boolean;
   ragContextBlock?: string;
   promptOptions?: HarnessPromptOptions;
   compactedMessageCount?: number;
@@ -915,6 +1123,10 @@ export async function runLiveOllamaAgentLoop(params: {
     settings,
     workspaceFiles,
     diskRoot,
+    workspaceReadOnly = false,
+    workspaceAccessDisabled = false,
+    enableFindFiles = false,
+    disableRunCommand = false,
     ragContextBlock,
     promptOptions,
     compactedMessageCount,
@@ -962,6 +1174,31 @@ export async function runLiveOllamaAgentLoop(params: {
 
     const activeTools = AGENT_TOOL_DEFINITIONS.filter((tool) => {
       const fnName = tool.function.name;
+      if (
+        workspaceAccessDisabled &&
+        (fnName === 'list_files' ||
+          fnName === 'find_files' ||
+          fnName === 'read_file' ||
+          fnName === 'search_code' ||
+          fnName === 'semantic_search' ||
+          fnName === 'write_file' ||
+          fnName === 'patch_file' ||
+          fnName === 'delete_file' ||
+          fnName === 'run_command')
+      ) {
+        return false;
+      }
+      if (
+        workspaceReadOnly &&
+        (fnName === 'write_file' ||
+          fnName === 'patch_file' ||
+          fnName === 'delete_file' ||
+          fnName === 'run_command')
+      ) {
+        return false;
+      }
+      if (disableRunCommand && fnName === 'run_command') return false;
+      if (!enableFindFiles && fnName === 'find_files') return false;
       if (!semanticSearch && fnName === 'semantic_search') return false;
       if (!webActions && (fnName === 'web_search' || fnName === 'fetch_url')) return false;
       if (!compactContext && fnName === 'compact_context') return false;
@@ -1059,6 +1296,9 @@ export async function runLiveOllamaAgentLoop(params: {
       const result = await executeWorkspaceTool(call.name, call.arguments, {
         files: localFiles,
         diskRoot,
+        workspaceReadOnly,
+        workspaceAccessDisabled,
+        disableRunCommand,
         onUpsertFile,
         onDeleteFile,
         execCommand,

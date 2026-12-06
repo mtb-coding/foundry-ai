@@ -24,16 +24,24 @@ import type {
   RoutineCadence,
   RoutineOfflinePolicy,
   RoutineRun,
+  RoutineWorkspaceScope,
 } from '../types/harness';
 import {
   computeNextRunAt,
   DAY_OF_WEEK_FULL_LABELS,
   formatRelativeTime,
   formatRoutineSchedule,
+  formatRoutineWorkspaceScope,
   pad2,
   type RoutineInput,
 } from '../utils/routineStore';
 import { MarkdownRenderer } from './MarkdownRenderer';
+
+export interface RoutineSessionOption {
+  id: string;
+  title: string;
+  fileCount: number;
+}
 
 interface RoutinesViewProps {
   routines: Routine[];
@@ -41,6 +49,8 @@ interface RoutinesViewProps {
   runningRoutineIds: string[];
   models: OllamaModelInfo[];
   activeModel: string;
+  sessions: RoutineSessionOption[];
+  activeSessionId: string;
   demoMode: boolean;
   ollamaOnline: boolean;
   checkingConnection: boolean;
@@ -64,6 +74,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   runningRoutineIds,
   models,
   activeModel,
+  sessions,
+  activeSessionId,
   demoMode,
   ollamaOnline,
   checkingConnection,
@@ -93,6 +105,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   const [dayOfWeek, setDayOfWeek] = useState(1);
   const [model, setModel] = useState('');
   const [offlinePolicy, setOfflinePolicy] = useState<RoutineOfflinePolicy>('queue');
+  const [workspaceScope, setWorkspaceScope] = useState<RoutineWorkspaceScope>('none');
+  const [workspaceSessionId, setWorkspaceSessionId] = useState<string>(activeSessionId);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Keep selectedId valid when routines change (e.g. via model tool call or delete)
@@ -133,6 +147,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     setDayOfWeek(1);
     setModel('');
     setOfflinePolicy('queue');
+    setWorkspaceScope('none');
+    setWorkspaceSessionId(activeSessionId || sessions[0]?.id || '');
     setFormError(null);
     setFormOpen(true);
   };
@@ -147,6 +163,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
     setDayOfWeek(routine.dayOfWeek);
     setModel(routine.model || '');
     setOfflinePolicy(routine.offlinePolicy);
+    setWorkspaceScope(routine.workspaceScope || 'none');
+    setWorkspaceSessionId(routine.workspaceSessionId || activeSessionId || sessions[0]?.id || '');
     setFormError(null);
     setFormOpen(true);
   };
@@ -170,6 +188,10 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       setFormError('Please enter the prompt this routine should run.');
       return;
     }
+    if (workspaceScope === 'session' && !workspaceSessionId) {
+      setFormError('Please select a session to link this routine to.');
+      return;
+    }
     const saved = onSaveRoutine({
       id: editingId,
       name: name.trim(),
@@ -180,6 +202,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       dayOfWeek,
       model: model || undefined,
       offlinePolicy,
+      workspaceScope,
+      workspaceSessionId: workspaceScope === 'session' ? workspaceSessionId : undefined,
       source: 'user',
     });
     if (saved) {
@@ -422,12 +446,20 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                           ) : null}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
                           <span>{formatRoutineSchedule(routine)}</span>
                           <span>·</span>
                           <span>
                             {routine.offlinePolicy === 'queue' ? 'Queue offline' : 'Skip offline'}
                           </span>
+                          {routine.workspaceScope && routine.workspaceScope !== 'none' && (
+                            <>
+                              <span>·</span>
+                              <span className="text-blue-600 dark:text-blue-400">
+                                {formatRoutineWorkspaceScope(routine, sessions)}
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
@@ -614,7 +646,11 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                             className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                           >
                             {DAY_OF_WEEK_FULL_LABELS.map((label, idx) => (
-                              <option key={label} value={idx}>
+                              <option
+                                key={label}
+                                value={idx}
+                                className="bg-white dark:bg-[#11151E] text-slate-900 dark:text-slate-100"
+                              >
                                 {label}
                               </option>
                             ))}
@@ -664,9 +700,18 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     onChange={(e) => setModel(e.target.value)}
                     className="w-full px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                   >
-                    <option value="">Use active model ({activeModel})</option>
+                    <option
+                      value=""
+                      className="bg-white dark:bg-[#11151E] text-slate-900 dark:text-slate-100"
+                    >
+                      Use active model ({activeModel})
+                    </option>
                     {models.map((m) => (
-                      <option key={m.name} value={m.name}>
+                      <option
+                        key={m.name}
+                        value={m.name}
+                        className="bg-white dark:bg-[#11151E] text-slate-900 dark:text-slate-100"
+                      >
                         {m.name}
                       </option>
                     ))}
@@ -687,10 +732,110 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     onChange={(e) => setOfflinePolicy(e.target.value as RoutineOfflinePolicy)}
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                   >
-                    <option value="queue">Queue & run when Ollama reconnects</option>
-                    <option value="skip">Cancel / skip missed run</option>
+                    <option
+                      value="queue"
+                      className="bg-white dark:bg-[#11151E] text-slate-900 dark:text-slate-100"
+                    >
+                      Queue & run when Ollama reconnects
+                    </option>
+                    <option
+                      value="skip"
+                      className="bg-white dark:bg-[#11151E] text-slate-900 dark:text-slate-100"
+                    >
+                      Cancel / skip missed run
+                    </option>
                   </select>
                 </div>
+              </div>
+
+              {/* Workspace Access Scope */}
+              <div className="space-y-2.5">
+                <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Workspace Access
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'none',
+                        label: 'None',
+                        hint: 'Isolated from chat files',
+                        testId: 'workspace-scope-none',
+                      },
+                      {
+                        id: 'session',
+                        label: 'Specific Session',
+                        hint: 'Link to one session workspace',
+                        testId: 'workspace-scope-session',
+                      },
+                      {
+                        id: 'all_readonly',
+                        label: 'All Sessions (Read-only)',
+                        hint: 'Search & read all sessions',
+                        testId: 'workspace-scope-all',
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={opt.testId}
+                      aria-pressed={workspaceScope === opt.id}
+                      onClick={() => {
+                        setWorkspaceScope(opt.id);
+                        if (opt.id === 'session' && !workspaceSessionId) {
+                          setWorkspaceSessionId(activeSessionId || sessions[0]?.id || '');
+                        }
+                      }}
+                      className={`text-left px-3 py-2 rounded-lg border ${
+                        workspaceScope === opt.id
+                          ? 'border-blue-500 bg-blue-500/10 text-slate-900 dark:text-white'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0B0E14] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-medium">{opt.label}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {opt.hint}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {workspaceScope === 'session' && (
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="routine-session-select"
+                      className="block text-xs text-slate-600 dark:text-slate-400"
+                    >
+                      Linked chat session
+                    </label>
+                    <select
+                      id="routine-session-select"
+                      data-testid="routine-session-select"
+                      value={workspaceSessionId}
+                      onChange={(e) => setWorkspaceSessionId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#0B0E14] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    >
+                      {sessions.map((s) => (
+                        <option
+                          key={s.id}
+                          value={s.id}
+                          className="bg-white dark:bg-[#11151E] text-slate-900 dark:text-slate-100"
+                        >
+                          {s.title} ({s.fileCount} {s.fileCount === 1 ? 'file' : 'files'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {workspaceScope === 'none'
+                    ? 'Routine runs without access to session workspace files (Memory and Web tools still work if enabled).'
+                    : workspaceScope === 'session'
+                    ? 'Model can browse, search (find_files, search_code), read, and edit files in the linked session workspace.'
+                    : 'Model gets read-only list_files, find_files, search_code, and read_file tools across every session workspace (writes disabled).'}
+                </p>
               </div>
 
               {/* Prompt */}
@@ -764,6 +909,10 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                         {selectedRoutine.offlinePolicy === 'queue'
                           ? 'Queue until online'
                           : 'Cancel missed run'}
+                      </span>
+                      <span>·</span>
+                      <span data-testid="routine-detail-workspace-scope">
+                        Workspace: {formatRoutineWorkspaceScope(selectedRoutine, sessions)}
                       </span>
                     </div>
                   </div>

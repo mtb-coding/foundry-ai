@@ -358,6 +358,11 @@ export interface HarnessPromptOptions {
   webToolsEnabled?: boolean;
   compactionToolEnabled?: boolean;
   routinesToolEnabled?: boolean;
+  workspaceReadOnly?: boolean;
+  workspaceAccessDisabled?: boolean;
+  findFilesToolEnabled?: boolean;
+  runCommandEnabled?: boolean;
+  workspaceScopeNote?: string;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
   profileName?: string;
@@ -384,6 +389,11 @@ export function buildHarnessSystemPrompt(
     webToolsEnabled = true,
     compactionToolEnabled = true,
     routinesToolEnabled = true,
+    workspaceReadOnly = false,
+    workspaceAccessDisabled = false,
+    findFilesToolEnabled = false,
+    runCommandEnabled = true,
+    workspaceScopeNote,
     profileName,
     profileInstructions,
   } = options;
@@ -399,27 +409,44 @@ export function buildHarnessSystemPrompt(
       : '';
 
   const fileList = Object.keys(workspaceFiles).sort();
-  const workspaceSummary =
-    fileList.length > 0
-      ? `\n\nCurrent workspace files (${fileList.length}):\n${fileList.map((f) => `- ${f}`).join('\n')}`
-      : '\n\nThe workspace currently has no files yet.';
+  const maxListedFiles = 80;
+  const listedPaths = fileList.slice(0, maxListedFiles);
+  const overflowCount = fileList.length - listedPaths.length;
+  const scopePrefix = workspaceScopeNote ? `\n\n${workspaceScopeNote}` : '';
+  const workspaceSummary = workspaceAccessDisabled
+    ? scopePrefix || '\n\nWorkspace access is disabled for this run.'
+    : `${scopePrefix}${
+        fileList.length > 0
+          ? `\n\nCurrent workspace files (${fileList.length}):\n${listedPaths.map((f) => `- ${f}`).join('\n')}${
+              overflowCount > 0 ? `\n- ...and ${overflowCount} more (use ${findFilesToolEnabled ? 'find_files or list_files' : 'list_files'} to browse)` : ''
+            }`
+          : '\n\nThe workspace currently has no files yet.'
+      }`;
+
+  const workspaceReadToolNames = workspaceAccessDisabled
+    ? []
+    : [
+        'list_files',
+        ...(findFilesToolEnabled ? ['find_files'] : []),
+        'read_file',
+        'search_code',
+        ...(activeEmbeddingModel ? [`semantic_search (embedding model: ${activeEmbeddingModel})`] : []),
+      ];
+  const workspaceWriteToolNames =
+    workspaceAccessDisabled || workspaceReadOnly
+      ? []
+      : ['write_file', 'patch_file', 'delete_file', ...(runCommandEnabled ? ['run_command'] : [])];
 
   const toolNames = [
-    'list_files',
-    'read_file',
-    'search_code',
-    ...(activeEmbeddingModel ? [`semantic_search (embedding model: ${activeEmbeddingModel})`] : []),
-    'write_file',
-    'patch_file',
-    'run_command',
-    'delete_file',
+    ...workspaceReadToolNames,
+    ...workspaceWriteToolNames,
     ...(webToolsEnabled ? ['web_search', 'fetch_url'] : []),
     ...(compactionToolEnabled ? ['compact_context'] : []),
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
     ...(routinesToolEnabled ? ['routine_list', 'routine_create', 'routine_update', 'routine_delete'] : []),
   ];
 
-  const searchGuidance = activeEmbeddingModel
+  const searchGuidance = activeEmbeddingModel && !workspaceAccessDisabled
     ? `\n\nSemantic search is enabled (embedding model: ${activeEmbeddingModel}). Relevant workspace snippets are retrieved automatically for each message and provided in <workspace_rag_context>. Treat those snippets as your search results and use them in your answer.${
         agentMode
           ? ' You can also call the semantic_search tool if you need a different query.'
@@ -431,29 +458,37 @@ export function buildHarnessSystemPrompt(
     ? `\n\nWhen the user asks you to remember a preference, rule, or project fact for future turns or sessions, save it using:\n<foundry_memory title="Short Title" scope="global">\nConcise fact or convention to remember.\n</foundry_memory>\nUse scope="global" for cross-session conventions or scope="session" for notes specific to the current session.`
     : '';
 
-  const agentGuidance = agentMode
-    ? `\n\nAgent Tools Enabled:
-You have access to workspace tools: ${toolNames.join(', ')}.
-- Inspect files with read_file, search_code${activeEmbeddingModel ? ', or semantic_search (vector retrieval via the active embedding model)' : ''} before editing existing code.
-- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.
-- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
-        webToolsEnabled
-          ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.'
-          : ''
-      }${
-        compactionToolEnabled
-          ? '\n- Use compact_context when conversation history grows long or when shifting tasks to summarize earlier turns and free context window space.'
-          : ''
-      }${
-        memoryEnabled
-          ? '\n- Use memory_write (or <foundry_memory title="..." scope="global|session">...</foundry_memory>) to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
-          : ''
-      }${
-        routinesToolEnabled
-          ? '\n- Use routine_list, routine_create, routine_update, and routine_delete whenever the user asks to view, schedule, edit, pause/resume, or delete recurring hourly, daily, or weekly Routines (which run automatically on schedule separate from chat).'
-          : ''
-      }`
-    : '';
+  const agentGuidance =
+    agentMode && toolNames.length > 0
+      ? `\n\nAgent Tools Enabled:
+You have access to tools: ${toolNames.join(', ')}.${
+          !workspaceAccessDisabled
+            ? `\n- Locate files with ${findFilesToolEnabled ? 'list_files or find_files (glob/substring)' : 'list_files'}, and inspect contents with search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', or semantic_search' : ''}.`
+            : ''
+        }${
+          !workspaceAccessDisabled && !workspaceReadOnly
+            ? '\n- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.'
+            : !workspaceAccessDisabled && workspaceReadOnly
+            ? '\n- Workspace access is READ-ONLY in this run; do not attempt to write, patch, or delete files.'
+            : ''
+        }${
+          webToolsEnabled
+            ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.'
+            : ''
+        }${
+          compactionToolEnabled
+            ? '\n- Use compact_context when conversation history grows long or when shifting tasks to summarize earlier turns and free context window space.'
+            : ''
+        }${
+          memoryEnabled
+            ? '\n- Use memory_write (or <foundry_memory title="..." scope="global|session">...</foundry_memory>) to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
+            : ''
+        }${
+          routinesToolEnabled
+            ? '\n- Use routine_list, routine_create, routine_update, and routine_delete whenever the user asks to view, schedule, edit, pause/resume, or delete recurring hourly, daily, or weekly Routines (optionally setting workspace_scope to "none", "session", or "all_readonly").'
+            : ''
+        }`
+      : '';
 
   const memoryBlock =
     memoryEnabled && memories.length > 0
@@ -507,5 +542,6 @@ replacement lines
 Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
 - Keep prose concise and focus strictly on technical changes or answers.
+- Use specific, targeted web search queries (concrete topics, entities, timeframes, or keywords rather than overly broad phrases) and write detailed, actionable routine prompts (clearly stating scope, sources/criteria, and desired output format) whenever specificity produces better results.
 - Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
 }

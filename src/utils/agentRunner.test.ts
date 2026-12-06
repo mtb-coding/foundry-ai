@@ -787,5 +787,124 @@ test('executeWorkspaceTool supports routine_create, routine_list, routine_update
   assert.equal(store.length, 0);
 });
 
+test('find_files, filtered search_code, and read-only/isolated workspace guards work accurately', async () => {
+  const files = {
+    'sessions/kanban__alpha/src/types/kanban.ts': {
+      path: 'sessions/kanban__alpha/src/types/kanban.ts',
+      content: 'export interface KanbanTask { id: string; }\n// TODO: add due date',
+      language: 'typescript',
+      updatedAt: 1,
+      createdBy: 'model' as const,
+    },
+    'sessions/audio__beta/src/engine.tsx': {
+      path: 'sessions/audio__beta/src/engine.tsx',
+      content: 'export const BPM = 120;\n// TODO: add swing control',
+      language: 'tsx',
+      updatedAt: 1,
+      createdBy: 'model' as const,
+    },
+    'sessions/audio__beta/README.md': {
+      path: 'sessions/audio__beta/README.md',
+      content: '# Audio Sequencer Notes',
+      language: 'markdown',
+      updatedAt: 1,
+      createdBy: 'user' as const,
+    },
+  };
 
+  // find_files by glob (*.tsx)
+  const tsxRes = await executeWorkspaceTool(
+    'find_files',
+    { pattern: '*.tsx' },
+    { files, workspaceReadOnly: true, onUpsertFile: () => {} }
+  );
+  assert.equal(tsxRes.status, 'completed');
+  assert.match(tsxRes.output, /engine\.tsx/);
+  assert.doesNotMatch(tsxRes.output, /kanban\.ts/);
 
+  // find_files by substring
+  const subRes = await executeWorkspaceTool(
+    'find_files',
+    { pattern: 'kanban' },
+    { files, workspaceReadOnly: true, onUpsertFile: () => {} }
+  );
+  assert.equal(subRes.status, 'completed');
+  assert.match(subRes.output, /src\/types\/kanban\.ts/);
+
+  // search_code with path_filter
+  const filteredSearch = await executeWorkspaceTool(
+    'search_code',
+    { query: 'TODO', path_filter: '*.ts' },
+    { files, workspaceReadOnly: true, onUpsertFile: () => {} }
+  );
+  assert.equal(filteredSearch.status, 'completed');
+  assert.match(filteredSearch.output, /add due date/);
+  assert.doesNotMatch(filteredSearch.output, /swing control/);
+
+  // Read-only mode blocks write_file & delete_file
+  const blockedWrite = await executeWorkspaceTool(
+    'write_file',
+    { path: 'sessions/audio__beta/README.md', content: 'hacked' },
+    { files, workspaceReadOnly: true, onUpsertFile: () => {} }
+  );
+  assert.equal(blockedWrite.status, 'error');
+  assert.match(blockedWrite.output, /read-only/i);
+
+  // Isolated mode blocks even list_files / find_files
+  const blockedFind = await executeWorkspaceTool(
+    'find_files',
+    { pattern: '*' },
+    { files, workspaceAccessDisabled: true, onUpsertFile: () => {} }
+  );
+  assert.equal(blockedFind.status, 'error');
+  assert.match(blockedFind.output, /disabled/i);
+});
+
+test('runLiveOllamaAgentLoop omits find_files for single-workspace chat and includes it when enableFindFiles is true', async () => {
+  const seenToolSets: string[][] = [];
+  const fakeStreamTurn: NonNullable<Parameters<typeof runLiveOllamaAgentLoop>[0]['streamTurn']> = async ({
+    tools,
+  }) => {
+    seenToolSets.push(
+      ((tools || []) as Array<{ function: { name: string } }>).map((t) => t.function.name)
+    );
+    return {
+      text: 'Done.',
+      thinking: '',
+      toolCalls: [],
+      stats: {},
+    };
+  };
+
+  await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u1', role: 'user', content: 'Inspect files', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: fakeStreamTurn,
+  });
+
+  await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u2', role: 'user', content: 'Scan routines', createdAt: 2 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    enableFindFiles: true,
+    workspaceReadOnly: true,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: fakeStreamTurn,
+  });
+
+  assert.equal(seenToolSets.length, 2);
+  assert.ok(seenToolSets[0].includes('search_code'));
+  assert.ok(!seenToolSets[0].includes('find_files'));
+  assert.ok(seenToolSets[1].includes('search_code'));
+  assert.ok(seenToolSets[1].includes('find_files'));
+});

@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowUp,
   Bot,
   Brain,
+  Check,
+  ChevronDown,
   Command,
   FileText,
   FolderUp,
@@ -56,6 +59,9 @@ interface VibeComposerProps {
   activeProfileId?: string;
   onSelectProfile?: (profileId: string) => void;
   uploadFeedback?: { status: 'extracting' | 'error'; message: string } | null;
+  canCompactContext?: boolean;
+  compacting?: boolean;
+  onCompactContext?: () => void;
 }
 
 const VIBE_REFINEMENTS = [
@@ -96,15 +102,43 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   activeProfileId = 'standard',
   onSelectProfile,
   uploadFeedback = null,
+  canCompactContext = false,
+  compacting = false,
+  onCompactContext,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
   const [urlDraft, setUrlDraft] = useState('');
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeProfileObj = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) || profiles[0],
+    [profiles, activeProfileId]
+  );
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [profileMenuOpen]);
 
   // @file or @url mention autocomplete detection
   const rawMention = useMemo(() => {
@@ -196,20 +230,37 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     }
   };
 
+  const showRefinements = hasActiveArtifact && !isStreaming;
+  const showCompactBtn = canCompactContext && Boolean(onCompactContext);
+
   return (
-    <div className="space-y-2.5">
-      {hasActiveArtifact && !isStreaming && (
+    <div className="space-y-2">
+      {(showRefinements || showCompactBtn) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {VIBE_REFINEMENTS.map((chip) => (
+          {showRefinements &&
+            VIBE_REFINEMENTS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => onSubmit(chip)}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131720] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-xs text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                {chip}
+              </button>
+            ))}
+
+          {showCompactBtn && onCompactContext && (
             <button
-              key={chip}
               type="button"
-              onClick={() => onSubmit(chip)}
-              className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131720] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-xs text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0"
+              data-testid="composer-compact-btn"
+              disabled={isStreaming || compacting}
+              onClick={onCompactContext}
+              className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131720] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-40 text-xs text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0"
             >
-              {chip}
+              <Archive className="w-3 h-3" />
+              {compacting ? 'Compacting...' : 'Compact Context'}
             </button>
-          ))}
+          )}
         </div>
       )}
 
@@ -579,28 +630,88 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               className="text-xs font-mono bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1.5 text-slate-800 dark:text-slate-200 min-w-[96px] max-w-[155px] truncate focus:outline-none focus:border-blue-500"
             >
               {models.map((m) => (
-                <option key={m.name} value={m.name}>
+                <option
+                  key={m.name}
+                  value={m.name}
+                  className="bg-white dark:bg-[#161B26] text-slate-900 dark:text-slate-100"
+                >
                   {m.name} {m.parameterSize !== 'Unknown' ? `(${m.parameterSize})` : ''}
                 </option>
               ))}
             </select>
 
             {profiles.length > 0 && onSelectProfile && (
-              <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1 min-w-0 max-w-[140px]">
-                <Sliders className="w-3 h-3 text-slate-400 shrink-0" />
-                <select
+              <div ref={profileMenuRef} className="relative">
+                <button
+                  type="button"
                   aria-label="Model profile"
+                  aria-haspopup="listbox"
+                  aria-expanded={profileMenuOpen}
                   data-testid="composer-profile-select"
-                  value={activeProfileId}
-                  onChange={(e) => onSelectProfile(e.target.value)}
-                  className="text-xs bg-transparent text-slate-700 dark:text-slate-200 truncate focus:outline-none min-w-0 w-full"
+                  onClick={() => setProfileMenuOpen((open) => !open)}
+                  className={`inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#191D27] border rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors max-w-[155px] ${
+                    profileMenuOpen
+                      ? 'border-blue-500 ring-2 ring-blue-500/15'
+                      : 'border-slate-200 dark:border-slate-700/80'
+                  }`}
                 >
-                  {profiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  <Sliders className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span className="truncate">{activeProfileObj?.name || 'Profile'}</span>
+                  <ChevronDown
+                    className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${
+                      profileMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {profileMenuOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Model profiles"
+                    data-testid="composer-profile-menu"
+                    className="absolute bottom-full left-0 mb-2 w-64 max-w-[85vw] rounded-xl border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#141923] shadow-xl py-1.5 z-40"
+                  >
+                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Persona / Profile
+                    </div>
+                    <div className="max-h-64 overflow-y-auto px-1 space-y-0.5">
+                      {profiles.map((p) => {
+                        const selected = p.id === activeProfileId;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            onClick={() => {
+                              onSelectProfile(p.id);
+                              setProfileMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-start justify-between gap-2 ${
+                              selected
+                                ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                                : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium leading-tight truncate">
+                                {p.name}
+                              </div>
+                              {p.description && (
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5 line-clamp-2">
+                                  {p.description}
+                                </div>
+                              )}
+                            </div>
+                            {selected && (
+                              <Check className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
