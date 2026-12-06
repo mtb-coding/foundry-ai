@@ -1,10 +1,21 @@
-import type { ArtifactVersion } from '../types/harness';
+import type { ArtifactType, ArtifactVersion, ParsedArtifact } from '../types/harness';
 import { computeLineDiff } from './workspaceTree';
 
 export interface VersionDiffSummary {
   added: number;
   removed: number;
   unchanged: number;
+}
+
+export interface ArtifactPromptSummary {
+  id: string;
+  title: string;
+  type: ArtifactType;
+  language: string;
+  version: number;
+  lineCount: number;
+  description: string;
+  updatedAt: number;
 }
 
 export function summarizeVersionDiff(prevContent: string, nextContent: string): VersionDiffSummary {
@@ -76,3 +87,221 @@ export function createEditedVersion(
 
   return [...versions, edited];
 }
+
+function clampDescription(text: string, maxLen = 120): string {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function stripLatexInline(text: string): string {
+  return text
+    .replace(/\\(?:textbf|textit|emph|texttt|underline)\{([^}]*)\}/g, '$1')
+    .replace(/\\[a-zA-Z]+\*?(\[[^\]]*\])?/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Derives a brief, deterministic 1-line summary of an artifact's contents
+ * so the model retains awareness of created artifacts without bloating context.
+ */
+export function extractArtifactDescription(artifact: ParsedArtifact): string {
+  const raw = (artifact.content || '').trim();
+  if (!raw) return `${artifact.type} artifact (empty)`;
+
+  if (artifact.type === 'latex') {
+    const sections = Array.from(raw.matchAll(/\\(?:section|subsection)\*?\{([^}]+)\}/g))
+      .map((m) => stripLatexInline(m[1]))
+      .filter(Boolean)
+      .slice(0, 4);
+    const titleMatch = raw.match(/\\title\{([^}]+)\}/);
+    const texTitle = titleMatch ? stripLatexInline(titleMatch[1]) : '';
+    if (sections.length > 0) {
+      const prefix = texTitle && texTitle.toLowerCase() !== artifact.title.toLowerCase()
+        ? `${texTitle} — `
+        : '';
+      return clampDescription(`${prefix}Sections: ${sections.join(', ')}`);
+    }
+    if (texTitle) return clampDescription(`LaTeX document: ${texTitle}`);
+    const bodyMatch = raw.match(/\\begin\{document\}([\s\S]*?)(?:\\end\{document\}|$)/);
+    const bodyText = stripLatexInline(bodyMatch ? bodyMatch[1] : raw);
+    if (bodyText) return clampDescription(bodyText);
+    return 'LaTeX document';
+  }
+
+  if (artifact.type === 'mermaid') {
+    const firstDirective = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('%%'));
+    const kind = firstDirective ? firstDirective.split(/\s+/)[0] : 'diagram';
+    const labels = Array.from(raw.matchAll(/[\[\(\{]"?([^\]\)\}"\n]{2,32})"?[\]\)\}]/g))
+      .map((m) => m[1].trim())
+      .filter((s) => s && !/^[-=>|]+$/.test(s))
+      .slice(0, 4);
+    if (labels.length > 0) {
+      return clampDescription(`Mermaid ${kind} covering ${labels.join(', ')}`);
+    }
+    return clampDescription(`Mermaid ${firstDirective || 'diagram'}`);
+  }
+
+  if (artifact.type === 'svg') {
+    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const descMatch = raw.match(/<desc[^>]*>([\s\S]*?)<\/desc>/i);
+    if (descMatch && descMatch[1].trim()) return clampDescription(descMatch[1]);
+    if (titleMatch && titleMatch[1].trim()) return clampDescription(`SVG graphic: ${titleMatch[1]}`);
+    const vbMatch = raw.match(/viewBox=["']([^"']+)["']/i);
+    const textEls = Array.from(raw.matchAll(/<text[^>]*>([^<]{2,30})<\/text>/gi))
+      .map((m) => m[1].trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (textEls.length > 0) {
+      return clampDescription(`SVG illustration (${textEls.join(', ')})`);
+    }
+    return clampDescription(vbMatch ? `SVG graphic (viewBox ${vbMatch[1]})` : 'SVG graphic');
+  }
+
+  if (artifact.type === 'html' || (artifact.type === 'document' && /<html|<body|<h1/i.test(raw))) {
+    const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const headings = Array.from(raw.matchAll(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/gi))
+      .map((m) => m[1].replace(/<[^>]+>/g, '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (headings.length > 0) {
+      return clampDescription(`Headings: ${headings.join(', ')}`);
+    }
+    if (titleMatch && titleMatch[1].trim()) {
+      return clampDescription(titleMatch[1]);
+    }
+    const visible = raw
+      .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ');
+    if (visible.trim()) return clampDescription(visible);
+    return 'HTML document';
+  }
+
+  if (artifact.type === 'markdown' || artifact.type === 'document') {
+    const headings = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^#{1,3}\s+/.test(l))
+      .map((l) => l.replace(/^#{1,3}\s+/, '').trim())
+      .slice(0, 4);
+    if (headings.length > 0) {
+      return clampDescription(`Sections: ${headings.join(', ')}`);
+    }
+    const firstPara = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('```') && !l.startsWith('---'));
+    if (firstPara) return clampDescription(firstPara.replace(/[*_`]/g, ''));
+    return 'Markdown document';
+  }
+
+  // React or general code artifact
+  const docComment = raw.match(/^\/\*\*([\s\S]*?)\*\//);
+  if (docComment) {
+    const docText = docComment[1]
+      .replace(/^\s*\*\s?/gm, '')
+      .replace(/@\w+.*$/gm, '')
+      .trim();
+    if (docText) return clampDescription(docText);
+  }
+
+  const lineComment = raw.match(/^\/\/\s*(.{8,120})/);
+  if (lineComment && !/^file(?:path)?:/i.test(lineComment[1].trim())) {
+    return clampDescription(lineComment[1]);
+  }
+
+  const parts: string[] = [];
+  if (artifact.type === 'react') {
+    const jsxHeadings = Array.from(raw.matchAll(/<h[12][^>]*>([^<{]{2,40})<\/h[12]>/gi))
+      .map((m) => m[1].trim())
+      .filter(Boolean)
+      .slice(0, 2);
+    if (jsxHeadings.length > 0) {
+      parts.push(`UI: ${jsxHeadings.join(', ')}`);
+    }
+  }
+
+  const symbols = Array.from(
+    raw.matchAll(
+      /(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|class|const|def)\s+([A-Za-z_][A-Za-z0-9_]*)/g
+    )
+  )
+    .map((m) => m[1])
+    .filter((name, idx, arr) => arr.indexOf(name) === idx && !/^(use[A-Z]|handle[A-Z])/.test(name))
+    .slice(0, 4);
+
+  if (symbols.length > 0) {
+    parts.push(`Defines ${symbols.join(', ')}`);
+  }
+
+  if (parts.length > 0) {
+    return clampDescription(parts.join(' · '));
+  }
+
+  const firstCodeLine = raw
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('import '));
+  return clampDescription(firstCodeLine || `${artifact.language || artifact.type} artifact`);
+}
+
+export function buildArtifactPromptSummaries(
+  artifactVersions: Record<string, ArtifactVersion[]>,
+  maxItems = 25
+): { summaries: ArtifactPromptSummary[]; overflowCount: number } {
+  const all: ArtifactPromptSummary[] = [];
+
+  for (const [id, list] of Object.entries(artifactVersions || {})) {
+    if (!list || list.length === 0) continue;
+    const latest = list[list.length - 1];
+    if (!latest?.artifact) continue;
+    const lineCount = latest.artifact.content
+      ? latest.artifact.content.split('\n').length
+      : 0;
+    all.push({
+      id: latest.artifact.id || id,
+      title: latest.artifact.title || id,
+      type: latest.artifact.type,
+      language: latest.artifact.language,
+      version: latest.version || list.length,
+      lineCount,
+      description: extractArtifactDescription(latest.artifact),
+      updatedAt: latest.timestamp || 0,
+    });
+  }
+
+  all.sort((a, b) => b.updatedAt - a.updatedAt);
+  const summaries = all.slice(0, maxItems);
+  const overflowCount = Math.max(0, all.length - summaries.length);
+  return { summaries, overflowCount };
+}
+
+/**
+ * Formats the session's created artifacts as a compact background registry
+ * for the system prompt so the model remembers artifact names, ids, and purpose.
+ */
+export function formatArtifactsForSystemPrompt(
+  artifactVersions: Record<string, ArtifactVersion[]> | undefined,
+  maxItems = 25
+): string {
+  if (!artifactVersions) return '';
+  const { summaries, overflowCount } = buildArtifactPromptSummaries(artifactVersions, maxItems);
+  if (summaries.length === 0) return '';
+
+  const lines = summaries.map(
+    (s) =>
+      `- "${s.title}" (id: ${s.id}, type: ${s.type}, v${s.version}, ${s.lineCount} lines): ${s.description}`
+  );
+  if (overflowCount > 0) {
+    lines.push(`- ...and ${overflowCount} older artifact${overflowCount === 1 ? '' : 's'}`);
+  }
+
+  return `<session_artifacts>\nArtifacts created in this session (reuse the same id in <artifact id="..." ...> when updating an existing artifact instead of creating a duplicate):\n${lines.join('\n')}\n</session_artifacts>`;
+}
+

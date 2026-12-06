@@ -412,6 +412,44 @@ test('system prompt documents extended search_code options for all models and ga
   assert.match(routinePrompt, /search_code \(supports query\/regex, path_filter, case_sensitive, and max_results\)/);
 });
 
+test('system prompt includes a compact <session_artifacts> registry when artifacts exist and omits it when empty or isolated', () => {
+  const emptyPrompt = buildHarnessSystemPrompt('standard', '', {}, true, {
+    artifactVersions: {},
+  });
+  assert.doesNotMatch(emptyPrompt, /<session_artifacts>/);
+
+  const artifactVersions = {
+    'sprint-board': [
+      {
+        version: 2,
+        timestamp: 2000,
+        messageId: 'm2',
+        source: 'model' as const,
+        artifact: {
+          id: 'sprint-board',
+          title: 'Sprint Kanban Board',
+          type: 'react' as const,
+          language: 'tsx',
+          content: '/** Drag-and-drop sprint task board. */\nexport default function Board() { return null; }',
+          isStreaming: false,
+        },
+      },
+    ],
+  };
+
+  const withArtifacts = buildHarnessSystemPrompt('standard', '', {}, true, {
+    artifactVersions,
+  });
+  assert.match(withArtifacts, /<session_artifacts>/);
+  assert.match(withArtifacts, /"Sprint Kanban Board" \(id: sprint-board, type: react, v2, 2 lines\): Drag-and-drop sprint task board\./);
+
+  const isolated = buildHarnessSystemPrompt('standard', '', {}, true, {
+    artifactVersions,
+    workspaceAccessDisabled: true,
+  });
+  assert.doesNotMatch(isolated, /<session_artifacts>/);
+});
+
 
 
 

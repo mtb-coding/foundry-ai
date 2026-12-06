@@ -1,5 +1,6 @@
 import type {
   ArtifactType,
+  ArtifactVersion,
   MemoryEntry,
   MessageSegment,
   ParsedArtifact,
@@ -10,6 +11,7 @@ import type {
   SystemPreset,
   WorkspaceFile,
 } from '../types/harness';
+import { formatArtifactsForSystemPrompt } from './artifactVersions';
 import { formatMemoriesForSystemPrompt, MEMORY_PROMPT_MAX_CHARS } from './memoryStore';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
@@ -365,6 +367,7 @@ export interface HarnessPromptOptions {
   workspaceScopeNote?: string;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
+  artifactVersions?: Record<string, ArtifactVersion[]>;
   profileName?: string;
   profileInstructions?: string;
 }
@@ -394,6 +397,7 @@ export function buildHarnessSystemPrompt(
     findFilesToolEnabled = false,
     runCommandEnabled = true,
     workspaceScopeNote,
+    artifactVersions,
     profileName,
     profileInstructions,
   } = options;
@@ -504,6 +508,12 @@ You have access to tools: ${toolNames.join(', ')}.${
       ? `\n\n<compacted_history_summary>\nSummary of earlier turns in this session:\n${compactedSummary.trim()}\n</compacted_history_summary>`
       : '';
 
+  const formattedArtifacts =
+    !workspaceAccessDisabled && artifactVersions
+      ? formatArtifactsForSystemPrompt(artifactVersions)
+      : '';
+  const artifactsBlock = formattedArtifacts ? `\n\n${formattedArtifacts}` : '';
+
   const currentDateIso = new Date().toISOString().slice(0, 10);
 
   return `${STANDARD_ENGINEER_INTRO}
@@ -543,5 +553,5 @@ Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
 - Keep prose concise and focus strictly on technical changes or answers.
 - Use specific, targeted web search queries (concrete topics, entities, timeframes, or keywords rather than overly broad phrases) and write detailed, actionable routine prompts (clearly stating scope, sources/criteria, and desired output format) whenever specificity produces better results.
-- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${workspaceSummary}`;
+- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${artifactsBlock}${workspaceSummary}`;
 }

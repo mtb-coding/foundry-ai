@@ -4,6 +4,8 @@ import type { ArtifactVersion } from '../types/harness';
 import {
   createEditedVersion,
   createRestoredVersion,
+  extractArtifactDescription,
+  formatArtifactsForSystemPrompt,
   summarizeVersionDiff,
 } from './artifactVersions';
 
@@ -54,3 +56,86 @@ test('createEditedVersion appends a manual edit revision and skips no-op edits',
   assert.equal(edited[1].label, 'Manual edit');
   assert.equal(edited[1].artifact.content, 'updated text');
 });
+
+test('extractArtifactDescription produces concise summaries across latex, react, mermaid, and svg artifacts', () => {
+  const latexDesc = extractArtifactDescription({
+    id: 'paper',
+    title: 'Paper',
+    type: 'latex',
+    language: 'latex',
+    isStreaming: false,
+    content: '\\documentclass{article}\n\\begin{document}\n\\section{Introduction}\n\\section{Benchmarks}\n\\end{document}',
+  });
+  assert.match(latexDesc, /Sections: Introduction, Benchmarks/);
+
+  const reactDesc = extractArtifactDescription({
+    id: 'kanban',
+    title: 'Kanban',
+    type: 'react',
+    language: 'tsx',
+    isStreaming: false,
+    content: 'export default function KanbanBoard() { return <h1>Sprint Board</h1>; }',
+  });
+  assert.match(reactDesc, /Sprint Board/);
+  assert.match(reactDesc, /KanbanBoard/);
+
+  const mermaidDesc = extractArtifactDescription({
+    id: 'arch',
+    title: 'Architecture',
+    type: 'mermaid',
+    language: 'mermaid',
+    isStreaming: false,
+    content: 'flowchart TD\nA[Client App] --> B[Proxy API]\nB --> C[Local Ollama]',
+  });
+  assert.match(mermaidDesc, /Mermaid flowchart/);
+  assert.match(mermaidDesc, /Client App/);
+
+  const svgDesc = extractArtifactDescription({
+    id: 'house',
+    title: 'House',
+    type: 'svg',
+    language: 'svg',
+    isStreaming: false,
+    content: '<svg viewBox="0 0 200 200"><title>Red Roof Cottage</title><rect /></svg>',
+  });
+  assert.match(svgDesc, /Red Roof Cottage/);
+});
+
+test('formatArtifactsForSystemPrompt lists latest versions sorted by recency and caps overflow', () => {
+  assert.equal(formatArtifactsForSystemPrompt({}), '');
+
+  const map: Record<string, ArtifactVersion[]> = {
+    'doc-1': [
+      makeVersion(1, '\\section{Draft}'),
+      makeVersion(2, '\\section{Overview}\n\\section{Results}'),
+    ],
+    'ui-1': [
+      {
+        version: 1,
+        timestamp: 5000,
+        messageId: 'msg-ui',
+        source: 'model',
+        artifact: {
+          id: 'ui-1',
+          title: 'Audio Sequencer',
+          type: 'react',
+          language: 'tsx',
+          content: '/** 16-step Web Audio drum matrix with BPM control. */\nexport default function App() { return null; }',
+          isStreaming: false,
+        },
+      },
+    ],
+  };
+
+  const formatted = formatArtifactsForSystemPrompt(map);
+  assert.match(formatted, /<session_artifacts>/);
+  assert.match(formatted, /"Audio Sequencer" \(id: ui-1, type: react, v1, 2 lines\): 16-step Web Audio drum matrix/);
+  assert.match(formatted, /"Design Spec" \(id: doc-1, type: latex, v2, 2 lines\): Sections: Overview, Results/);
+  assert.ok(formatted.indexOf('Audio Sequencer') < formatted.indexOf('Design Spec'));
+
+  const capped = formatArtifactsForSystemPrompt(map, 1);
+  assert.match(capped, /Audio Sequencer/);
+  assert.doesNotMatch(capped, /Design Spec/);
+  assert.match(capped, /\.\.\.and 1 older artifact/);
+});
+

@@ -1011,6 +1011,9 @@ export default function App() {
             content: routine.prompt,
             createdAt: now,
           };
+          const linkedRoutineSession = resolvedWs.linkedSessionId
+            ? sessionsRef.current.find((s) => s.id === resolvedWs.linkedSessionId)
+            : undefined;
           const routinePromptOptions = {
             memories: memoriesRef.current,
             sessionId: resolvedWs.linkedSessionId || activeSessionRef.current.id,
@@ -1023,6 +1026,7 @@ export default function App() {
             findFilesToolEnabled: !resolvedWs.accessDisabled,
             runCommandEnabled: false,
             workspaceScopeNote: resolvedWs.scopeNote,
+            artifactVersions: linkedRoutineSession?.artifactVersions,
             profileName: activeProfile.name,
             profileInstructions: activeProfile.instructions,
           };
@@ -1985,6 +1989,7 @@ export default function App() {
         routinesToolEnabled: true,
         rankedMemories: memoryRanking?.ranked,
         relevantMemoryIds: memoryRanking?.relevantIds,
+        artifactVersions: activeSessionRef.current.artifactVersions,
         profileName: activeProfile.name,
         profileInstructions: activeProfile.instructions,
       };
