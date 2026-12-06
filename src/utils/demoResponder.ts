@@ -501,7 +501,7 @@ export function buildDemoRoutineOutput(
 
 - **Status:** Executed successfully in Demo Mode.${wsSection ? `\n${wsSection}` : ''}
 - **Summary:** When connected to a live local Ollama server, Foundry sends this prompt directly to \`${model}\` on schedule and saves the full model response right here in your Routine Run History.
-- **Next Steps:** Review or tweak the schedule anytime from the **Routines** panel, or click **Open in Chat** to continue interactively.`;
+- **Next Steps:** Review or tweak the schedule anytime from the **Routines** panel, or click **Continue in Chat** to continue interactively.`;
 }
 
 export async function streamDemoResponse(params: {

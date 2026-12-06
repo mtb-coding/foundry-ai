@@ -604,3 +604,66 @@ export function saveRoutineRuns(runs: RoutineRun[], storage?: Pick<Storage, 'set
     // ignore quota errors
   }
 }
+
+export const ROUTINE_LAST_SEEN_KEY = 'foundry-routines-last-seen-v1';
+export const ROUTINE_NOTIFICATIONS_KEY = 'foundry-routines-notifications-v1';
+
+export function isRoutineRunUnread(run: RoutineRun, lastSeenAt: number): boolean {
+  if (run.status === 'running') return false;
+  const ts = run.completedAt ?? run.startedAt;
+  return ts > lastSeenAt;
+}
+
+export function countUnreadRoutineRuns(runs: RoutineRun[], lastSeenAt: number): number {
+  let count = 0;
+  for (const run of runs) {
+    if (isRoutineRunUnread(run, lastSeenAt)) count += 1;
+  }
+  return count;
+}
+
+export function loadRoutineLastSeenAt(storage?: Pick<Storage, 'getItem'>): number {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return 0;
+    const raw = store.getItem(ROUTINE_LAST_SEEN_KEY);
+    const num = raw ? Number(raw) : 0;
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveRoutineLastSeenAt(ts: number, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    store.setItem(ROUTINE_LAST_SEEN_KEY, String(Math.max(0, Math.trunc(ts))));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadRoutineNotificationsEnabled(storage?: Pick<Storage, 'getItem'>): boolean {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return false;
+    return store.getItem(ROUTINE_NOTIFICATIONS_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveRoutineNotificationsEnabled(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem'>
+): void {
+  try {
+    const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!store) return;
+    store.setItem(ROUTINE_NOTIFICATIONS_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore
+  }
+}
+

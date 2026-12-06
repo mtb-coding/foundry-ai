@@ -157,6 +157,10 @@ export interface ChatMessage {
   agentRounds?: AgentRound[];
   ragHits?: RagChunkHit[];
   ragModel?: string;
+  /** Snapshot of workspace files immediately before this assistant turn modified them. */
+  workspaceBefore?: Record<string, WorkspaceFile>;
+  /** Snapshot of workspace files immediately after this assistant turn finished. */
+  workspaceAfter?: Record<string, WorkspaceFile>;
 }
 
 export interface ArtifactVersion {
@@ -249,6 +253,7 @@ export interface StudioSession {
   id: string;
   title: string;
   updatedAt: number;
+  pinned?: boolean;
   model: string;
   diskRoot?: string;
   parentSessionId?: string;

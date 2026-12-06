@@ -527,7 +527,7 @@ When creating or updating interactive apps, UI previews, diagrams, or standalone
 </artifact>
 
 Supported artifact types:
-- type="react" (TSX component with \`export default function App()\`, Tailwind classes, lucide-react, and relative workspace imports)
+- type="react" (TSX component with \`export default function App()\`, Tailwind classes, lucide-react, recharts for charts/data-viz, and relative workspace imports)
 - type="html" (standalone HTML/CSS/JS document)
 - type="svg" (standalone SVG graphic)
 - type="mermaid" (Mermaid diagram syntax rendered to SVG)

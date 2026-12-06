@@ -229,3 +229,62 @@ test('resolveRoutineWorkspace handles none, specific session, and all_readonly s
   assert.ok(paths.some((p) => p.includes('audio-sequencer') && p.endsWith('src/audio/engine.ts')));
 });
 
+test('countUnreadRoutineRuns ignores running and already-seen runs', async () => {
+  const { countUnreadRoutineRuns, isRoutineRunUnread } = await import('./routineStore');
+  const runs = [
+    {
+      id: 'r1',
+      routineId: 'rt-1',
+      routineName: 'Digest',
+      model: 'gemma4:12b',
+      prompt: 'p',
+      trigger: 'scheduled' as const,
+      status: 'completed' as const,
+      startedAt: 1000,
+      completedAt: 1500,
+      output: 'old',
+    },
+    {
+      id: 'r2',
+      routineId: 'rt-1',
+      routineName: 'Digest',
+      model: 'gemma4:12b',
+      prompt: 'p',
+      trigger: 'scheduled' as const,
+      status: 'running' as const,
+      startedAt: 3000,
+    },
+    {
+      id: 'r3',
+      routineId: 'rt-1',
+      routineName: 'Digest',
+      model: 'gemma4:12b',
+      prompt: 'p',
+      trigger: 'scheduled' as const,
+      status: 'completed' as const,
+      startedAt: 2000,
+      completedAt: 2500,
+      output: 'new',
+    },
+    {
+      id: 'r4',
+      routineId: 'rt-2',
+      routineName: 'Check',
+      model: 'gemma4:12b',
+      prompt: 'p',
+      trigger: 'manual' as const,
+      status: 'error' as const,
+      startedAt: 2600,
+      completedAt: 2700,
+      reason: 'err',
+    },
+  ];
+
+  assert.equal(isRoutineRunUnread(runs[0], 2000), false);
+  assert.equal(isRoutineRunUnread(runs[1], 2000), false);
+  assert.equal(isRoutineRunUnread(runs[2], 2000), true);
+  assert.equal(countUnreadRoutineRuns(runs, 2000), 2);
+  assert.equal(countUnreadRoutineRuns(runs, 3000), 0);
+});
+
+

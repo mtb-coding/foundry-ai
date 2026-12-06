@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
+  BellOff,
   CalendarClock,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Loader2,
@@ -32,6 +35,7 @@ import {
   formatRelativeTime,
   formatRoutineSchedule,
   formatRoutineWorkspaceScope,
+  isRoutineRunUnread,
   pad2,
   type RoutineInput,
 } from '../utils/routineStore';
@@ -64,6 +68,11 @@ interface RoutinesViewProps {
   onCancelQueued: (routineId: string) => void;
   onClearRuns: (routineId?: string) => void;
   onContinueInChat: (run: RoutineRun) => void;
+  unreadRunCount: number;
+  lastSeenAt: number;
+  notificationsEnabled: boolean;
+  onToggleNotifications: () => void;
+  onMarkAllRead: () => void;
 }
 
 type RoutineFilter = 'all' | 'active' | 'paused' | 'queued';
@@ -89,6 +98,11 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   onCancelQueued,
   onClearRuns,
   onContinueInChat,
+  unreadRunCount,
+  lastSeenAt,
+  notificationsEnabled,
+  onToggleNotifications,
+  onMarkAllRead,
 }) => {
   const [filter, setFilter] = useState<RoutineFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(() => routines[0]?.id ?? null);
@@ -335,6 +349,42 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                 Retry
               </button>
             </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="routines-notify-toggle"
+            onClick={onToggleNotifications}
+            aria-pressed={notificationsEnabled}
+            title={
+              notificationsEnabled
+                ? 'Desktop notifications enabled for completed or failed routines'
+                : 'Enable desktop browser notifications when routines finish'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium shrink-0 ${
+              notificationsEnabled
+                ? 'border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            {notificationsEnabled ? (
+              <Bell className="w-3.5 h-3.5" />
+            ) : (
+              <BellOff className="w-3.5 h-3.5" />
+            )}
+            <span>{notificationsEnabled ? 'Alerts On' : 'Alerts Off'}</span>
+          </button>
+
+          {unreadRunCount > 0 && (
+            <button
+              type="button"
+              data-testid="routines-mark-read-btn"
+              onClick={onMarkAllRead}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 shrink-0"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+              Mark Read ({unreadRunCount})
+            </button>
           )}
 
           <button
@@ -1040,14 +1090,27 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-3" data-testid="routine-run-history">
-                    {visibleRuns.map((run) => (
+                    {visibleRuns.map((run) => {
+                      const isUnread = isRoutineRunUnread(run, lastSeenAt);
+                      return (
                       <article
                         key={run.id}
                         data-testid={`routine-run-${run.status}`}
-                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11151E] p-4 space-y-3"
+                        className={`rounded-2xl border bg-white dark:bg-[#11151E] p-4 space-y-3 ${
+                          isUnread
+                            ? 'border-blue-500/45 shadow-xs'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
+                            {isUnread && (
+                              <span
+                                data-testid="routine-run-unread-dot"
+                                title="Unread run"
+                                className="w-2 h-2 rounded-full bg-blue-500 shrink-0"
+                              />
+                            )}
                             {statusPill(run)}
                             {historyScope === 'all' && (
                               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -1060,14 +1123,15 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                             </span>
                           </div>
 
-                          {run.status === 'completed' && run.output && (
+                          {(run.status === 'completed' || (run.status === 'error' && run.output)) && run.output && (
                             <button
                               type="button"
+                              data-testid="routine-continue-chat-btn"
                               onClick={() => onContinueInChat(run)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-500/40"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-blue-500/30 bg-blue-500/8 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/15"
                             >
                               <MessageSquarePlus className="w-3 h-3" />
-                              Open in Chat
+                              Continue in Chat
                             </button>
                           )}
                         </div>
@@ -1084,7 +1148,8 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                           </div>
                         )}
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

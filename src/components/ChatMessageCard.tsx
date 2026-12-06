@@ -46,6 +46,7 @@ import {
 } from '../utils/documentExport';
 import { isLatexDocumentContent } from '../utils/latexDocument';
 import { formatBytes } from '../utils/workspaceTree';
+import { diffWorkspaceSnapshots, summarizeWorkspaceDiff } from '../utils/workspaceCheckpoints';
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
@@ -70,6 +71,8 @@ interface ChatMessageCardProps {
   onRegenerateMessage?: (messageId: string, overrideModel?: string) => void;
   onForkFromMessage?: (messageId: string) => void;
   onQuoteSelection?: (quote: { messageId: string; text: string; model?: string }) => void;
+  onInspectTurnDiff?: (messageId: string) => void;
+  onRevertTurnWorkspace?: (messageId: string) => void;
   memoryEnabled?: boolean;
   onOpenMemory?: () => void;
 }
@@ -268,6 +271,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   onRegenerateMessage,
   onForkFromMessage,
   onQuoteSelection,
+  onInspectTurnDiff,
+  onRevertTurnWorkspace,
   memoryEnabled = true,
   onOpenMemory,
 }) => {
@@ -1138,6 +1143,55 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           </div>
         );
       })()}
+      {!isStreaming && message.workspaceBefore && message.workspaceAfter && (() => {
+        const turnDiffs = diffWorkspaceSnapshots(message.workspaceBefore, message.workspaceAfter);
+        if (turnDiffs.length === 0) return null;
+        const summary = summarizeWorkspaceDiff(turnDiffs);
+        return (
+          <div
+            data-testid="turn-checkpoint-bar"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141D] px-3 py-2 text-xs"
+          >
+            <div className="flex items-center gap-2 font-mono text-[11.5px] text-slate-600 dark:text-slate-300">
+              <FileDiff className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span>
+                {summary.fileCount} workspace {summary.fileCount === 1 ? 'file' : 'files'} changed
+              </span>
+              <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                +{summary.addedLines}
+              </span>
+              <span className="text-red-500 dark:text-red-400 tabular-nums">
+                -{summary.removedLines}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {onInspectTurnDiff && (
+                <button
+                  type="button"
+                  data-testid="turn-diff-btn"
+                  onClick={() => onInspectTurnDiff(message.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171C28] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                >
+                  <FileDiff className="w-3 h-3" />
+                  View Diff
+                </button>
+              )}
+              {onRevertTurnWorkspace && (
+                <button
+                  type="button"
+                  data-testid="turn-revert-btn"
+                  onClick={() => onRevertTurnWorkspace(message.id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-500/35 bg-amber-500/8 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Revert Workspace
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {!isStreaming && (() => {
         const plainProse = parsed.segments
           .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')

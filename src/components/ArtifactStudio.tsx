@@ -15,6 +15,7 @@ import {
   FolderPlus,
   History,
   Layers,
+  List,
   Monitor,
   Printer,
   RefreshCw,
@@ -31,6 +32,7 @@ import {
 import mermaid from 'mermaid';
 import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
+import { buildSideBySideDiff } from '../utils/workspaceCheckpoints';
 import { summarizeVersionDiff } from '../utils/artifactVersions';
 import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes';
 import {
@@ -766,6 +768,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diffBaseIdx, setDiffBaseIdx] = useState<number>(0);
   const [diffTargetIdx, setDiffTargetIdx] = useState<number>(0);
+  const [diffLayout, setDiffLayout] = useState<'split' | 'unified'>('split');
   const [editDraft, setEditDraft] = useState<string | null>(null);
   const [exportToast, setExportToast] = useState<'pdf' | 'docx' | null>(null);
   const [pdfExporting, setPdfExporting] = useState(false);
@@ -1846,36 +1849,121 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 </span>
               </div>
 
-              {onRestoreVersion && safeBaseIdx !== versions.length - 1 && (
-                <button
-                  type="button"
-                  onClick={() => onRestoreVersion(safeBaseIdx)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  Restore v{diffBaseVersion.version}
-                </button>
-              )}
-            </div>
-            <div className="font-mono text-[12.5px] leading-6 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-              {diffLines.map((line, i) => (
-                <div
-                  key={i}
-                  className={`flex px-3 ${
-                    line.type === 'add'
-                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : line.type === 'remove'
-                      ? 'bg-red-500/12 text-red-700 dark:text-red-300'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <span className="w-6 shrink-0 select-none opacity-60">
-                    {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
-                  </span>
-                  <span className="whitespace-pre-wrap break-all">{line.text || ' '}</span>
+              <div className="flex items-center gap-2">
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-200/80 dark:bg-[#1B202E]">
+                  <button
+                    type="button"
+                    data-testid="artifact-diff-split-btn"
+                    onClick={() => setDiffLayout('split')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                      diffLayout === 'split'
+                        ? 'bg-white dark:bg-[#272F42] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Columns2 className="w-3 h-3" />
+                    Side-by-Side
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="artifact-diff-unified-btn"
+                    onClick={() => setDiffLayout('unified')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
+                      diffLayout === 'unified'
+                        ? 'bg-white dark:bg-[#272F42] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <List className="w-3 h-3" />
+                    Unified
+                  </button>
                 </div>
-              ))}
+                {onRestoreVersion && safeBaseIdx !== versions.length - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onRestoreVersion(safeBaseIdx)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Restore v{diffBaseVersion.version}
+                  </button>
+                )}
+              </div>
             </div>
+            {diffLayout === 'split' ? (
+              <div
+                data-testid="artifact-diff-side-by-side"
+                className="font-mono text-[12px] leading-6 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
+              >
+                <div className="min-w-[600px]">
+                  <div className="grid grid-cols-2 border-b border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-[#141824] text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <div className="px-3 py-1 border-r border-slate-200 dark:border-slate-800">
+                      v{diffBaseVersion.version}
+                    </div>
+                    <div className="px-3 py-1">v{diffTargetVersion.version}</div>
+                  </div>
+                  {buildSideBySideDiff(
+                    diffBaseVersion.artifact.content,
+                    diffTargetVersion.artifact.content
+                  ).map((row, i) => (
+                    <div key={i} className="grid grid-cols-2">
+                      <div
+                        className={`flex border-r border-slate-200 dark:border-slate-800 px-2 ${
+                          row.leftType === 'remove'
+                            ? 'bg-red-500/12 text-red-700 dark:text-red-300'
+                            : row.leftType === 'empty'
+                            ? 'bg-slate-50 dark:bg-[#0D1017] text-slate-400'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
+                          {row.leftLineNum ?? ''}
+                        </span>
+                        <span className="whitespace-pre-wrap break-all flex-1">
+                          {row.leftText || ' '}
+                        </span>
+                      </div>
+                      <div
+                        className={`flex px-2 ${
+                          row.rightType === 'add'
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                            : row.rightType === 'empty'
+                            ? 'bg-slate-50 dark:bg-[#0D1017] text-slate-400'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
+                          {row.rightLineNum ?? ''}
+                        </span>
+                        <span className="whitespace-pre-wrap break-all flex-1">
+                          {row.rightText || ' '}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="font-mono text-[12.5px] leading-6 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                {diffLines.map((line, i) => (
+                  <div
+                    key={i}
+                    className={`flex px-3 ${
+                      line.type === 'add'
+                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                        : line.type === 'remove'
+                        ? 'bg-red-500/12 text-red-700 dark:text-red-300'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <span className="w-6 shrink-0 select-none opacity-60">
+                      {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
+                    </span>
+                    <span className="whitespace-pre-wrap break-all">{line.text || ' '}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

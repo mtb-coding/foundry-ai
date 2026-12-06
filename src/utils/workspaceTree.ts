@@ -80,8 +80,8 @@ export function buildFileTree(files: Record<string, WorkspaceFile>): FileTreeNod
  * Computes a clean LCS-based line diff between previous and current file contents.
  */
 export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
-  const a = oldText.split('\n');
-  const b = newText.split('\n');
+  const a = oldText.length === 0 ? [] : oldText.split('\n');
+  const b = newText.length === 0 ? [] : newText.split('\n');
   const m = a.length;
   const n = b.length;
 

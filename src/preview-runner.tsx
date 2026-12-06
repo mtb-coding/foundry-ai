@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import * as LucideIcons from 'lucide-react';
+import * as Recharts from 'recharts';
 import { motion, AnimatePresence } from 'motion/react';
 import { transform } from 'sucrase';
 import { install, defineConfig } from '@twind/core';
@@ -11,7 +12,7 @@ install(
   defineConfig({
     presets: [presetTailwind()],
     darkMode: 'class',
-    ignorelist: [/^lucide/, /^animate-/],
+    ignorelist: [/^lucide/, /^animate-/, /^recharts-/, /^[xy]Axis$/],
     theme: {
       extend: {
         colors: {
@@ -53,6 +54,7 @@ const moduleRegistry: Record<string, unknown> = {
   'react-dom': { createRoot },
   'react-dom/client': { createRoot },
   'lucide-react': safeLucide,
+  recharts: Recharts,
   'motion/react': { motion, AnimatePresence },
   'framer-motion': { motion, AnimatePresence },
 };

@@ -8,15 +8,20 @@ import {
   Columns2,
   FileCode2,
   GitBranch,
+  HardDriveDownload,
   Layers,
   MessageSquare,
   Moon,
   PanelLeft,
+  Pin,
+  PinOff,
   Plus,
+  Search,
   Server,
   SlidersHorizontal,
   Sun,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   AgentRound,
@@ -107,19 +112,34 @@ import {
 import {
   appendRoutineRun,
   computeNextRunAt,
+  countUnreadRoutineRuns,
   deleteRoutineEntry,
   evaluateDueRoutines,
   formatRoutineWorkspaceScope,
+  loadRoutineLastSeenAt,
+  loadRoutineNotificationsEnabled,
   loadRoutineRuns,
   loadRoutines,
   patchRoutineEntry,
   resolveRoutineWorkspace,
+  saveRoutineLastSeenAt,
+  saveRoutineNotificationsEnabled,
   saveRoutineRuns,
   saveRoutines,
   updateRoutineRun,
   upsertRoutineEntry,
   type RoutineInput,
 } from './utils/routineStore';
+import {
+  cloneWorkspaceSnapshot,
+  diffWorkspaceSnapshots,
+} from './utils/workspaceCheckpoints';
+import {
+  createFoundryBackup,
+  mergeFoundryBackup,
+  sortAndFilterSessions,
+  type FoundryBackupBundle,
+} from './utils/sessionBackup';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -128,6 +148,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { MemoryModal } from './components/MemoryModal';
 import { RoutinesView } from './components/RoutinesView';
+import { DiffViewerModal } from './components/DiffViewerModal';
+import { BackupModal } from './components/BackupModal';
 
 const STORAGE_SESSIONS_KEY = 'foundry_sessions_v1';
 const STORAGE_ACTIVE_ID_KEY = 'foundry_active_session_v1';
@@ -305,6 +327,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [diffModalMessageId, setDiffModalMessageId] = useState<string | null>(null);
+  const [sessionSearchQuery, setSessionSearchQuery] = useState('');
   const [activeView, setActiveView] = useState<'chat' | 'routines'>('chat');
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
@@ -319,6 +344,22 @@ export default function App() {
   const [routineRuns, setRoutineRuns] = useState<RoutineRun[]>(() => loadRoutineRuns());
   const [runningRoutineIds, setRunningRoutineIds] = useState<string[]>([]);
   const runningRoutineIdsRef = useRef<Set<string>>(new Set());
+  const [routineLastSeenAt, setRoutineLastSeenAt] = useState<number>(() =>
+    loadRoutineLastSeenAt()
+  );
+  const [routineNotificationsEnabled, setRoutineNotificationsEnabled] = useState<boolean>(() =>
+    loadRoutineNotificationsEnabled()
+  );
+  const routineNotificationsEnabledRef = useRef<boolean>(routineNotificationsEnabled);
+  routineNotificationsEnabledRef.current = routineNotificationsEnabled;
+  const unreadRoutineCount = useMemo(
+    () => countUnreadRoutineRuns(routineRuns, routineLastSeenAt),
+    [routineRuns, routineLastSeenAt]
+  );
+  const filteredSessions = useMemo(
+    () => sortAndFilterSessions(sessions, sessionSearchQuery),
+    [sessions, sessionSearchQuery]
+  );
 
   const [customProfiles, setCustomProfiles] = useState<ModelProfile[]>(() => loadCustomProfiles());
   const allProfiles = useMemo(() => getAllProfiles(customProfiles), [customProfiles]);
@@ -425,6 +466,14 @@ export default function App() {
   useEffect(() => {
     saveRoutineRuns(routineRuns);
   }, [routineRuns]);
+
+  useEffect(() => {
+    saveRoutineLastSeenAt(routineLastSeenAt);
+  }, [routineLastSeenAt]);
+
+  useEffect(() => {
+    saveRoutineNotificationsEnabled(routineNotificationsEnabled);
+  }, [routineNotificationsEnabled]);
 
   // Check local Ollama daemon health on mount
   const testOllamaConnection = useCallback(
@@ -996,13 +1045,27 @@ export default function App() {
             readOnly: resolvedWs.readOnly,
             accessDisabled: resolvedWs.accessDisabled,
           });
+          const completedAt = Date.now();
           setRoutineRuns((prev) =>
             updateRoutineRun(prev, runId, {
               status: 'completed',
-              completedAt: Date.now(),
+              completedAt,
               output,
             })
           );
+          if (
+            routineNotificationsEnabledRef.current &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification(`Routine completed: ${routine.name}`, {
+                body: output.replace(/[#*_`]/g, '').slice(0, 140),
+              });
+            } catch {
+              // ignore blocked iframe notifications
+            }
+          }
         } else {
           const controller = new AbortController();
           const routineMsg: ChatMessage = {
@@ -1119,13 +1182,27 @@ export default function App() {
                   }
                 : undefined,
             });
+            const finalText = res.text || '(No text output returned.)';
             setRoutineRuns((prev) =>
               updateRoutineRun(prev, runId, {
                 status: 'completed',
                 completedAt: Date.now(),
-                output: res.text || '(No text output returned.)',
+                output: finalText,
               })
             );
+            if (
+              routineNotificationsEnabledRef.current &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              try {
+                new Notification(`Routine completed: ${routine.name}`, {
+                  body: finalText.replace(/[#*_`]/g, '').slice(0, 140),
+                });
+              } catch {
+                // ignore
+              }
+            }
           } else {
             const res = await streamOllamaChat({
               model: targetModel,
@@ -1142,13 +1219,27 @@ export default function App() {
                 }
               },
             });
+            const finalText = res.text || '(No text output returned.)';
             setRoutineRuns((prev) =>
               updateRoutineRun(prev, runId, {
                 status: 'completed',
                 completedAt: Date.now(),
-                output: res.text || '(No text output returned.)',
+                output: finalText,
               })
             );
+            if (
+              routineNotificationsEnabledRef.current &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted'
+            ) {
+              try {
+                new Notification(`Routine completed: ${routine.name}`, {
+                  body: finalText.replace(/[#*_`]/g, '').slice(0, 140),
+                });
+              } catch {
+                // ignore
+              }
+            }
           }
         }
       } catch (err) {
@@ -1189,6 +1280,19 @@ export default function App() {
               reason: msg,
             })
           );
+          if (
+            routineNotificationsEnabledRef.current &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification(`Routine failed: ${routine.name}`, {
+                body: msg.slice(0, 140),
+              });
+            } catch {
+              // ignore
+            }
+          }
         }
       } finally {
         runningRoutineIdsRef.current.delete(routine.id);
@@ -1264,9 +1368,35 @@ export default function App() {
     );
   }, []);
 
+  const handleToggleRoutineNotifications = useCallback(async () => {
+    if (routineNotificationsEnabled) {
+      setRoutineNotificationsEnabled(false);
+      return;
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        const permission = await Notification.requestPermission();
+        setRoutineNotificationsEnabled(permission === 'granted');
+        return;
+      } catch {
+        // Fallback to enabling in-app alert preference cleanly
+      }
+    }
+    setRoutineNotificationsEnabled(true);
+  }, [routineNotificationsEnabled]);
+
+  const handleMarkRoutinesRead = useCallback(() => {
+    setRoutineLastSeenAt(Date.now());
+  }, []);
+
   const handleContinueRoutineInChat = useCallback(
     (run: RoutineRun) => {
       const now = Date.now();
+      const parentRoutine = routinesRef.current.find((r) => r.id === run.routineId);
+      const linkedSession =
+        parentRoutine?.workspaceScope === 'session' && parentRoutine.workspaceSessionId
+          ? sessionsRef.current.find((s) => s.id === parentRoutine.workspaceSessionId)
+          : undefined;
       const fresh: StudioSession = {
         id: `sess-${now}-${Math.random().toString(36).slice(2, 6)}`,
         title: `${run.routineName.slice(0, 32)}`,
@@ -1287,9 +1417,10 @@ export default function App() {
             model: run.model || activeModel,
           },
         ],
-        files: {},
+        files: linkedSession ? cloneWorkspaceSnapshot(linkedSession.files) : {},
         artifactVersions: {},
       };
+      setRoutineLastSeenAt(now);
       setSessions((prev) => [fresh, ...prev]);
       setActiveSessionId(fresh.id);
       setActiveArtifactId(null);
@@ -1297,6 +1428,61 @@ export default function App() {
       setActiveView('chat');
     },
     [activeModel]
+  );
+
+  const handleTogglePinSession = useCallback((sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === sessionId ? { ...s, pinned: !s.pinned } : s))
+    );
+  }, []);
+
+  const handleExportBackup = useCallback(() => {
+    const bundle = createFoundryBackup({
+      sessions: sessionsRef.current,
+      memories: memoriesRef.current,
+      routines: routinesRef.current,
+      routineRuns,
+      settings,
+    });
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `foundry-backup-${dateStamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [routineRuns, settings]);
+
+  const handleImportBackup = useCallback(
+    (bundle: FoundryBackupBundle, mode: 'merge' | 'replace') => {
+      const next = mergeFoundryBackup(
+        {
+          sessions: sessionsRef.current,
+          memories: memoriesRef.current,
+          routines: routinesRef.current,
+          routineRuns,
+        },
+        bundle,
+        mode
+      );
+      sessionsRef.current = next.sessions;
+      setSessions(next.sessions);
+      memoriesRef.current = next.memories;
+      setMemories(next.memories);
+      routinesRef.current = next.routines;
+      setRoutines(next.routines);
+      setRoutineRuns(next.routineRuns);
+      if (bundle.settings && mode === 'replace') {
+        setSettings((prev) => ({ ...prev, ...bundle.settings }));
+      }
+      if (next.sessions.length > 0 && !next.sessions.some((s) => s.id === activeSessionRef.current.id)) {
+        setActiveSessionId(next.sessions[0].id);
+      }
+    },
+    [routineRuns]
   );
 
   const contextPlan = useMemo(
@@ -1858,6 +2044,7 @@ export default function App() {
       overrideModel?: string
     ) => {
       const turnModel = overrideModel || activeModel;
+      const turnWorkspaceBefore = cloneWorkspaceSnapshot(workspaceSnapshot);
       setIsStreaming(true);
       userStoppedRef.current = false;
       const controller = new AbortController();
@@ -2239,6 +2426,23 @@ export default function App() {
           ),
         }));
       } finally {
+        updateActiveSession((sess) => {
+          const turnDiffs = diffWorkspaceSnapshots(turnWorkspaceBefore, sess.files);
+          if (turnDiffs.length === 0) return sess;
+          const afterSnapshot = cloneWorkspaceSnapshot(sess.files);
+          return {
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    workspaceBefore: turnWorkspaceBefore,
+                    workspaceAfter: afterSnapshot,
+                  }
+                : m
+            ),
+          };
+        });
         setIsStreaming(false);
         abortRef.current = null;
         userStoppedRef.current = false;
@@ -2258,6 +2462,59 @@ export default function App() {
       syncParsedOutputToSession,
       updateActiveSession,
     ]
+  );
+
+  const handleRevertTurnWorkspace = useCallback(
+    (messageId: string) => {
+      const targetMsg = activeSessionRef.current.messages.find((m) => m.id === messageId);
+      if (!targetMsg?.workspaceBefore) return;
+      const restoredFiles = cloneWorkspaceSnapshot(targetMsg.workspaceBefore);
+      const currentFiles = activeSessionRef.current.files;
+      const diskRoot = activeSessionRef.current.diskRoot;
+
+      updateActiveSession((sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        files: restoredFiles,
+      }));
+
+      setSelectedFilePath((prev) =>
+        prev && restoredFiles[prev] ? prev : Object.keys(restoredFiles)[0] || null
+      );
+
+      if (diskRoot) {
+        for (const path of Object.keys(currentFiles)) {
+          if (!restoredFiles[path]) {
+            void deleteDiskFile(diskRoot, path).catch(() => {});
+          }
+        }
+        for (const [path, file] of Object.entries(restoredFiles)) {
+          if (!currentFiles[path] || currentFiles[path].content !== file.content) {
+            void writeDiskFile(diskRoot, path, file.content).catch(() => {});
+          }
+        }
+      }
+    },
+    [updateActiveSession]
+  );
+
+  const activeDiffModalMessage = useMemo(
+    () =>
+      diffModalMessageId
+        ? activeSession.messages.find((m) => m.id === diffModalMessageId) || null
+        : null,
+    [activeSession.messages, diffModalMessageId]
+  );
+
+  const activeDiffModalEntries = useMemo(
+    () =>
+      activeDiffModalMessage?.workspaceBefore && activeDiffModalMessage?.workspaceAfter
+        ? diffWorkspaceSnapshots(
+            activeDiffModalMessage.workspaceBefore,
+            activeDiffModalMessage.workspaceAfter
+          )
+        : [],
+    [activeDiffModalMessage]
   );
 
   const handleQuoteSelection = useCallback(
@@ -2638,52 +2895,114 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
-            <div className="px-2 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              Sessions
-            </div>
-            {sessions.map((sess) => {
-              const isSelected = activeView === 'chat' && sess.id === activeSession.id;
-              const fCount = Object.keys(sess.files).length;
-              return (
-                <div
-                  key={sess.id}
-                  className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
-                    isSelected
-                      ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
-                  }`}
+          {/* Sidebar Session Search */}
+          <div className="px-2.5 pt-2.5 pb-1">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={sessionSearchQuery}
+                onChange={(e) => setSessionSearchQuery(e.target.value)}
+                data-testid="sidebar-session-search"
+                aria-label="Search sessions, files, and artifacts"
+                placeholder="Search chats, files, artifacts..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141822] text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+              />
+              {sessionSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSessionSearchQuery('')}
+                  aria-label="Clear session search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSessionId(sess.id);
-                      setActiveArtifactId(null);
-                      setSelectedFilePath(null);
-                      setQuotes([]);
-                      setActiveView('chat');
-                    }}
-                    className="flex-1 min-w-0 text-left"
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+            <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 dark:text-slate-500">
+              <span>{sessionSearchQuery.trim() ? 'Matching Sessions' : 'Sessions'}</span>
+              <span className="font-mono tabular-nums">{filteredSessions.length}</span>
+            </div>
+            {filteredSessions.length === 0 ? (
+              <div className="px-2.5 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
+                No sessions match "{sessionSearchQuery.trim()}".
+              </div>
+            ) : (
+              filteredSessions.map(({ session: sess, matchLabel }) => {
+                const isSelected = activeView === 'chat' && sess.id === activeSession.id;
+                const fCount = Object.keys(sess.files).length;
+                return (
+                  <div
+                    key={sess.id}
+                    data-testid={`sidebar-session-${sess.id}`}
+                    className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
+                      isSelected
+                        ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
+                    }`}
                   >
-                    <div className="text-xs font-medium truncate flex items-center gap-1.5">
-                      {sess.parentSessionId && <GitBranch className="w-3 h-3 text-blue-500 shrink-0" />}
-                      <span className="truncate">{sess.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSessionId(sess.id);
+                        setActiveArtifactId(null);
+                        setSelectedFilePath(null);
+                        setQuotes([]);
+                        setActiveView('chat');
+                      }}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                        {sess.pinned && (
+                          <Pin
+                            data-testid="session-pinned-icon"
+                            className="w-3 h-3 text-blue-500 shrink-0"
+                          />
+                        )}
+                        {sess.parentSessionId && (
+                          <GitBranch className="w-3 h-3 text-blue-500 shrink-0" />
+                        )}
+                        <span className="truncate">{sess.title}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums mt-0.5 truncate">
+                        {matchLabel ? matchLabel : `${sess.messages.length} msgs · ${fCount} files`}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="session-pin-btn"
+                        onClick={() => handleTogglePinSession(sess.id)}
+                        aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
+                        title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
+                        className={`p-1 rounded transition-opacity ${
+                          sess.pinned
+                            ? 'text-blue-500 hover:text-slate-500 opacity-100'
+                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-blue-500'
+                        }`}
+                      >
+                        {sess.pinned ? (
+                          <PinOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Pin className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSession(sess.id)}
+                        aria-label={`Delete ${sess.title}`}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-red-500 rounded transition-opacity"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums mt-0.5">
-                      {sess.messages.length} msgs · {fCount} files
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSession(sess.id)}
-                    aria-label={`Delete ${sess.title}`}
-                    className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-500 rounded transition-opacity"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
+                  </div>
+                );
+              })
+            )}
           </div>
 
           <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-1.5">
@@ -2704,11 +3023,20 @@ export default function App() {
                 <CalendarClock className="w-3.5 h-3.5 text-blue-500" />
                 Routines
               </span>
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                {routines.some((r) => typeof r.queuedAt === 'number')
-                  ? `${routines.filter((r) => typeof r.queuedAt === 'number').length} queued`
-                  : routines.filter((r) => r.enabled).length}
-              </span>
+              {unreadRoutineCount > 0 ? (
+                <span
+                  data-testid="sidebar-routines-unread"
+                  className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10.5px] font-mono font-semibold tabular-nums"
+                >
+                  {unreadRoutineCount} new
+                </span>
+              ) : (
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {routines.some((r) => typeof r.queuedAt === 'number')
+                    ? `${routines.filter((r) => typeof r.queuedAt === 'number').length} queued`
+                    : routines.filter((r) => r.enabled).length}
+                </span>
+              )}
             </button>
 
             <button
@@ -2722,6 +3050,18 @@ export default function App() {
               </span>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                 {activeSessionMemories.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-backup-btn"
+              onClick={() => setBackupOpen(true)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <HardDriveDownload className="w-3.5 h-3.5 text-slate-500" />
+                Backup & Restore
               </span>
             </button>
 
@@ -2889,6 +3229,11 @@ export default function App() {
             onCancelQueued={handleCancelQueuedRoutine}
             onClearRuns={handleClearRoutineRuns}
             onContinueInChat={handleContinueRoutineInChat}
+            unreadRunCount={unreadRoutineCount}
+            lastSeenAt={routineLastSeenAt}
+            notificationsEnabled={routineNotificationsEnabled}
+            onToggleNotifications={handleToggleRoutineNotifications}
+            onMarkAllRead={handleMarkRoutinesRead}
           />
         ) : (
           /* Split Workbench Body */
@@ -3010,6 +3355,8 @@ export default function App() {
                         onRegenerateMessage={handleRegenerateAssistant}
                         onForkFromMessage={handleForkFromMessage}
                         onQuoteSelection={handleQuoteSelection}
+                        onInspectTurnDiff={(msgId) => setDiffModalMessageId(msgId)}
+                        onRevertTurnWorkspace={handleRevertTurnWorkspace}
                         memoryEnabled={settings.memoryEnabled}
                         onOpenMemory={() => setMemoryOpen(true)}
                       />
@@ -3297,6 +3644,35 @@ export default function App() {
         onCompactContext={
           contextPlan.messagesToCompact.length > 0 ? handleCompactContext : undefined
         }
+      />
+
+      <DiffViewerModal
+        open={Boolean(activeDiffModalMessage)}
+        title="Workspace Checkpoint Diff"
+        subtitle={
+          activeDiffModalMessage
+            ? `Changes made by ${activeDiffModalMessage.model || activeModel} at ${new Date(
+                activeDiffModalMessage.createdAt
+              ).toLocaleTimeString()}`
+            : undefined
+        }
+        entries={activeDiffModalEntries}
+        onClose={() => setDiffModalMessageId(null)}
+        onRevert={
+          activeDiffModalMessage
+            ? () => handleRevertTurnWorkspace(activeDiffModalMessage.id)
+            : undefined
+        }
+      />
+
+      <BackupModal
+        open={backupOpen}
+        sessionCount={sessions.length}
+        memoryCount={memories.length}
+        routineCount={routines.length}
+        onClose={() => setBackupOpen(false)}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
       />
     </div>
   );

@@ -1,0 +1,265 @@
+import type {
+  InferenceSettings,
+  MemoryEntry,
+  Routine,
+  RoutineRun,
+  StudioSession,
+} from '../types/harness';
+
+export type SessionMatchSource = 'title' | 'messages' | 'files' | 'artifacts';
+
+export interface SessionSearchResult {
+  session: StudioSession;
+  matchedIn: SessionMatchSource[];
+  matchLabel?: string;
+}
+
+/**
+ * Sorts pinned sessions ahead of unpinned sessions (newest updatedAt first within each group)
+ * and filters across titles, message text, workspace file paths, and artifact titles/IDs.
+ */
+export function sortAndFilterSessions(
+  sessions: StudioSession[],
+  rawQuery: string
+): SessionSearchResult[] {
+  const query = rawQuery.trim().toLowerCase();
+  const sorted = [...sessions].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+
+  if (!query) {
+    return sorted.map((session) => ({ session, matchedIn: [] }));
+  }
+
+  const results: SessionSearchResult[] = [];
+  for (const session of sorted) {
+    const matchedIn: SessionMatchSource[] = [];
+    let matchLabel: string | undefined;
+
+    if ((session.title || '').toLowerCase().includes(query)) {
+      matchedIn.push('title');
+    }
+
+    const matchedFile = Object.keys(session.files || {}).find((path) =>
+      path.toLowerCase().includes(query)
+    );
+    if (matchedFile) {
+      matchedIn.push('files');
+      if (!matchLabel) matchLabel = `file: ${matchedFile}`;
+    }
+
+    let matchedArtifactTitle: string | undefined;
+    for (const [id, list] of Object.entries(session.artifactVersions || {})) {
+      const latest = list?.[list.length - 1]?.artifact;
+      const title = latest?.title || id;
+      if (title.toLowerCase().includes(query) || id.toLowerCase().includes(query)) {
+        matchedArtifactTitle = title;
+        break;
+      }
+    }
+    if (matchedArtifactTitle) {
+      matchedIn.push('artifacts');
+      if (!matchLabel) matchLabel = `artifact: ${matchedArtifactTitle}`;
+    }
+
+    const matchedMsg = (session.messages || []).find((m) =>
+      (m.content || '').toLowerCase().includes(query)
+    );
+    if (matchedMsg) {
+      matchedIn.push('messages');
+      if (!matchLabel) {
+        const idx = matchedMsg.content.toLowerCase().indexOf(query);
+        const start = Math.max(0, idx - 20);
+        const snippet = matchedMsg.content
+          .slice(start, start + 64)
+          .replace(/\s+/g, ' ')
+          .trim();
+        matchLabel = `${start > 0 ? '…' : ''}${snippet}`;
+      }
+    }
+
+    if (matchedIn.length > 0) {
+      results.push({ session, matchedIn, matchLabel });
+    }
+  }
+
+  return results;
+}
+
+export interface FoundryBackupBundle {
+  version: 1;
+  app: 'foundry';
+  exportedAt: number;
+  sessions: StudioSession[];
+  memories: MemoryEntry[];
+  routines: Routine[];
+  routineRuns: RoutineRun[];
+  settings?: Partial<InferenceSettings>;
+}
+
+export function createFoundryBackup(params: {
+  sessions: StudioSession[];
+  memories: MemoryEntry[];
+  routines: Routine[];
+  routineRuns: RoutineRun[];
+  settings?: Partial<InferenceSettings>;
+  now?: number;
+}): FoundryBackupBundle {
+  return {
+    version: 1,
+    app: 'foundry',
+    exportedAt: params.now ?? Date.now(),
+    sessions: params.sessions,
+    memories: params.memories,
+    routines: params.routines,
+    routineRuns: params.routineRuns,
+    settings: params.settings,
+  };
+}
+
+export function parseFoundryBackup(
+  rawJson: string
+): { ok: true; bundle: FoundryBackupBundle } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, error: 'Invalid JSON file.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, error: 'Backup file must contain a JSON object.' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (obj.app !== 'foundry' || obj.version !== 1) {
+    return { ok: false, error: 'Unrecognized backup format (expected Foundry v1 backup).' };
+  }
+
+  const sessions = Array.isArray(obj.sessions)
+    ? (obj.sessions.filter(
+        (s) =>
+          s &&
+          typeof s === 'object' &&
+          typeof (s as StudioSession).id === 'string' &&
+          Array.isArray((s as StudioSession).messages)
+      ) as StudioSession[])
+    : [];
+
+  const memories = Array.isArray(obj.memories)
+    ? (obj.memories.filter(
+        (m) =>
+          m &&
+          typeof m === 'object' &&
+          typeof (m as MemoryEntry).id === 'string' &&
+          typeof (m as MemoryEntry).title === 'string'
+      ) as MemoryEntry[])
+    : [];
+
+  const routines = Array.isArray(obj.routines)
+    ? (obj.routines.filter(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          typeof (r as Routine).id === 'string' &&
+          typeof (r as Routine).name === 'string'
+      ) as Routine[])
+    : [];
+
+  const routineRuns = Array.isArray(obj.routineRuns)
+    ? (obj.routineRuns.filter(
+        (r) =>
+          r &&
+          typeof r === 'object' &&
+          typeof (r as RoutineRun).id === 'string' &&
+          typeof (r as RoutineRun).routineId === 'string'
+      ) as RoutineRun[])
+    : [];
+
+  const settings =
+    obj.settings && typeof obj.settings === 'object'
+      ? (obj.settings as Partial<InferenceSettings>)
+      : undefined;
+
+  if (
+    sessions.length === 0 &&
+    memories.length === 0 &&
+    routines.length === 0 &&
+    routineRuns.length === 0
+  ) {
+    return { ok: false, error: 'Backup file does not contain any restorable data.' };
+  }
+
+  return {
+    ok: true,
+    bundle: {
+      version: 1,
+      app: 'foundry',
+      exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
+      sessions,
+      memories,
+      routines,
+      routineRuns,
+      settings,
+    },
+  };
+}
+
+function mergeByIdWithTimestamp<T extends { id: string; updatedAt?: number; startedAt?: number }>(
+  existing: T[],
+  incoming: T[]
+): T[] {
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    map.set(item.id, item);
+  }
+  for (const item of incoming) {
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+    } else {
+      const prevTs = prev.updatedAt ?? prev.startedAt ?? 0;
+      const nextTs = item.updatedAt ?? item.startedAt ?? 0;
+      if (nextTs >= prevTs) {
+        map.set(item.id, item);
+      }
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => (b.updatedAt ?? b.startedAt ?? 0) - (a.updatedAt ?? a.startedAt ?? 0)
+  );
+}
+
+export function mergeFoundryBackup(
+  current: {
+    sessions: StudioSession[];
+    memories: MemoryEntry[];
+    routines: Routine[];
+    routineRuns: RoutineRun[];
+  },
+  bundle: FoundryBackupBundle,
+  mode: 'merge' | 'replace'
+): {
+  sessions: StudioSession[];
+  memories: MemoryEntry[];
+  routines: Routine[];
+  routineRuns: RoutineRun[];
+} {
+  if (mode === 'replace') {
+    return {
+      sessions: bundle.sessions.length > 0 ? bundle.sessions : current.sessions,
+      memories: bundle.memories,
+      routines: bundle.routines,
+      routineRuns: bundle.routineRuns.slice(0, 60),
+    };
+  }
+
+  return {
+    sessions: mergeByIdWithTimestamp(current.sessions, bundle.sessions),
+    memories: mergeByIdWithTimestamp(current.memories, bundle.memories),
+    routines: mergeByIdWithTimestamp(current.routines, bundle.routines),
+    routineRuns: mergeByIdWithTimestamp(current.routineRuns, bundle.routineRuns).slice(0, 60),
+  };
+}
