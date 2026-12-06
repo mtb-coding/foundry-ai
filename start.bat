@@ -60,8 +60,27 @@ if not exist "dist\index.html" (
     echo.
 )
 
+:: Start Ollama if it is not already running
+curl -s -o nul http://127.0.0.1:11434/api/version
+if !ERRORLEVEL! NEQ 0 (
+    where ollama >nul 2>nul
+    if !ERRORLEVEL! EQU 0 (
+        echo Starting Ollama...
+        start "Ollama" /min ollama serve
+        set "OLLAMA_UP=0"
+        for /l %%i in (1,1,15) do (
+            if !OLLAMA_UP! EQU 0 (
+                ping -n 2 127.0.0.1 >nul
+                curl -s -o nul http://127.0.0.1:11434/api/version && set "OLLAMA_UP=1"
+            )
+        )
+        if !OLLAMA_UP! EQU 0 echo [WARN] Ollama did not respond after 15 seconds.
+    ) else (
+        echo [WARN] Ollama is not installed or not on PATH.
+    )
+)
+
 echo [2/2] Starting Foundry Python backend on http://127.0.0.1:3000 ...
-echo Make sure Ollama is running locally (ollama serve).
 echo.
 !PY_CMD! backend.py
 
