@@ -1240,4 +1240,113 @@ test('runLiveOllamaAgentLoop auto-approves surgical patches when requirePatchApp
   assert.equal(liveArtSteps[0].status, 'running');
 });
 
+test('runLiveOllamaAgentLoop transitions run_command date immediately from awaiting_approval to running on approval and supports rejection', async () => {
+  const statusTimeline: string[] = [];
+  let resolveApproval: ((approved: boolean) => void) | null = null;
+  let resolveExec: ((res: { exitCode: number; stdout: string; stderr: string }) => void) | null = null;
+  let turn = 0;
+
+  const loopPromise = runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-date', role: 'user', content: 'Check the system date', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, requireCommandApproval: true, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: (_text, steps) => {
+      const dateStep = steps.find((s) => s.name === 'run_command');
+      if (dateStep && statusTimeline[statusTimeline.length - 1] !== dateStep.status) {
+        statusTimeline.push(dateStep.status);
+      }
+    },
+    onUpsertFile: () => {},
+    execCommand: () =>
+      new Promise((resolve) => {
+        resolveExec = resolve;
+      }),
+    requestCommandApproval: () =>
+      new Promise<boolean>((resolve) => {
+        resolveApproval = resolve;
+      }),
+    streamTurn: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'run_command',
+                arguments: { command: 'date' },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Checked date.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  // Wait until awaiting_approval is active
+  for (let i = 0; i < 20 && !resolveApproval; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.ok(resolveApproval, 'requestCommandApproval should be awaited');
+  assert.deepEqual(statusTimeline, ['awaiting_approval']);
+
+  // User approves; step must immediately transition to running BEFORE execCommand finishes
+  resolveApproval!(true);
+  for (let i = 0; i < 20 && !resolveExec; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.ok(resolveExec, 'execCommand should start after approval');
+  assert.deepEqual(statusTimeline, ['awaiting_approval', 'running']);
+
+  resolveExec!({ exitCode: 0, stdout: 'Sat Dec  6 13:50:00 PST 2026\n', stderr: '' });
+  const approvedResult = await loopPromise;
+  assert.deepEqual(statusTimeline, ['awaiting_approval', 'running', 'completed']);
+  assert.equal(approvedResult.steps[0]?.status, 'completed');
+
+  // Verify rejection path skips execCommand
+  let rejectTurn = 0;
+  let execCalledOnReject = false;
+  const rejectStatuses: string[] = [];
+  const rejectedResult = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-date-rej', role: 'user', content: 'Run date', createdAt: 2 }],
+    settings: { ...BASE_SETTINGS, requireCommandApproval: true, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: (_text, steps) => {
+      const dateStep = steps.find((s) => s.name === 'run_command');
+      if (dateStep && rejectStatuses[rejectStatuses.length - 1] !== dateStep.status) {
+        rejectStatuses.push(dateStep.status);
+      }
+    },
+    onUpsertFile: () => {},
+    execCommand: async () => {
+      execCalledOnReject = true;
+      return { exitCode: 0, stdout: '', stderr: '' };
+    },
+    requestCommandApproval: async () => false,
+    streamTurn: async () => {
+      rejectTurn += 1;
+      if (rejectTurn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'run_command', arguments: { command: 'date' } } }],
+          stats: {},
+        };
+      }
+      return { text: 'Skipped date command.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+  assert.equal(execCalledOnReject, false);
+  assert.deepEqual(rejectStatuses, ['awaiting_approval', 'rejected']);
+  assert.equal(rejectedResult.steps[0]?.status, 'rejected');
+});
+
+
 

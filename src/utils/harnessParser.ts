@@ -392,6 +392,33 @@ export interface HarnessPromptOptions {
   skills?: SkillEntry[];
   invokedSkillIds?: string[];
   skillsWriteEnabled?: boolean;
+  now?: Date;
+}
+
+export function formatSystemPromptDateTime(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const year = now.getFullYear();
+  const month = pad(now.getMonth() + 1);
+  const day = pad(now.getDate());
+  const hours = pad(now.getHours());
+  const minutes = pad(now.getMinutes());
+  const seconds = pad(now.getSeconds());
+  const offsetMinutes = -now.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const absOffset = Math.abs(offsetMinutes);
+  const offsetStr = `${sign}${pad(Math.floor(absOffset / 60))}:${pad(absOffset % 60)}`;
+  let tzName = '';
+  try {
+    tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    tzName = '';
+  }
+  const weekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
+    now.getDay()
+  ];
+  return `${weekday}, ${year}-${month}-${day} ${hours}:${minutes}:${seconds} (UTC${offsetStr}${
+    tzName ? `, ${tzName}` : ''
+  })`;
 }
 
 export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer working inside Foundry, a local development workspace.
@@ -568,11 +595,11 @@ You have access to tools: ${toolNames.join(', ')}.${
       : '';
   const artifactsBlock = formattedArtifacts ? `\n\n${formattedArtifacts}` : '';
 
-  const currentDateIso = new Date().toISOString().slice(0, 10);
+  const currentDateTime = formatSystemPromptDateTime(options.now);
 
   return `${STANDARD_ENGINEER_INTRO}
 
-Current date: ${currentDateIso}.${profileBlock}${customInstructionsBlock}
+Current date and time: ${currentDateTime}.${profileBlock}${customInstructionsBlock}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 

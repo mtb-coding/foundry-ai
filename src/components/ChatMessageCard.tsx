@@ -303,8 +303,8 @@ const ToolStepsPanel: React.FC<{
                   </div>
                 </div>
 
-                {step.status === 'awaiting_approval' && onApproveCommand && (
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+                {step.status === 'awaiting_approval' && onApproveCommand && isStreaming ? (
+                  <div className="relative z-10 flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
                     <span className="text-[11px] text-amber-600 dark:text-amber-300">
                       {step.name === 'delete_file'
                         ? 'Allow agent to delete this file?'
@@ -314,19 +314,21 @@ const ToolStepsPanel: React.FC<{
                         ? 'Allow agent to apply this surgical file patch?'
                         : 'Allow agent to execute this shell command?'}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        data-testid="reject-command-btn"
                         onClick={() => onApproveCommand(step.id, false)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
                         <X className="w-3 h-3" />
                         Reject
                       </button>
                       <button
                         type="button"
+                        data-testid="approve-command-btn"
                         onClick={() => onApproveCommand(step.id, true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
                       >
                         <Play className="w-3 h-3" />
                         {step.name === 'delete_file'
@@ -337,7 +339,11 @@ const ToolStepsPanel: React.FC<{
                       </button>
                     </div>
                   </div>
-                )}
+                ) : step.status === 'awaiting_approval' && !isStreaming ? (
+                  <div className="pt-1 border-t border-slate-200/60 dark:border-slate-800/60 text-[11px] text-slate-500 dark:text-slate-400">
+                    Confirmation expired (generation is no longer active).
+                  </div>
+                ) : null}
 
                 {step.output && (
                   <pre className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0E14] rounded p-2 max-h-28 overflow-auto whitespace-pre-wrap">

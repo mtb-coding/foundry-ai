@@ -1655,13 +1655,19 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _run_subprocess(self, command: str, cwd: str) -> None:
         try:
+            extra_kwargs: dict[str, object] = {}
+            create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if os.name == "nt" and create_no_window:
+                extra_kwargs["creationflags"] = create_no_window
             proc = subprocess.run(
                 command,
                 cwd=cwd,
                 shell=True,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=15,
+                **extra_kwargs,
             )
             self._send_json(
                 HTTPStatus.OK,

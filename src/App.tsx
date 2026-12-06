@@ -166,6 +166,14 @@ import { SkillsModal } from './components/SkillsModal';
 import { RoutinesView } from './components/RoutinesView';
 import { DiffViewerModal } from './components/DiffViewerModal';
 import { BackupModal } from './components/BackupModal';
+import {
+  DEFAULT_SPLIT_PERCENT,
+  MAX_SPLIT_PERCENT,
+  MIN_SPLIT_PERCENT,
+  computeSplitPercentFromPointer,
+  sanitizeInterruptedAgentSteps,
+  stepSplitPercent,
+} from './utils/workspaceSplit';
 
 const STORAGE_SESSIONS_KEY = 'foundry_sessions_v1';
 const STORAGE_ACTIVE_ID_KEY = 'foundry_active_session_v1';
@@ -277,7 +285,7 @@ function loadInitialSessions(fallbackModel: string): StudioSession[] {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return sanitizeInterruptedAgentSteps(parsed);
       }
     }
   } catch {
@@ -347,7 +355,8 @@ export default function App() {
   const [studioTab, setStudioTab] = useState<'artifact' | 'files'>('artifact');
   const [layoutMode, setLayoutMode] = useState<'split' | 'chat' | 'studio'>('split');
   const [mobileTab, setMobileTab] = useState<'chat' | 'studio'>('chat');
-  const [splitPercent, setSplitPercent] = useState(44);
+  const [splitPercent, setSplitPercent] = useState(DEFAULT_SPLIT_PERCENT);
+  const [isResizing, setIsResizing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -426,7 +435,6 @@ export default function App() {
   const userStoppedRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const isResizingRef = useRef(false);
   const autoOpenedKeyRef = useRef<string | null>(null);
   const appliedMemoryOpsRef = useRef<Set<string>>(new Set());
   const appliedPatchKeysRef = useRef<Set<string>>(new Set());
@@ -554,24 +562,38 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Resizable split drag handlers
+  // Resizable split drag handlers (Pointer Events + blur/cancel safety so iframes cannot trap drag)
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!isResizingRef.current || !workspaceRef.current) return;
-      const rect = workspaceRef.current.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitPercent(Math.min(68, Math.max(28, pct)));
+    if (!isResizing) return;
+
+    const updateFromClientX = (clientX: number) => {
+      const container = workspaceRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const next = computeSplitPercentFromPointer(clientX, rect.left, rect.width);
+      if (next !== null) {
+        setSplitPercent(next);
+      }
     };
-    const onUp = () => {
-      isResizingRef.current = false;
+
+    const onPointerMove = (e: PointerEvent) => {
+      updateFromClientX(e.clientX);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    const stopResize = () => {
+      setIsResizing(false);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', stopResize);
+    window.addEventListener('pointercancel', stopResize);
+    window.addEventListener('blur', stopResize);
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', stopResize);
+      window.removeEventListener('pointercancel', stopResize);
+      window.removeEventListener('blur', stopResize);
     };
-  }, []);
+  }, [isResizing]);
 
   const updateActiveSession = useCallback(
     (updater: (prev: StudioSession) => StudioSession) => {
@@ -2751,6 +2773,29 @@ export default function App() {
                   ...m,
                   isThinking: false,
                   interruption,
+                  agentSteps: m.agentSteps?.map((s) =>
+                    s.status === 'awaiting_approval'
+                      ? {
+                          ...s,
+                          status: 'rejected',
+                          output:
+                            s.output ||
+                            (userStoppedRef.current
+                              ? 'Stopped by user.'
+                              : 'Interrupted before confirmation.'),
+                        }
+                      : s.status === 'running'
+                      ? {
+                          ...s,
+                          status: 'error',
+                          output:
+                            s.output ||
+                            (userStoppedRef.current
+                              ? 'Stopped by user.'
+                              : 'Interrupted before completion.'),
+                        }
+                      : s
+                  ),
                 }
               : m
           ),
@@ -3037,19 +3082,47 @@ export default function App() {
     [activeSession]
   );
 
-  const handleApproveCommand = useCallback((stepId: string, approved: boolean) => {
-    const resolver = pendingCommandApprovalsRef.current[stepId];
-    if (resolver) {
-      resolver(approved);
-      delete pendingCommandApprovalsRef.current[stepId];
-    }
-  }, []);
+  const handleApproveCommand = useCallback(
+    (stepId: string, approved: boolean) => {
+      const resolver = pendingCommandApprovalsRef.current[stepId];
+      if (resolver) {
+        delete pendingCommandApprovalsRef.current[stepId];
+        resolver(approved);
+        return;
+      }
+      // Fallback if resolver is missing (e.g., stale or interrupted step) so buttons never hang
+      updateActiveSession((sess) => ({
+        ...sess,
+        messages: sess.messages.map((m) =>
+          m.agentSteps?.some((s) => s.id === stepId && s.status === 'awaiting_approval')
+            ? {
+                ...m,
+                agentSteps: m.agentSteps.map((s) =>
+                  s.id === stepId
+                    ? {
+                        ...s,
+                        status: approved ? 'error' : 'rejected',
+                        output:
+                          s.output ||
+                          (approved
+                            ? 'Confirmation expired before execution.'
+                            : 'Command rejected by user.'),
+                      }
+                    : s
+                ),
+              }
+            : m
+        ),
+      }));
+    },
+    [updateActiveSession]
+  );
 
   const handleStop = () => {
     userStoppedRef.current = true;
     for (const [id, resolver] of Object.entries(pendingCommandApprovalsRef.current)) {
-      resolver(false);
       delete pendingCommandApprovalsRef.current[id];
+      resolver(false);
     }
     abortRef.current?.abort();
     setIsStreaming(false);
@@ -3626,21 +3699,25 @@ export default function App() {
         ) : (
           /* Split Workbench Body */
           <div ref={workspaceRef} className="flex-1 min-h-0 flex relative">
+          {isResizing && (
+            <div
+              aria-hidden="true"
+              data-testid="split-resize-overlay"
+              className="fixed inset-0 z-50 cursor-col-resize select-none bg-transparent"
+            />
+          )}
           {/* Chat Pane */}
           <main
-            style={{
-              width:
-                layoutMode === 'split'
-                  ? `${splitPercent}%`
-                  : layoutMode === 'chat'
-                  ? '100%'
-                  : '0%',
-            }}
+            style={
+              layoutMode === 'split'
+                ? ({ '--split-pct': `${splitPercent}%` } as React.CSSProperties)
+                : undefined
+            }
             className={`h-full flex flex-col min-w-0 ${
               layoutMode === 'studio' ? 'hidden' : 'flex'
             } ${mobileTab === 'studio' ? 'hidden lg:flex' : 'flex'} ${
-              layoutMode !== 'split' ? '!w-full' : 'max-lg:!w-full'
-            }`}
+              layoutMode === 'split' ? 'w-full lg:w-[var(--split-pct)] lg:shrink-0' : 'w-full'
+            } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
             <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
               {activeSession.messages.length === 0 ? (
@@ -3864,28 +3941,54 @@ export default function App() {
               role="separator"
               aria-orientation="vertical"
               aria-label="Resize studio pane"
-              onMouseDown={() => {
-                isResizingRef.current = true;
+              aria-valuemin={MIN_SPLIT_PERCENT}
+              aria-valuemax={MAX_SPLIT_PERCENT}
+              aria-valuenow={Math.round(splitPercent)}
+              tabIndex={0}
+              data-testid="split-resizer"
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                setIsResizing(true);
               }}
-              className="hidden lg:block w-1.5 cursor-col-resize bg-slate-200/80 dark:bg-slate-800/80 hover:bg-blue-500 transition-colors shrink-0"
-            />
+              onDoubleClick={() => setSplitPercent(DEFAULT_SPLIT_PERCENT)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  setSplitPercent((prev) => stepSplitPercent(prev, -2));
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  setSplitPercent((prev) => stepSplitPercent(prev, 2));
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  setSplitPercent(MIN_SPLIT_PERCENT);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  setSplitPercent(MAX_SPLIT_PERCENT);
+                }
+              }}
+              className={`hidden lg:flex items-center justify-center relative z-[51] w-1.5 shrink-0 cursor-col-resize touch-none select-none transition-colors focus:outline-none focus-visible:bg-blue-500 before:content-[''] before:absolute before:-inset-x-1.5 before:inset-y-0 before:cursor-col-resize ${
+                isResizing
+                  ? 'bg-blue-500'
+                  : 'bg-slate-200/80 dark:bg-slate-800/80 hover:bg-blue-500'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`w-0.5 h-8 rounded-full transition-colors ${
+                  isResizing ? 'bg-white/90' : 'bg-slate-400/50 dark:bg-slate-600/70'
+                }`}
+              />
+            </div>
           )}
 
           {/* Right Studio Pane (Artifact Preview + Workspace Files) */}
           <section
-            style={{
-              width:
-                layoutMode === 'split'
-                  ? `${100 - splitPercent}%`
-                  : layoutMode === 'studio'
-                  ? '100%'
-                  : '0%',
-            }}
             className={`h-full flex flex-col min-w-0 border-l border-slate-200 dark:border-slate-800/80 ${
               layoutMode === 'chat' ? 'hidden' : 'flex'
             } ${mobileTab === 'chat' ? 'hidden lg:flex' : 'flex'} ${
-              layoutMode !== 'split' ? '!w-full' : 'max-lg:!w-full'
-            }`}
+              layoutMode === 'split' ? 'w-full lg:w-auto lg:flex-1' : 'w-full'
+            } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
             {/* Studio Tab Switcher */}
             <div className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#10131B] flex items-center justify-between">

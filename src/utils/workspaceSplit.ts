@@ -1,0 +1,76 @@
+import type { StudioSession } from '../types/harness';
+
+export const DEFAULT_SPLIT_PERCENT = 44;
+export const MIN_SPLIT_PERCENT = 24;
+export const MAX_SPLIT_PERCENT = 76;
+
+export function clampSplitPercent(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_SPLIT_PERCENT;
+  const clamped = Math.min(MAX_SPLIT_PERCENT, Math.max(MIN_SPLIT_PERCENT, value));
+  return Math.round(clamped * 10) / 10;
+}
+
+export function computeSplitPercentFromPointer(
+  clientX: number,
+  containerLeft: number,
+  containerWidth: number
+): number | null {
+  if (
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(containerLeft) ||
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 0
+  ) {
+    return null;
+  }
+  const pct = ((clientX - containerLeft) / containerWidth) * 100;
+  return clampSplitPercent(pct);
+}
+
+export function stepSplitPercent(current: number, deltaPercent: number): number {
+  const base = Number.isFinite(current) ? current : DEFAULT_SPLIT_PERCENT;
+  const delta = Number.isFinite(deltaPercent) ? deltaPercent : 0;
+  return clampSplitPercent(base + delta);
+}
+
+/**
+ * Normalizes any interrupted in-flight agent steps persisted in localStorage
+ * so reloaded sessions never display stuck spinners or dead approval buttons.
+ */
+export function sanitizeInterruptedAgentSteps(sessions: StudioSession[]): StudioSession[] {
+  return sessions.map((sess) => {
+    if (!Array.isArray(sess.messages)) return sess;
+    let sessionChanged = false;
+    const nextMessages = sess.messages.map((msg) => {
+      if (!Array.isArray(msg.agentSteps) || msg.agentSteps.length === 0) return msg;
+      let stepsChanged = false;
+      const nextSteps = msg.agentSteps.map((step) => {
+        if (step.status === 'awaiting_approval') {
+          stepsChanged = true;
+          return {
+            ...step,
+            status: 'rejected' as const,
+            output: step.output || 'Session ended before user confirmation.',
+          };
+        }
+        if (step.status === 'running') {
+          stepsChanged = true;
+          return {
+            ...step,
+            status: 'error' as const,
+            output: step.output || 'Session ended before tool completed.',
+          };
+        }
+        return step;
+      });
+      if (!stepsChanged) return msg;
+      sessionChanged = true;
+      return {
+        ...msg,
+        isThinking: false,
+        agentSteps: nextSteps,
+      };
+    });
+    return sessionChanged ? { ...sess, messages: nextMessages } : sess;
+  });
+}

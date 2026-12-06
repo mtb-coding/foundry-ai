@@ -4,6 +4,7 @@ import {
   buildHarnessSystemPrompt,
   estimateTokens,
   extractThinking,
+  formatSystemPromptDateTime,
   inferLanguageFromPath,
   parseAssistantResponse,
 } from './harnessParser';
@@ -354,7 +355,10 @@ test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_conte
   assert.doesNotMatch(agentWithoutWeb, /\bweb_search\b/);
   assert.doesNotMatch(agentWithoutWeb, /\bfetch_url\b/);
   assert.match(agentWithoutWeb, /\bcompact_context\b/);
-  assert.match(agentWithWeb, /Current date: \d{4}-\d{2}-\d{2}\./);
+  assert.match(
+    agentWithWeb,
+    /Current date and time: (?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday), \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}/
+  );
   assert.match(agentWithWeb, /topic="news"/);
   assert.match(agentWithWeb, /type="document"/);
 });
@@ -484,6 +488,15 @@ A --> C
   assert.match(prompt, /read_artifact/);
   assert.match(prompt, /patch_artifact/);
   assert.match(prompt, /<foundry_patch artifact="existing-artifact-id">/);
+});
+
+test('system prompt includes formatted current local date and time', () => {
+  const sampleDate = new Date(2026, 11, 6, 14, 4, 1);
+  const formatted = formatSystemPromptDateTime(sampleDate);
+  assert.match(formatted, /^Sunday, 2026-12-06 14:04:01 \(UTC[+-]\d{2}:\d{2}/);
+
+  const prompt = buildHarnessSystemPrompt('standard', '', {}, false, { now: sampleDate });
+  assert.ok(prompt.includes(`Current date and time: ${formatted}.`));
 });
 
 

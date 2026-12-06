@@ -164,6 +164,22 @@ class BackendTest(unittest.TestCase):
                     e_data = json.loads(e_res.read().decode("utf-8"))
                 self.assertEqual(e_data["exitCode"], 0)
                 self.assertIn("foundry-ok", e_data["stdout"])
+
+                stdin_req = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/workspace/exec",
+                    data=json.dumps(
+                        {
+                            "directory": ws,
+                            "command": "python3 -c \"import sys; print('EOF' if sys.stdin.read() == '' else 'OPEN')\"",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Foundry-Token": FOUNDRY_TOKEN},
+                    method="POST",
+                )
+                with urllib.request.urlopen(stdin_req, timeout=5) as s_res:
+                    s_data = json.loads(s_res.read().decode("utf-8"))
+                self.assertEqual(s_data["exitCode"], 0)
+                self.assertIn("EOF", s_data["stdout"])
         finally:
             proxy.shutdown()
             proxy.server_close()

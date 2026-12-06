@@ -2125,7 +2125,7 @@ export async function runLiveOllamaAgentLoop(params: {
     };
 
     for (const call of calls) {
-      const stepId = `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${Math.random().toString(36).slice(2, 6)}`;
       const step: AgentToolStep = {
         id: stepId,
         name: call.name,
@@ -2139,12 +2139,22 @@ export async function runLiveOllamaAgentLoop(params: {
             ? 'awaiting_approval'
             : 'running',
       };
+      const emitStepUpdate = () => {
+        onUpdate(
+          turnResult.text,
+          steps.map((s) => ({ ...s })),
+          lastStats,
+          {
+            thinking: lastThinking || undefined,
+            isThinking: false,
+          },
+          [...rounds]
+        );
+      };
+
       steps.push(step);
       round.stepIds.push(stepId);
-      onUpdate(turnResult.text, [...steps], lastStats, {
-        thinking: lastThinking || undefined,
-        isThinking: false,
-      }, [...rounds]);
+      emitStepUpdate();
 
       let compactionUpdate: CompactContextToolResult | null = null;
       const wrappedCompactContext: ToolExecutionContext['compactContext'] = compactContext
@@ -2154,6 +2164,18 @@ export async function runLiveOllamaAgentLoop(params: {
             return res;
           }
         : undefined;
+
+      const wrapApproval = <A extends unknown[]>(
+        fn: ((...args: A) => Promise<boolean>) | undefined
+      ) =>
+        fn
+          ? async (...args: A): Promise<boolean> => {
+              const approved = await fn(...args);
+              step.status = approved ? 'running' : 'rejected';
+              emitStepUpdate();
+              return approved;
+            }
+          : undefined;
 
       const started = performance.now();
       const result = await executeWorkspaceTool(call.name, call.arguments, {
@@ -2174,15 +2196,15 @@ export async function runLiveOllamaAgentLoop(params: {
           (call.name === 'patch_file' || call.name === 'patch_artifact') &&
           settings.requirePatchApproval &&
           requestPatchApproval
-            ? (targetLabel) => requestPatchApproval(targetLabel, stepId)
+            ? wrapApproval((targetLabel) => requestPatchApproval(targetLabel, stepId))
             : undefined,
         requestCommandApproval:
           call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
-            ? (cmd) => requestCommandApproval(cmd, stepId)
+            ? wrapApproval((cmd) => requestCommandApproval(cmd, stepId))
             : undefined,
         requestDeleteApproval:
           call.name === 'delete_file' && settings.requireDeleteApproval && requestDeleteApproval
-            ? (filePath) => requestDeleteApproval(filePath, stepId)
+            ? wrapApproval((filePath) => requestDeleteApproval(filePath, stepId))
             : undefined,
         semanticSearch,
         memoryActions,
@@ -2196,10 +2218,7 @@ export async function runLiveOllamaAgentLoop(params: {
       step.status = result.status;
       step.output = result.output;
       step.durationMs = Math.round(performance.now() - started);
-      onUpdate(turnResult.text, [...steps], lastStats, {
-        thinking: lastThinking || undefined,
-        isThinking: false,
-      }, [...rounds]);
+      emitStepUpdate();
 
       wireMessages.push({
         role: 'tool',

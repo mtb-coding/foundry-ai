@@ -1,11 +1,10 @@
-import { exec } from 'child_process';
+import { spawn } from 'child_process';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
 import {
   generateFoundryToken,
@@ -21,9 +20,67 @@ import { fetchPublicUrlAsMarkdown, searchWebFree } from './webTools';
 import { compileLatexLocal } from './latexCompiler';
 import { extractPdfFromBase64 } from './documentExtractor';
 
-const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+async function runWorkspaceCommand(
+  command: string,
+  cwd: string,
+  timeoutMs = 15000,
+  maxBytes = 1024 * 1024
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, {
+      cwd,
+      shell: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const finish = (result: { exitCode: number; stdout: string; stderr: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore kill errors
+      }
+      finish({
+        exitCode: 124,
+        stdout,
+        stderr: stderr ? `${stderr}\nCommand timed out after ${Math.round(timeoutMs / 1000)}s.` : `Command timed out after ${Math.round(timeoutMs / 1000)}s.`,
+      });
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (stdout.length < maxBytes) {
+        stdout += chunk.toString().slice(0, maxBytes - stdout.length);
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (stderr.length < maxBytes) {
+        stderr += chunk.toString().slice(0, maxBytes - stderr.length);
+      }
+    });
+
+    child.on('error', (err) => {
+      finish({ exitCode: 1, stdout, stderr: err.message || 'Command failed' });
+    });
+
+    child.on('close', (code) => {
+      finish({ exitCode: typeof code === 'number' ? code : 1, stdout, stderr });
+    });
+  });
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -447,12 +504,8 @@ async function startServer() {
         cwd = tempDir;
       }
 
-      const { stdout, stderr } = await execAsync(command, {
-        cwd,
-        timeout: 15000,
-        maxBuffer: 1024 * 1024,
-      });
-      res.json({ exitCode: 0, stdout: stdout || '', stderr: stderr || '' });
+      const result = await runWorkspaceCommand(command, cwd);
+      res.json(result);
     } catch (err: unknown) {
       const execErr = err as { code?: number; stdout?: string; stderr?: string; message?: string };
       res.json({
