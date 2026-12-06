@@ -6,6 +6,8 @@ import {
   type PaginatableBlockMetrics,
 } from '../utils/documentPagination';
 
+export type DocumentZoomMode = 'fit' | 0.75 | 1 | 1.25 | 1.5;
+
 export interface PaginatedBlockItem {
   key: string;
   node: React.ReactNode;
@@ -22,6 +24,9 @@ interface PaginatedDocumentViewProps {
   isStreaming: boolean;
   streamingLabel: string;
   testId?: string;
+  zoom?: DocumentZoomMode;
+  jumpRequest?: { page: number; nonce: number } | null;
+  onPaginationChange?: (info: { currentPage: number; totalPages: number }) => void;
 }
 
 function pageGroupsEqual(a: number[][], b: number[][]): boolean {
@@ -39,7 +44,7 @@ const BLOCK_GAP_PX = 14;
 
 /**
  * Renders LaTeX or Markdown document blocks as discrete, print-proportioned Letter or A4
- * paper sheets with zero flicker during streaming.
+ * paper sheets with zero flicker during streaming, optional zoom scaling, and page jump tracking.
  */
 export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
   items,
@@ -49,11 +54,17 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
   isStreaming,
   streamingLabel,
   testId,
+  zoom = 'fit',
+  jumpRequest = null,
+  onPaginationChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
+  const pageRefs = useRef<Record<number, HTMLElement | null>>({});
   const [availableWidth, setAvailableWidth] = useState<number>(816);
   const [pageGroups, setPageGroups] = useState<number[][]>(() => [items.map((_, idx) => idx)]);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [sheetHeights, setSheetHeights] = useState<Record<number, number>>({});
 
   useEffect(() => {
     const el = containerRef.current;
@@ -82,6 +93,8 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
     [pageSize, availableWidth]
   );
 
+  const zoomScale = zoom === 'fit' ? 1 : zoom;
+
   useLayoutEffect(() => {
     const stage = measureRef.current;
     if (!stage || items.length === 0) {
@@ -107,6 +120,87 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
     setPageGroups((prev) => (pageGroupsEqual(prev, nextPages) ? prev : nextPages));
   }, [items, dims.widthPx, dims.contentBudgetPx]);
 
+  // Measure natural rendered sheet heights when zoomed so scaled wrappers have exact scroll bounds
+  useLayoutEffect(() => {
+    if (zoomScale === 1) return;
+    const next: Record<number, number> = {};
+    pageGroups.forEach((_, idx) => {
+      const el = pageRefs.current[idx + 1];
+      if (el) {
+        next[idx + 1] = Math.max(dims.heightPx, Math.ceil(el.offsetHeight));
+      }
+    });
+    setSheetHeights((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (
+        prevKeys.length === nextKeys.length &&
+        nextKeys.every((k) => prev[Number(k)] === next[Number(k)])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [pageGroups, zoomScale, dims.heightPx, dims.widthPx]);
+
+  const totalPages = pageGroups.length;
+
+  useEffect(() => {
+    setCurrentPage((prev) => Math.min(Math.max(1, prev), Math.max(1, totalPages)));
+  }, [totalPages]);
+
+  useEffect(() => {
+    onPaginationChange?.({ currentPage, totalPages });
+  }, [currentPage, totalPages, onPaginationChange]);
+
+  // Update active page indicator on scroll
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const handleScroll = () => {
+      const containerRect = container.getBoundingClientRect();
+      const probeY = containerRect.top + containerRect.height * 0.35;
+      let bestPage = 1;
+      let bestDist = Infinity;
+
+      for (let p = 1; p <= totalPages; p += 1) {
+        const el = pageRefs.current[p];
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.top <= probeY && r.bottom >= probeY) {
+          bestPage = p;
+          bestDist = 0;
+          break;
+        }
+        const dist = Math.min(Math.abs(r.top - probeY), Math.abs(r.bottom - probeY));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPage = p;
+        }
+      }
+      setCurrentPage((prev) => (prev === bestPage ? prev : bestPage));
+    };
+
+    container.addEventListener('scroll', handleScroll, { passive: true });
+    return () => container.removeEventListener('scroll', handleScroll);
+  }, [totalPages]);
+
+  // Smooth jump to requested page number
+  useEffect(() => {
+    if (!jumpRequest) return;
+    const clamped = Math.min(Math.max(1, jumpRequest.page), totalPages);
+    const target = pageRefs.current[clamped];
+    const container = containerRef.current;
+    if (target && container) {
+      const containerRect = container.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const topOffset = targetRect.top - containerRect.top + container.scrollTop - 20;
+      container.scrollTo({ top: Math.max(0, topOffset), behavior: 'smooth' });
+      setCurrentPage(clamped);
+    }
+  }, [jumpRequest, totalPages]);
+
   const fontStyle =
     variant === 'latex'
       ? {
@@ -120,13 +214,11 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
       ? 'text-slate-900 text-[15px] leading-[1.65]'
       : 'text-slate-800 text-[14.5px] leading-[1.65]';
 
-  const totalPages = pageGroups.length;
-
   return (
     <div
       ref={containerRef}
       data-testid="document-paper-preview"
-      className="relative w-full h-full overflow-y-auto overflow-x-hidden p-5 sm:p-8 bg-slate-200/80 dark:bg-[#080A0F] flex flex-col items-center"
+      className="relative w-full h-full overflow-auto p-5 sm:p-8 bg-slate-200/80 dark:bg-[#080A0F] flex flex-col items-center"
     >
       {/* Hidden synchronized measurement stage for exact zero-flicker pagination */}
       <div
@@ -150,22 +242,38 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
       {/* Distinct paginated Letter / A4 paper sheets */}
       <div
         data-testid={testId}
-        className="w-full flex flex-col items-center gap-6 pb-8"
+        className="w-full flex flex-col items-start gap-6 pb-8"
       >
         {pageGroups.map((blockIndices, pageIdx) => {
+          const pageNum = pageIdx + 1;
           const isLastPage = pageIdx === totalPages - 1;
-          return (
+          const naturalHeight = sheetHeights[pageNum] ?? dims.heightPx;
+          const scaledWidth = Math.round(dims.widthPx * zoomScale);
+          const scaledHeight = Math.round(naturalHeight * zoomScale);
+
+          const sheetNode = (
             <section
-              key={`page-${pageIdx + 1}`}
+              ref={(el) => {
+                pageRefs.current[pageNum] = el;
+              }}
+              key={`page-${pageNum}`}
               data-testid="document-page-sheet"
-              data-page-number={pageIdx + 1}
-              aria-label={`Page ${pageIdx + 1} of ${totalPages}`}
+              data-page-number={pageNum}
+              aria-label={`Page ${pageNum} of ${totalPages}`}
               style={{
                 ...fontStyle,
                 width: `${dims.widthPx}px`,
                 minHeight: `${dims.heightPx}px`,
+                ...(zoomScale !== 1
+                  ? {
+                      transform: `scale(${zoomScale})`,
+                      transformOrigin: 'top left',
+                    }
+                  : {}),
               }}
-              className={`max-w-full shrink-0 bg-white rounded-[2px] shadow-md dark:shadow-black/45 border border-slate-300/85 dark:border-slate-800 flex flex-col justify-between ${textBaseClass}`}
+              className={`max-w-none shrink-0 bg-white rounded-[2px] shadow-md dark:shadow-black/45 border border-slate-300/85 dark:border-slate-800 flex flex-col justify-between ${
+                zoomScale === 1 ? 'mx-auto' : ''
+              } ${textBaseClass}`}
             >
               <div
                 style={{
@@ -205,17 +313,34 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
                 }`}
               >
                 {variant === 'latex' ? (
-                  <span className="tabular-nums text-slate-500">{pageIdx + 1}</span>
+                  <span className="tabular-nums text-slate-500">{pageNum}</span>
                 ) : (
                   <>
                     <span className="truncate max-w-[70%]">{title || 'Document'}</span>
                     <span className="tabular-nums">
-                      Page {pageIdx + 1} of {totalPages}
+                      Page {pageNum} of {totalPages}
                     </span>
                   </>
                 )}
               </footer>
             </section>
+          );
+
+          if (zoomScale === 1) {
+            return sheetNode;
+          }
+
+          return (
+            <div
+              key={`page-wrap-${pageNum}`}
+              style={{
+                width: `${scaledWidth}px`,
+                minHeight: `${scaledHeight}px`,
+              }}
+              className="shrink-0 relative mx-auto"
+            >
+              {sheetNode}
+            </div>
           );
         })}
       </div>

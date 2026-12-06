@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Code2,
+  Columns2,
   Copy,
   Download,
   Eye,
@@ -10,18 +13,25 @@ import {
   FileDown,
   FileText,
   FolderPlus,
+  History,
   Layers,
   Monitor,
   Printer,
   RefreshCw,
+  RotateCcw,
+  Save,
   Smartphone,
   Tablet,
   Terminal,
   Wrench,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import mermaid from 'mermaid';
 import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
+import { summarizeVersionDiff } from '../utils/artifactVersions';
 import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes';
 import {
   buildPrintableHtmlDocument,
@@ -38,6 +48,7 @@ import {
   parseLatexDocument,
   parseLatexInline,
   renderLatexMathToHtml,
+  validateLatexSyntax,
   type LatexInlineNode,
 } from '../utils/latexDocument';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -45,6 +56,7 @@ import { CodeEditor } from './CodeEditor';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import {
   PaginatedDocumentView,
+  type DocumentZoomMode,
   type PaginatedBlockItem,
 } from './PaginatedDocumentView';
 
@@ -53,6 +65,8 @@ interface ArtifactStudioProps {
   versions: ArtifactVersion[];
   selectedVersionIndex: number;
   onSelectVersion: (index: number) => void;
+  onRestoreVersion?: (index: number) => void;
+  onSaveArtifactEdit?: (nextContent: string) => void;
   allArtifacts: ParsedArtifact[];
   onSelectArtifact: (artifactId: string) => void;
   onSaveToWorkspace: (artifact: ParsedArtifact) => void;
@@ -63,7 +77,7 @@ interface ArtifactStudioProps {
   isStreamActive?: boolean;
 }
 
-type ViewTab = 'preview' | 'code' | 'diff';
+type ViewTab = 'preview' | 'split' | 'code' | 'diff';
 type ViewportSize = 'desktop' | 'tablet' | 'mobile';
 
 interface ConsoleEntry {
@@ -77,7 +91,9 @@ const MermaidDiagramView: React.FC<{
   isStreaming: boolean;
   theme: 'dark' | 'light';
   onSvgReady?: (svg: string | null) => void;
-}> = ({ code, isStreaming, theme, onSvgReady }) => {
+  onFixError?: (errorMessage: string) => void;
+  modelLabel?: string;
+}> = ({ code, isStreaming, theme, onSvgReady, onFixError, modelLabel }) => {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,8 +153,21 @@ const MermaidDiagramView: React.FC<{
   if (error) {
     return (
       <div className="w-full h-full overflow-auto p-6 space-y-4">
-        <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 font-mono">
-          Mermaid parse note: {error}
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
+          <span className="font-mono break-words flex-1 min-w-0">
+            Mermaid syntax error: {error}
+          </span>
+          {onFixError && (
+            <button
+              type="button"
+              data-testid="mermaid-fix-btn"
+              onClick={() => onFixError(`Mermaid syntax error:\n${error}`)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors shrink-0"
+            >
+              <Wrench className="w-3 h-3" />
+              Fix with {modelLabel || 'model'}
+            </button>
+          )}
         </div>
         <pre className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] text-[12.5px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
           {code}
@@ -200,7 +229,10 @@ const MarkdownDocumentSheet: React.FC<{
   content: string;
   pageSize: DocumentPageSize;
   isStreaming: boolean;
-}> = ({ title, content, pageSize, isStreaming }) => {
+  zoom?: DocumentZoomMode;
+  jumpRequest?: { page: number; nonce: number } | null;
+  onPaginationChange?: (info: { currentPage: number; totalPages: number }) => void;
+}> = ({ title, content, pageSize, isStreaming, zoom, jumpRequest, onPaginationChange }) => {
   const blocks = useMemo(() => parseMarkdownToBlocks(content), [content]);
 
   const items = useMemo<PaginatedBlockItem[]>(() => {
@@ -347,6 +379,9 @@ const MarkdownDocumentSheet: React.FC<{
       isStreaming={isStreaming}
       streamingLabel="Writing document..."
       testId="markdown-document-sheet"
+      zoom={zoom}
+      jumpRequest={jumpRequest}
+      onPaginationChange={onPaginationChange}
     />
   );
 };
@@ -421,7 +456,10 @@ const LatexDocumentSheet: React.FC<{
   content: string;
   pageSize: DocumentPageSize;
   isStreaming: boolean;
-}> = ({ title, content, pageSize, isStreaming }) => {
+  zoom?: DocumentZoomMode;
+  jumpRequest?: { page: number; nonce: number } | null;
+  onPaginationChange?: (info: { currentPage: number; totalPages: number }) => void;
+}> = ({ title, content, pageSize, isStreaming, zoom, jumpRequest, onPaginationChange }) => {
   const parsed = useMemo(() => parseLatexDocument(content), [content]);
   const displayTitle = parsed.title || title || 'LaTeX Document';
 
@@ -689,15 +727,22 @@ const LatexDocumentSheet: React.FC<{
       isStreaming={isStreaming}
       streamingLabel="Typesetting LaTeX..."
       testId="latex-document-sheet"
+      zoom={zoom}
+      jumpRequest={jumpRequest}
+      onPaginationChange={onPaginationChange}
     />
   );
 };
+
+const ZOOM_STEPS: DocumentZoomMode[] = [0.75, 1, 1.25, 1.5];
 
 export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   artifact,
   versions,
   selectedVersionIndex,
   onSelectVersion,
+  onRestoreVersion,
+  onSaveArtifactEdit,
   allArtifacts,
   onSelectArtifact,
   onSaveToWorkspace,
@@ -712,8 +757,20 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [copied, setCopied] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [pageSize, setPageSize] = useState<DocumentPageSize>('letter');
+  const [zoom, setZoom] = useState<DocumentZoomMode>('fit');
+  const [pageInfo, setPageInfo] = useState<{ currentPage: number; totalPages: number }>({
+    currentPage: 1,
+    totalPages: 1,
+  });
+  const [jumpRequest, setJumpRequest] = useState<{ page: number; nonce: number } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [diffBaseIdx, setDiffBaseIdx] = useState<number>(0);
+  const [diffTargetIdx, setDiffTargetIdx] = useState<number>(0);
+  const [editDraft, setEditDraft] = useState<string | null>(null);
   const [exportToast, setExportToast] = useState<'pdf' | 'docx' | null>(null);
   const [pdfExporting, setPdfExporting] = useState(false);
+  const [latexCompileError, setLatexCompileError] = useState<string | null>(null);
+  const [dismissedLatexError, setDismissedLatexError] = useState(false);
   const [sandboxReady, setSandboxReady] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [consoleLogs, setConsoleLogs] = useState<ConsoleEntry[]>([]);
@@ -722,6 +779,48 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [renderedMermaidSvg, setRenderedMermaidSvg] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Reset edit draft & compile error when switching artifact or version
+  useEffect(() => {
+    setEditDraft(null);
+    setLatexCompileError(null);
+    setDismissedLatexError(false);
+  }, [artifact?.id, selectedVersionIndex, versions.length]);
+
+  // Keep Diff base/target indices in bounds and sensible when version changes
+  useEffect(() => {
+    if (versions.length < 2) {
+      setDiffBaseIdx(0);
+      setDiffTargetIdx(0);
+      return;
+    }
+    const target = Math.min(Math.max(1, selectedVersionIndex), versions.length - 1);
+    const base = Math.max(0, target - 1);
+    setDiffTargetIdx(target);
+    setDiffBaseIdx(base);
+  }, [artifact?.id, selectedVersionIndex, versions.length]);
+
+  // Close history popover on outside click
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (historyMenuRef.current && !historyMenuRef.current.contains(e.target as Node)) {
+        setHistoryOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [historyOpen]);
+
+  const handlePaginationChange = useCallback(
+    (info: { currentPage: number; totalPages: number }) => {
+      setPageInfo((prev) =>
+        prev.currentPage === info.currentPage && prev.totalPages === info.totalPages ? prev : info
+      );
+    },
+    []
+  );
 
   const flatWorkspaceFiles = useMemo(() => {
     const out: Record<string, string> = {};
@@ -807,11 +906,58 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     );
   }
 
-  const prevVersion = selectedVersionIndex > 0 ? versions[selectedVersionIndex - 1]?.artifact : null;
-  const diffLines = prevVersion ? computeLineDiff(prevVersion.content, artifact.content) : [];
+  const effectiveContent = editDraft ?? artifact.content;
+  const hasUnsavedEdit = editDraft !== null && editDraft !== artifact.content;
+  const effectiveArtifact: ParsedArtifact = hasUnsavedEdit
+    ? { ...artifact, content: effectiveContent }
+    : artifact;
+
+  const isLatexArtifact =
+    artifact.type === 'latex' ||
+    (artifact.type === 'document' && isLatexDocumentContent(effectiveContent));
+
+  const isHtmlDocArtifact =
+    artifact.type === 'document' && !isLatexArtifact && isHtmlDocumentContent(effectiveContent);
+
+  const isPaginatedDocument =
+    isLatexArtifact || (artifact.type === 'document' && !isHtmlDocArtifact);
+
+  const supportsSplitEditor =
+    isLatexArtifact || artifact.type === 'document' || artifact.type === 'markdown';
+
+  const isDocumentExportable =
+    artifact.type === 'latex' ||
+    artifact.type === 'document' ||
+    artifact.type === 'markdown' ||
+    artifact.type === 'html';
+
+  const hasMultipleVersions = versions.length > 1;
+  const safeBaseIdx = Math.min(Math.max(0, diffBaseIdx), Math.max(0, versions.length - 1));
+  const safeTargetIdx = Math.min(Math.max(0, diffTargetIdx), Math.max(0, versions.length - 1));
+  const diffBaseVersion = versions[safeBaseIdx] || null;
+  const diffTargetVersion = versions[safeTargetIdx] || null;
+  const diffLines =
+    diffBaseVersion && diffTargetVersion
+      ? computeLineDiff(diffBaseVersion.artifact.content, diffTargetVersion.artifact.content)
+      : [];
+  const diffSummary =
+    diffBaseVersion && diffTargetVersion
+      ? summarizeVersionDiff(diffBaseVersion.artifact.content, diffTargetVersion.artifact.content)
+      : { added: 0, removed: 0, unchanged: 0 };
+
+  const latexSyntaxIssues =
+    isLatexArtifact && !artifact.isStreaming ? validateLatexSyntax(effectiveContent) : [];
+
+  const latexDiagnosticMessage = latexCompileError
+    ? `LaTeX compiler error:\n${latexCompileError}`
+    : latexSyntaxIssues.length > 0
+    ? latexSyntaxIssues.map((iss) => `Line ${iss.line}: ${iss.message}`).join('\n')
+    : null;
+
+  const modelShortName = activeModel.split(':')[0] || 'model';
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(artifact.content).catch(() => {});
+    navigator.clipboard.writeText(effectiveContent).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1600);
   };
@@ -828,23 +974,19 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       return;
     }
 
-    const isLatexSource =
-      artifact.type === 'latex' ||
-      (artifact.type === 'document' && isLatexDocumentContent(artifact.content));
-
     const extMap: Record<string, string> = {
       react: 'tsx',
       html: 'html',
       svg: 'svg',
       markdown: 'md',
       latex: 'tex',
-      document: isLatexSource ? 'tex' : isHtmlDocumentContent(artifact.content) ? 'html' : 'md',
+      document: isLatexArtifact ? 'tex' : isHtmlDocArtifact ? 'html' : 'md',
       mermaid: 'mmd',
       code: artifact.language || 'txt',
     };
     const ext = extMap[artifact.type] || 'txt';
     const downloadPayload =
-      artifact.type === 'svg' ? normalizeSvgMarkup(artifact.content) : artifact.content;
+      artifact.type === 'svg' ? normalizeSvgMarkup(effectiveContent) : effectiveContent;
     const blob = new Blob([downloadPayload], {
       type: artifact.type === 'svg' ? 'image/svg+xml;charset=utf-8' : 'text/plain;charset=utf-8',
     });
@@ -856,23 +998,12 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const isLatexArtifact =
-    artifact.type === 'latex' ||
-    (artifact.type === 'document' && isLatexDocumentContent(artifact.content));
-
-  const isDocumentExportable =
-    artifact.type === 'latex' ||
-    artifact.type === 'document' ||
-    artifact.type === 'markdown' ||
-    artifact.type === 'html';
-
   const documentExportPayload = {
     title: artifact.title || 'Document',
-    content: artifact.content,
+    content: effectiveContent,
     format: isLatexArtifact
       ? ('latex' as const)
-      : artifact.type === 'html' ||
-        (artifact.type === 'document' && isHtmlDocumentContent(artifact.content))
+      : artifact.type === 'html' || isHtmlDocArtifact
       ? ('html' as const)
       : ('markdown' as const),
     pageSize,
@@ -881,8 +1012,13 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const handleDownloadPdf = async () => {
     if (pdfExporting) return;
     setPdfExporting(true);
+    setLatexCompileError(null);
     try {
-      await downloadSmartPdfDocument(documentExportPayload);
+      const res = await downloadSmartPdfDocument(documentExportPayload);
+      if (res.compileError) {
+        setLatexCompileError(res.compileError);
+        setDismissedLatexError(false);
+      }
       setExportToast('pdf');
       setTimeout(() => setExportToast((curr) => (curr === 'pdf' ? null : curr)), 1600);
     } finally {
@@ -901,9 +1037,15 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   };
 
   const handleSaveFile = () => {
-    onSaveToWorkspace(artifact);
+    onSaveToWorkspace(effectiveArtifact);
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 1800);
+  };
+
+  const handleCommitEdit = () => {
+    if (!hasUnsavedEdit || !onSaveArtifactEdit) return;
+    onSaveArtifactEdit(effectiveContent);
+    setEditDraft(null);
   };
 
   const handleReload = () => {
@@ -913,12 +1055,90 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     setReloadNonce((n) => n + 1);
   };
 
+  const triggerJumpToPage = (targetPage: number) => {
+    const clamped = Math.min(Math.max(1, targetPage), Math.max(1, pageInfo.totalPages));
+    setJumpRequest((prev) => ({ page: clamped, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+
+  const stepZoom = (direction: -1 | 1) => {
+    const currentNum = zoom === 'fit' ? 1 : zoom;
+    const idx = ZOOM_STEPS.findIndex((z) => z === currentNum);
+    const nextIdx =
+      idx === -1
+        ? direction > 0
+          ? 2
+          : 0
+        : Math.min(ZOOM_STEPS.length - 1, Math.max(0, idx + direction));
+    setZoom(ZOOM_STEPS[nextIdx]);
+  };
+
   const viewportWidthClass =
     viewport === 'mobile'
       ? 'w-[390px] max-w-full border-x border-slate-200 dark:border-slate-800 shadow-sm'
       : viewport === 'tablet'
       ? 'w-[768px] max-w-full border-x border-slate-200 dark:border-slate-800 shadow-sm'
       : 'w-full';
+
+  const currentVersionObj = versions[selectedVersionIndex] || versions[versions.length - 1];
+  const currentVersionNumber = currentVersionObj?.version ?? 1;
+
+  const renderPaginatedDocPreview = () => {
+    if (isLatexArtifact) {
+      return (
+        <LatexDocumentSheet
+          title={artifact.title}
+          content={effectiveContent}
+          pageSize={pageSize}
+          isStreaming={artifact.isStreaming}
+          zoom={zoom}
+          jumpRequest={jumpRequest}
+          onPaginationChange={handlePaginationChange}
+        />
+      );
+    }
+    if (isHtmlDocArtifact) {
+      return (
+        <div
+          data-testid="document-paper-preview"
+          className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-slate-200/70 dark:bg-[#080A0F] flex flex-col items-center"
+        >
+          <div
+            className={`w-full ${
+              pageSize === 'a4' ? 'max-w-[794px]' : 'max-w-[816px]'
+            } shrink-0 min-h-[760px] bg-white rounded-sm shadow-lg border border-slate-300/80 dark:border-slate-800 overflow-hidden flex flex-col`}
+          >
+            <iframe
+              key={`doc-${pageSize}-${artifact.id}-${reloadNonce}`}
+              srcDoc={buildPrintableHtmlDocument(documentExportPayload)}
+              title={artifact.title}
+              sandbox=""
+              className="w-full flex-1 min-h-[760px] border-0 bg-white"
+            />
+          </div>
+        </div>
+      );
+    }
+    if (artifact.type === 'markdown') {
+      return (
+        <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0D1016]">
+          <div className="max-w-2xl mx-auto">
+            <MarkdownRenderer text={effectiveContent} theme={theme} />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <MarkdownDocumentSheet
+        title={artifact.title}
+        content={effectiveContent}
+        pageSize={pageSize}
+        isStreaming={artifact.isStreaming}
+        zoom={zoom}
+        jumpRequest={jumpRequest}
+        onPaginationChange={handlePaginationChange}
+      />
+    );
+  };
 
   return (
     <div className="h-full flex flex-col bg-white dark:bg-[#0D1016]">
@@ -930,7 +1150,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               aria-label="Select artifact"
               value={artifact.id}
               onChange={(e) => onSelectArtifact(e.target.value)}
-              className="text-xs font-semibold bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1.5 text-slate-900 dark:text-white max-w-[200px] truncate"
+              className="text-xs font-semibold bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1.5 text-slate-900 dark:text-white max-w-[180px] truncate"
             >
               {allArtifacts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -939,28 +1159,153 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               ))}
             </select>
           ) : (
-            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[220px]">
+            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[200px]">
               {artifact.title}
             </span>
           )}
 
-          {versions.length > 1 && (
-            <select
-              aria-label="Artifact version"
-              value={selectedVersionIndex}
-              onChange={(e) => onSelectVersion(Number(e.target.value))}
-              className="text-xs font-mono bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-slate-600 dark:text-slate-300"
-            >
-              {versions.map((v, idx) => (
-                <option key={v.version} value={idx}>
-                  v{v.version}
-                </option>
-              ))}
-            </select>
+          {/* Version History Popover */}
+          {versions.length > 0 && (
+            <div ref={historyMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="artifact-history-btn"
+                aria-label="Artifact version history"
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-mono border transition-colors whitespace-nowrap shrink-0 ${
+                  historyOpen
+                    ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171B24] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                }`}
+              >
+                <History className="w-3 h-3" />
+                <span>v{currentVersionNumber}</span>
+                {versions.length > 1 && (
+                  <span className="text-[10px] text-slate-400">({versions.length})</span>
+                )}
+              </button>
+
+              {historyOpen && (
+                <div
+                  data-testid="artifact-history-popover"
+                  className="absolute left-0 top-full mt-1.5 z-40 w-80 max-w-[88vw] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141822] shadow-xl overflow-hidden"
+                >
+                  <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Version History ({versions.length})
+                    </span>
+                    {hasMultipleVersions && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewTab('diff');
+                          setHistoryOpen(false);
+                        }}
+                        className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        Compare Diff
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {[...versions]
+                      .map((v, idx) => ({ v, idx }))
+                      .reverse()
+                      .map(({ v, idx }) => {
+                        const isSelected = idx === selectedVersionIndex;
+                        const isLatest = idx === versions.length - 1;
+                        const prevContent = idx > 0 ? versions[idx - 1].artifact.content : null;
+                        const delta =
+                          prevContent !== null
+                            ? summarizeVersionDiff(prevContent, v.artifact.content)
+                            : null;
+                        const lineCount = v.artifact.content.split('\n').length;
+                        const timeLabel = new Date(v.timestamp).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                        const sourceLabel =
+                          v.source === 'edit'
+                            ? 'Edited'
+                            : v.source === 'restore'
+                            ? 'Restored'
+                            : 'Model';
+
+                        return (
+                          <div
+                            key={`${v.version}-${v.timestamp}`}
+                            className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-blue-500/8 dark:bg-blue-500/12'
+                                : 'hover:bg-slate-50 dark:hover:bg-[#191E2A]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectVersion(idx);
+                                setHistoryOpen(false);
+                              }}
+                              className="flex-1 min-w-0 text-left"
+                            >
+                              <div className="flex items-center gap-1.5 text-xs">
+                                <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                                  v{v.version}
+                                </span>
+                                <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {v.label || sourceLabel}
+                                </span>
+                                {isLatest && (
+                                  <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                    Latest
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                                <span>{timeLabel}</span>
+                                <span>·</span>
+                                <span>{lineCount}L</span>
+                                {delta && (delta.added > 0 || delta.removed > 0) && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-emerald-600 dark:text-emerald-400">
+                                      +{delta.added}
+                                    </span>
+                                    <span className="text-red-500 dark:text-red-400">
+                                      -{delta.removed}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </button>
+
+                            {!isLatest && onRestoreVersion && (
+                              <button
+                                type="button"
+                                data-testid={`restore-version-${v.version}`}
+                                onClick={() => {
+                                  onRestoreVersion(idx);
+                                  setHistoryOpen(false);
+                                }}
+                                aria-label={`Restore version ${v.version}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#181D29] text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 shrink-0"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Restore
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
-          {/* Preview | Code | Diff segmented control */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#181C26] ml-1">
+          {/* Preview | Split | Code | Diff segmented control */}
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#181C26] ml-0.5">
             <button
               type="button"
               onClick={() => setViewTab('preview')}
@@ -973,6 +1318,21 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               <Eye className="w-3.5 h-3.5" />
               Preview
             </button>
+            {supportsSplitEditor && !artifact.isStreaming && (
+              <button
+                type="button"
+                data-testid="artifact-split-tab"
+                onClick={() => setViewTab('split')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  viewTab === 'split'
+                    ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                Split
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setViewTab('code')}
@@ -985,9 +1345,10 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               <Code2 className="w-3.5 h-3.5" />
               Code
             </button>
-            {prevVersion && (
+            {hasMultipleVersions && (
               <button
                 type="button"
+                data-testid="artifact-diff-tab"
                 onClick={() => setViewTab('diff')}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewTab === 'diff'
@@ -1004,6 +1365,27 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
         {/* Right Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {hasUnsavedEdit && onSaveArtifactEdit && (
+            <div className="inline-flex items-center gap-1 mr-1">
+              <button
+                type="button"
+                onClick={() => setEditDraft(null)}
+                className="px-2 py-1 rounded-md text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                data-testid="artifact-save-version-btn"
+                onClick={handleCommitEdit}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Save Version
+              </button>
+            </div>
+          )}
+
           {viewTab === 'preview' && (artifact.type === 'react' || artifact.type === 'html') && (
             <div className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#181C26] mr-1">
               <button
@@ -1150,6 +1532,83 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
         </div>
       </div>
 
+      {/* Document Studio Sub-Toolbar: Page Counter / Jump + Zoom */}
+      {isPaginatedDocument && (viewTab === 'preview' || viewTab === 'split') && !artifact.isStreaming && (
+        <div
+          data-testid="document-studio-controls"
+          className="shrink-0 px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1219] flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => triggerJumpToPage(pageInfo.currentPage - 1)}
+              disabled={pageInfo.currentPage <= 1}
+              aria-label="Previous page"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <select
+              aria-label="Jump to page"
+              data-testid="document-page-jump"
+              value={pageInfo.currentPage}
+              onChange={(e) => triggerJumpToPage(Number(e.target.value))}
+              className="text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-0.5 text-slate-700 dark:text-slate-200"
+            >
+              {Array.from({ length: Math.max(1, pageInfo.totalPages) }, (_, idx) => (
+                <option key={idx + 1} value={idx + 1}>
+                  Page {idx + 1} of {Math.max(1, pageInfo.totalPages)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => triggerJumpToPage(pageInfo.currentPage + 1)}
+              disabled={pageInfo.currentPage >= pageInfo.totalPages}
+              aria-label="Next page"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => stepZoom(-1)}
+              aria-label="Zoom out"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <select
+              aria-label="Document zoom"
+              data-testid="document-zoom-select"
+              value={String(zoom)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setZoom(raw === 'fit' ? 'fit' : (Number(raw) as DocumentZoomMode));
+              }}
+              className="text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-0.5 text-slate-700 dark:text-slate-200"
+            >
+              <option value="fit">Fit</option>
+              <option value="0.75">75%</option>
+              <option value="1">100%</option>
+              <option value="1.25">125%</option>
+              <option value="1.5">150%</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => stepZoom(1)}
+              aria-label="Zoom in"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Viewport Body */}
       <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
         {viewTab === 'preview' && (
@@ -1166,7 +1625,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     : 'Incomplete React component — output stream was interrupted before completion'}
                 </div>
                 <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                  {artifact.content}
+                  {effectiveContent}
                 </pre>
               </div>
             )}
@@ -1196,7 +1655,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     : 'Incomplete HTML document — output stream was interrupted before completion'}
                 </div>
                 <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                  {artifact.content}
+                  {effectiveContent}
                 </pre>
               </div>
             )}
@@ -1205,7 +1664,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               <div className={`h-full flex-1 flex flex-col bg-white ${viewportWidthClass}`}>
                 <iframe
                   key={`html-${artifact.id}-${reloadNonce}`}
-                  srcDoc={artifact.content}
+                  srcDoc={effectiveContent}
                   title={artifact.title}
                   sandbox="allow-scripts"
                   className="w-full h-full flex-1 border-0"
@@ -1225,7 +1684,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     : 'Incomplete SVG graphic — output stream was interrupted before completion'}
                 </div>
                 <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                  {artifact.content}
+                  {effectiveContent}
                 </pre>
               </div>
             )}
@@ -1235,7 +1694,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 <div className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
                   <InlineRenderablePreview
                     kind="svg"
-                    content={artifact.content}
+                    content={effectiveContent}
                     title={artifact.title}
                     theme={theme}
                   />
@@ -1245,88 +1704,42 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
             {artifact.type === 'mermaid' && (
               <MermaidDiagramView
-                code={artifact.content}
+                code={effectiveContent}
                 isStreaming={artifact.isStreaming}
                 theme={theme}
                 onSvgReady={setRenderedMermaidSvg}
+                onFixError={(err) => onFixErrorInChat(effectiveArtifact, err)}
+                modelLabel={modelShortName}
               />
             )}
 
-            {artifact.type === 'document' &&
-              !isLatexArtifact &&
-              isHtmlDocumentContent(artifact.content) &&
-              artifact.isStreaming && (
-                <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
-                  <div
-                    className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
-                      isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
-                    }`}
-                  >
-                    {isStreamActive
-                      ? 'Streaming formatted HTML document... Page preview renders automatically on completion'
-                      : 'Incomplete HTML document — output stream was interrupted before completion'}
-                  </div>
-                  <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                    {artifact.content}
-                  </pre>
-                </div>
-              )}
-
-            {(artifact.type === 'latex' ||
-              (artifact.type === 'document' &&
-                !(
-                  !isLatexArtifact &&
-                  isHtmlDocumentContent(artifact.content) &&
-                  artifact.isStreaming
-                ))) &&
-              (isLatexArtifact ? (
-                <LatexDocumentSheet
-                  title={artifact.title}
-                  content={artifact.content}
-                  pageSize={pageSize}
-                  isStreaming={artifact.isStreaming}
-                />
-              ) : isHtmlDocumentContent(artifact.content) ? (
+            {isHtmlDocArtifact && artifact.isStreaming && (
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
                 <div
-                  data-testid="document-paper-preview"
-                  className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-slate-200/70 dark:bg-[#080A0F] flex flex-col items-center"
+                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                    isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
+                  }`}
                 >
-                  <div
-                    className={`w-full ${
-                      pageSize === 'a4' ? 'max-w-[794px]' : 'max-w-[816px]'
-                    } shrink-0 min-h-[760px] bg-white rounded-sm shadow-lg border border-slate-300/80 dark:border-slate-800 overflow-hidden flex flex-col`}
-                  >
-                    <iframe
-                      key={`doc-${pageSize}-${artifact.id}-${reloadNonce}`}
-                      srcDoc={buildPrintableHtmlDocument(documentExportPayload)}
-                      title={artifact.title}
-                      sandbox=""
-                      className="w-full flex-1 min-h-[760px] border-0 bg-white"
-                    />
-                  </div>
+                  {isStreamActive
+                    ? 'Streaming formatted HTML document... Page preview renders automatically on completion'
+                    : 'Incomplete HTML document — output stream was interrupted before completion'}
                 </div>
-              ) : (
-                <MarkdownDocumentSheet
-                  title={artifact.title}
-                  content={artifact.content}
-                  pageSize={pageSize}
-                  isStreaming={artifact.isStreaming}
-                />
-              ))}
-
-            {artifact.type === 'markdown' && (
-              <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0D1016]">
-                <div className="max-w-2xl mx-auto">
-                  <MarkdownRenderer text={artifact.content} theme={theme} />
-                </div>
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                  {effectiveContent}
+                </pre>
               </div>
             )}
+
+            {(artifact.type === 'latex' ||
+              artifact.type === 'markdown' ||
+              (artifact.type === 'document' && !(isHtmlDocArtifact && artifact.isStreaming))) &&
+              renderPaginatedDocPreview()}
 
             {artifact.type === 'code' && artifact.language.toLowerCase() === 'csv' && (
               <div className="w-full h-full overflow-hidden">
                 <InlineRenderablePreview
                   kind="csv"
-                  content={artifact.content}
+                  content={effectiveContent}
                   title={artifact.title}
                   theme={theme}
                 />
@@ -1336,10 +1749,11 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             {artifact.type === 'code' && artifact.language.toLowerCase() !== 'csv' && (
               <div className="w-full h-full overflow-hidden">
                 <CodeEditor
-                  value={artifact.content}
+                  value={effectiveContent}
                   language={artifact.language}
                   theme={theme}
-                  readOnly
+                  readOnly={artifact.isStreaming || !onSaveArtifactEdit}
+                  onChange={(val) => setEditDraft(val)}
                   ariaLabel={`${artifact.title} source`}
                 />
               </div>
@@ -1347,22 +1761,101 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           </div>
         )}
 
+        {/* Side-by-Side Live Document Split Editor */}
+        {viewTab === 'split' && supportsSplitEditor && !artifact.isStreaming && (
+          <div
+            data-testid="document-split-editor"
+            className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden"
+          >
+            <div className="min-h-0 flex flex-col bg-white dark:bg-[#0B0D12] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11141C] flex items-center justify-between text-[11px] font-mono text-slate-500">
+                <span>
+                  {isLatexArtifact ? 'LaTeX Source (live preview)' : 'Document Source (live preview)'}
+                </span>
+                {hasUnsavedEdit && (
+                  <span className="text-amber-600 dark:text-amber-400">Unsaved changes</span>
+                )}
+              </div>
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <CodeEditor
+                  value={effectiveContent}
+                  language={isLatexArtifact ? 'latex' : artifact.language}
+                  theme={theme}
+                  readOnly={!onSaveArtifactEdit}
+                  onChange={(val) => setEditDraft(val)}
+                  ariaLabel={`${artifact.title} live source editor`}
+                />
+              </div>
+            </div>
+            <div className="min-h-0 overflow-hidden flex flex-col">
+              {renderPaginatedDocPreview()}
+            </div>
+          </div>
+        )}
+
         {viewTab === 'code' && (
           <div className="flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#0B0D12]">
             <CodeEditor
-              value={artifact.content}
+              value={effectiveContent}
               language={artifact.language}
               theme={theme}
-              readOnly
+              readOnly={artifact.isStreaming || !onSaveArtifactEdit}
+              onChange={(val) => setEditDraft(val)}
               ariaLabel={`${artifact.title} code`}
             />
           </div>
         )}
 
-        {viewTab === 'diff' && prevVersion && (
+        {viewTab === 'diff' && hasMultipleVersions && diffBaseVersion && diffTargetVersion && (
           <div className="flex-1 overflow-auto bg-white dark:bg-[#0B0D12] p-4">
-            <div className="mb-3 text-xs text-slate-500 dark:text-slate-400 font-mono">
-              Comparing v{selectedVersionIndex} vs v{selectedVersionIndex + 1}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-slate-600 dark:text-slate-300">
+                <span>Compare</span>
+                <select
+                  aria-label="Diff base version"
+                  data-testid="diff-base-select"
+                  value={safeBaseIdx}
+                  onChange={(e) => setDiffBaseIdx(Number(e.target.value))}
+                  className="bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-white"
+                >
+                  {versions.map((v, idx) => (
+                    <option key={`base-${v.version}`} value={idx}>
+                      v{v.version} {v.label ? `(${v.label})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <span>→</span>
+                <select
+                  aria-label="Diff target version"
+                  data-testid="diff-target-select"
+                  value={safeTargetIdx}
+                  onChange={(e) => setDiffTargetIdx(Number(e.target.value))}
+                  className="bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-white"
+                >
+                  {versions.map((v, idx) => (
+                    <option key={`target-${v.version}`} value={idx}>
+                      v{v.version} {v.label ? `(${v.label})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  +{diffSummary.added}
+                </span>
+                <span className="text-red-500 dark:text-red-400">
+                  -{diffSummary.removed}
+                </span>
+              </div>
+
+              {onRestoreVersion && safeBaseIdx !== versions.length - 1 && (
+                <button
+                  type="button"
+                  onClick={() => onRestoreVersion(safeBaseIdx)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Restore v{diffBaseVersion.version}
+                </button>
+              )}
             </div>
             <div className="font-mono text-[12.5px] leading-6 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
               {diffLines.map((line, i) => (
@@ -1386,7 +1879,48 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           </div>
         )}
 
-        {/* Runtime Error & Console Bar */}
+        {/* LaTeX Syntax & Compiler Diagnostics Bar with One-Click Auto-Fix */}
+        {latexDiagnosticMessage && !dismissedLatexError && (viewTab === 'preview' || viewTab === 'split' || viewTab === 'code') && (
+          <div
+            data-testid="latex-diagnostics-bar"
+            className="border-t border-amber-500/30 bg-amber-500/8 dark:bg-amber-500/10 px-4 py-2.5 space-y-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>
+                  {latexCompileError
+                    ? 'LaTeX Compiler Error (exported built-in fallback PDF)'
+                    : `LaTeX Syntax ${latexSyntaxIssues.length === 1 ? 'Issue' : 'Issues'} Detected (${latexSyntaxIssues.length})`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="latex-fix-btn"
+                  onClick={() => onFixErrorInChat(effectiveArtifact, latexDiagnosticMessage)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                >
+                  <Wrench className="w-3 h-3" />
+                  Fix with {modelShortName}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss LaTeX diagnostics"
+                  onClick={() => setDismissedLatexError(true)}
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <pre className="text-[11px] font-mono text-amber-900 dark:text-amber-200/90 whitespace-pre-wrap max-h-24 overflow-y-auto">
+              {latexDiagnosticMessage}
+            </pre>
+          </div>
+        )}
+
+        {/* Runtime Error & Console Bar (React Preview) */}
         {(runtimeError || consoleLogs.length > 0) && viewTab === 'preview' && (
           <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141C]">
             <div className="flex items-center justify-between px-4 py-2">
@@ -1411,11 +1945,11 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 {runtimeError && (
                   <button
                     type="button"
-                    onClick={() => onFixErrorInChat(artifact, runtimeError)}
+                    onClick={() => onFixErrorInChat(effectiveArtifact, runtimeError)}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
                   >
                     <Wrench className="w-3 h-3" />
-                    Fix with {activeModel.split(':')[0]}
+                    Fix with {modelShortName}
                   </button>
                 )}
               </div>

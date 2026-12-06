@@ -20,6 +20,7 @@ import {
   Play,
   Printer,
   Quote,
+  RefreshCw,
   RotateCcw,
   StopCircle,
   Terminal,
@@ -29,6 +30,7 @@ import {
 import type {
   AgentToolStep,
   ChatMessage,
+  OllamaModelInfo,
   ParsedArtifact,
   ParsedFileOp,
   ParsedPatchOp,
@@ -55,14 +57,17 @@ interface ChatMessageCardProps {
   activeArtifactId: string | null;
   appliedFiles: Record<string, { content: string; previousContent?: string }>;
   appliedPatchStatuses?: Record<string, { status: 'applied' | 'failed'; detail?: string }>;
+  availableModels?: OllamaModelInfo[];
   onOpenArtifact: (artifact: ParsedArtifact) => void;
   onOpenFile: (fileOp: ParsedFileOp) => void;
   onOpenFilePath?: (path: string) => void;
   onApplyFile: (fileOp: ParsedFileOp) => void;
   onApplyPatch?: (patch: ParsedPatchOp, patchKey: string) => void;
+  onFixPatchFailure?: (patch: ParsedPatchOp, errorDetail: string) => void;
   onRevertFile?: (path: string) => void;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
   onEditAndRegenerate?: (messageId: string, newContent: string) => void;
+  onRegenerateMessage?: (messageId: string, overrideModel?: string) => void;
   onForkFromMessage?: (messageId: string) => void;
   onQuoteSelection?: (quote: { messageId: string; text: string; model?: string }) => void;
   memoryEnabled?: boolean;
@@ -250,14 +255,17 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   activeArtifactId,
   appliedFiles,
   appliedPatchStatuses = {},
+  availableModels = [],
   onOpenArtifact,
   onOpenFile,
   onOpenFilePath,
   onApplyFile,
   onApplyPatch,
+  onFixPatchFailure,
   onRevertFile,
   onApproveCommand,
   onEditAndRegenerate,
+  onRegenerateMessage,
   onForkFromMessage,
   onQuoteSelection,
   memoryEnabled = true,
@@ -267,6 +275,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(message.content);
   const [copiedReply, setCopiedReply] = useState(false);
+  const [regenMenuOpen, setRegenMenuOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string;
     top: number;
@@ -380,9 +390,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             <div className="flex flex-wrap justify-end gap-2">
               {message.attachments.map((att) =>
                 att.kind === 'image' && att.dataUrl ? (
-                  <div
+                  <button
                     key={att.id}
-                    className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900"
+                    type="button"
+                    onClick={() => setLightboxImage({ src: att.dataUrl!, name: att.name })}
+                    aria-label={`Inspect image ${att.name}`}
+                    className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 hover:border-blue-500 transition-colors text-left"
                   >
                     <img
                       src={att.dataUrl}
@@ -393,18 +406,69 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     <div className="px-2 py-1 text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate max-w-[112px]">
                       {att.name}
                     </div>
-                  </div>
+                  </button>
                 ) : (
                   <div
                     key={att.id}
+                    data-testid={att.documentType ? `sent-doc-attachment-${att.documentType}` : undefined}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#161922] text-xs text-slate-700 dark:text-slate-300"
                   >
-                    <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <FileText
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        att.documentType === 'pdf'
+                          ? 'text-red-500'
+                          : att.documentType === 'docx'
+                          ? 'text-blue-500'
+                          : 'text-slate-500'
+                      }`}
+                    />
+                    {att.documentType && (
+                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        {att.documentType}
+                      </span>
+                    )}
                     <span className="font-mono truncate max-w-[180px]">{att.name}</span>
-                    <span className="text-slate-400 tabular-nums">{formatBytes(att.size)}</span>
+                    <span className="text-slate-400 tabular-nums">
+                      {att.pageCount
+                        ? `${att.pageCount}p`
+                        : att.wordCount
+                        ? `${att.wordCount}w`
+                        : formatBytes(att.size)}
+                    </span>
                   </div>
                 )
               )}
+            </div>
+          )}
+
+          {lightboxImage && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={lightboxImage.name}
+              onClick={() => setLightboxImage(null)}
+              className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-6"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative max-w-4xl max-h-[88vh] flex flex-col items-center gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => setLightboxImage(null)}
+                  aria-label="Close image preview"
+                  className="self-end p-1.5 rounded-lg bg-slate-900/90 text-white hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <img
+                  src={lightboxImage.src}
+                  alt={lightboxImage.name}
+                  referrerPolicy="no-referrer"
+                  className="max-w-full max-h-[80vh] rounded-lg border border-slate-700 object-contain bg-black"
+                />
+                <div className="text-xs font-mono text-slate-300">{lightboxImage.name}</div>
+              </div>
             </div>
           )}
 
@@ -906,6 +970,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                           Revert
                         </button>
                       )}
+                      {statusInfo?.status === 'failed' && onFixPatchFailure && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onFixPatchFailure(patch, statusInfo.detail || 'Search block did not match target file')
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                        >
+                          <Wrench className="w-3 h-3" />
+                          Fix with model
+                        </button>
+                      )}
                       {onApplyPatch && (
                         <button
                           type="button"
@@ -1068,52 +1144,122 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           .map((s) => s.text)
           .join('\n\n')
           .trim();
-        if (!plainProse) return null;
+        const hasActions = Boolean(plainProse || onRegenerateMessage || onForkFromMessage);
+        if (!hasActions) return null;
         const firstHeading = plainProse.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
         const exportTitle = firstHeading || `${message.model || 'Foundry'} Response`;
         const replyDoc = { title: exportTitle, content: plainProse, format: 'markdown' as const };
+        const otherModels = availableModels.filter((m) => m.name !== message.model);
         return (
-          <div className="flex items-center gap-2.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(plainProse).catch(() => {});
-                setCopiedReply(true);
-                setTimeout(() => setCopiedReply(false), 1500);
-              }}
-              aria-label="Copy response"
-              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-              {copiedReply ? 'Copied' : 'Copy'}
-            </button>
-            <button
-              type="button"
-              onClick={() => printDocument(replyDoc)}
-              aria-label="Print response"
-              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              <Printer className="w-3 h-3" />
-              Print
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadPdfDocument(replyDoc)}
-              aria-label="Download response as PDF"
-              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              <FileDown className="w-3 h-3" />
-              PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadDocxDocument(replyDoc)}
-              aria-label="Download response as Word document"
-              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              <FileText className="w-3 h-3" />
-              DOCX
-            </button>
+          <div className="relative flex flex-wrap items-center gap-2.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            {onRegenerateMessage && (
+              <div className="relative inline-flex items-center">
+                <button
+                  type="button"
+                  data-testid="assistant-regenerate-btn"
+                  onClick={() => {
+                    setRegenMenuOpen(false);
+                    onRegenerateMessage(message.id);
+                  }}
+                  aria-label="Regenerate response"
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Regenerate
+                </button>
+                {otherModels.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="assistant-regen-model-toggle"
+                    aria-label="Regenerate with another model"
+                    aria-expanded={regenMenuOpen}
+                    onClick={() => setRegenMenuOpen((v) => !v)}
+                    className="ml-0.5 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+                )}
+                {regenMenuOpen && otherModels.length > 0 && (
+                  <div
+                    data-testid="assistant-regen-model-menu"
+                    className="absolute left-0 bottom-full mb-1.5 z-30 w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1"
+                  >
+                    <div className="px-2.5 py-1 text-[10.5px] font-medium text-slate-400">
+                      Regenerate with model
+                    </div>
+                    {otherModels.map((m) => (
+                      <button
+                        key={m.name}
+                        type="button"
+                        onClick={() => {
+                          setRegenMenuOpen(false);
+                          onRegenerateMessage(message.id, m.name);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400 truncate"
+                      >
+                        {m.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {onForkFromMessage && (
+              <button
+                type="button"
+                data-testid="assistant-branch-btn"
+                onClick={() => onForkFromMessage(message.id)}
+                aria-label="Branch conversation from this response"
+                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <GitBranch className="w-3 h-3" />
+                Branch
+              </button>
+            )}
+            {plainProse && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(plainProse).catch(() => {});
+                    setCopiedReply(true);
+                    setTimeout(() => setCopiedReply(false), 1500);
+                  }}
+                  aria-label="Copy response"
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  {copiedReply ? 'Copied' : 'Copy'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printDocument(replyDoc)}
+                  aria-label="Print response"
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <Printer className="w-3 h-3" />
+                  Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadPdfDocument(replyDoc)}
+                  aria-label="Download response as PDF"
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <FileDown className="w-3 h-3" />
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadDocxDocument(replyDoc)}
+                  aria-label="Download response as Word document"
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <FileText className="w-3 h-3" />
+                  DOCX
+                </button>
+              </>
+            )}
           </div>
         );
       })()}

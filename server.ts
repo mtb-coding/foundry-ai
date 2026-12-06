@@ -19,6 +19,7 @@ import {
 import { deleteWorkspaceFile, resolveSafeWritePath } from './workspacePaths';
 import { fetchPublicUrlAsMarkdown, searchWebFree } from './webTools';
 import { compileLatexLocal } from './latexCompiler';
+import { extractPdfFromBase64 } from './documentExtractor';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -501,6 +502,17 @@ async function startServer() {
     }
     const result = await compileLatexLocal(source);
     res.status(200).json(result);
+  });
+
+  // Local PDF text extraction for chat document attachments
+  app.post('/api/documents/extract', requireFoundryToken, async (req, res) => {
+    const base64 = typeof req.body?.base64 === 'string' ? req.body.base64 : '';
+    if (!base64.trim()) {
+      res.status(400).json({ ok: false, error: 'Missing document base64 payload.' });
+      return;
+    }
+    const result = await extractPdfFromBase64(base64);
+    res.status(result.ok ? 200 : 400).json(result);
   });
 
   const sendIndexedHtml = (res: Response, filePath: string) => {

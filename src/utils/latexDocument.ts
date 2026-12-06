@@ -1404,3 +1404,149 @@ ${katexCss ? `<style data-katex="1">${katexCss}</style>` : ''}
 </body>
 </html>`;
 }
+
+export interface LatexSyntaxIssue {
+  line: number;
+  message: string;
+}
+
+/**
+ * Lightweight static LaTeX syntax validator detecting common compilation breakers:
+ * - mismatched or unclosed \begin{env} / \end{env} pairs
+ * - unbalanced curly braces outside comments & verbatim environments
+ * - unclosed display math \[ ... \]
+ */
+export function validateLatexSyntax(source: string): LatexSyntaxIssue[] {
+  if (!source || !source.trim()) return [];
+  const issues: LatexSyntaxIssue[] = [];
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const envStack: Array<{ name: string; line: number }> = [];
+  let inVerbatim = false;
+  let braceDepth = 0;
+  let lastOpenBraceLine = 1;
+  let displayBracketOpenLine: number | null = null;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const lineNum = idx + 1;
+    const rawLine = lines[idx];
+
+    if (inVerbatim) {
+      if (/\\end\{(?:verbatim|lstlisting|minted)\}/.test(rawLine)) {
+        inVerbatim = false;
+        const top = envStack[envStack.length - 1];
+        if (top && /^(?:verbatim|lstlisting|minted)$/.test(top.name)) {
+          envStack.pop();
+        }
+      }
+      continue;
+    }
+
+    // Strip unescaped % comments
+    let line = '';
+    for (let i = 0; i < rawLine.length; i += 1) {
+      if (rawLine[i] === '%' && (i === 0 || rawLine[i - 1] !== '\\')) {
+        break;
+      }
+      line += rawLine[i];
+    }
+
+    // Check \begin{...} and \end{...}
+    const envRegex = /\\(begin|end)\{([a-zA-Z0-9_*]+)\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = envRegex.exec(line)) !== null) {
+      const kind = m[1];
+      const name = m[2];
+      if (kind === 'begin') {
+        envStack.push({ name, line: lineNum });
+        if (/^(?:verbatim|lstlisting|minted)$/.test(name)) {
+          inVerbatim = true;
+        }
+      } else {
+        if (envStack.length === 0) {
+          issues.push({
+            line: lineNum,
+            message: `Unexpected \\end{${name}} with no matching \\begin{${name}}.`,
+          });
+        } else {
+          const top = envStack[envStack.length - 1];
+          if (top.name !== name) {
+            issues.push({
+              line: lineNum,
+              message: `Mismatched environment: expected \\end{${top.name}} (opened on line ${top.line}), found \\end{${name}}.`,
+            });
+          } else {
+            envStack.pop();
+          }
+        }
+      }
+    }
+
+    if (inVerbatim) continue;
+
+    // Check escaped braces & display math \[ \]
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '\\' && i + 1 < line.length) {
+        const next = line[i + 1];
+        if (next === '[') {
+          if (displayBracketOpenLine !== null) {
+            issues.push({
+              line: lineNum,
+              message: `Nested display math \\[ opened while previous \\[ (line ${displayBracketOpenLine}) is still open.`,
+            });
+          } else {
+            displayBracketOpenLine = lineNum;
+          }
+        } else if (next === ']') {
+          if (displayBracketOpenLine === null) {
+            issues.push({
+              line: lineNum,
+              message: 'Unexpected closing display math \\] without matching \\[.',
+            });
+          } else {
+            displayBracketOpenLine = null;
+          }
+        }
+        i += 1;
+        continue;
+      }
+      if (ch === '{') {
+        if (braceDepth === 0) lastOpenBraceLine = lineNum;
+        braceDepth += 1;
+      } else if (ch === '}') {
+        braceDepth -= 1;
+        if (braceDepth < 0) {
+          issues.push({
+            line: lineNum,
+            message: 'Unexpected closing brace "}" without a matching opening "{".',
+          });
+          braceDepth = 0;
+        }
+      }
+    }
+  }
+
+  for (const open of envStack) {
+    issues.push({
+      line: open.line,
+      message: `Unclosed environment \\begin{${open.name}} (missing \\end{${open.name}}).`,
+    });
+  }
+
+  if (displayBracketOpenLine !== null) {
+    issues.push({
+      line: displayBracketOpenLine,
+      message: 'Unclosed display math \\[ (missing closing \\]).',
+    });
+  }
+
+  if (braceDepth > 0) {
+    issues.push({
+      line: lastOpenBraceLine,
+      message: `Unclosed curly brace "{" (${braceDepth} unclosed).`,
+    });
+  }
+
+  return issues.slice(0, 6);
+}
+

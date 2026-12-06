@@ -6,6 +6,8 @@ import {
   Cpu,
   Database,
   Download,
+  Pencil,
+  Plus,
   PowerOff,
   RefreshCw,
   Server,
@@ -15,6 +17,7 @@ import {
 import type {
   InferenceSettings,
   MemoryEntry,
+  ModelProfile,
   OllamaModelInfo,
   RunningOllamaModel,
   WorkspaceFile,
@@ -50,6 +53,11 @@ interface SettingsModalProps {
   sessionId?: string;
   workspaceFiles?: Record<string, WorkspaceFile>;
   compactedSummary?: string;
+  profiles?: ModelProfile[];
+  activeProfileId?: string;
+  onSelectProfile?: (profileId: string) => void;
+  onSaveCustomProfile?: (draft: Partial<ModelProfile>) => void;
+  onDeleteCustomProfile?: (profileId: string) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -64,6 +72,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   sessionId = '',
   workspaceFiles = {},
   compactedSummary,
+  profiles = [],
+  activeProfileId = 'standard',
+  onSelectProfile,
+  onSaveCustomProfile,
+  onDeleteCustomProfile,
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -73,6 +86,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [loadingPs, setLoadingPs] = useState(false);
   const [confirmDeleteModel, setConfirmDeleteModel] = useState<string | null>(null);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
+  const [profileFormOpen, setProfileFormOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | undefined>(undefined);
+  const [profileName, setProfileName] = useState('');
+  const [profileDesc, setProfileDesc] = useState('');
+  const [profileInstructions, setProfileInstructions] = useState('');
+  const [profileModel, setProfileModel] = useState('');
+  const [profileTemp, setProfileTemp] = useState(0.25);
+  const [profileAgent, setProfileAgent] = useState(true);
+  const [profileThink, setProfileThink] = useState(true);
 
   const refreshRunning = useCallback(async () => {
     if (settings.demoMode) {
@@ -135,6 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     (m) => !(m.isEmbedding || isLikelyEmbeddingModel(m.name, m.family))
   );
   const resolvedEmbedding = resolveActiveEmbeddingModel(settings.embeddingModel, models);
+  const activeProfile = profiles.find((p) => p.id === activeProfileId);
   const isCustomPromptMode = settings.systemPreset === 'custom';
   const effectivePromptPreview = buildHarnessSystemPrompt(
     settings.systemPreset,
@@ -149,8 +172,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       memories,
       sessionId,
       compactedSummary,
+      profileName: activeProfile?.name,
+      profileInstructions: activeProfile?.instructions,
     }
   );
+
+  const openNewProfileForm = () => {
+    setEditingProfileId(undefined);
+    setProfileName('');
+    setProfileDesc('');
+    setProfileInstructions('');
+    setProfileModel('');
+    setProfileTemp(settings.temperature);
+    setProfileAgent(settings.agentMode);
+    setProfileThink(settings.thinkEnabled);
+    setProfileFormOpen(true);
+  };
+
+  const openEditProfileForm = (p: ModelProfile) => {
+    setEditingProfileId(p.id);
+    setProfileName(p.name);
+    setProfileDesc(p.description);
+    setProfileInstructions(p.instructions);
+    setProfileModel(p.defaultModel || '');
+    setProfileTemp(p.temperature);
+    setProfileAgent(p.agentMode);
+    setProfileThink(p.thinkEnabled);
+    setProfileFormOpen(true);
+  };
+
+  const handleSaveProfileForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileName.trim() || !onSaveCustomProfile) return;
+    onSaveCustomProfile({
+      id: editingProfileId,
+      name: profileName.trim(),
+      description: profileDesc.trim(),
+      instructions: profileInstructions.trim(),
+      defaultModel: profileModel.trim() || undefined,
+      temperature: profileTemp,
+      agentMode: profileAgent,
+      thinkEnabled: profileThink,
+    });
+    setProfileFormOpen(false);
+    setEditingProfileId(undefined);
+  };
 
   const handleUnload = async (name: string) => {
     await unloadOllamaModel(name, settings.endpoint, settings.transport);
@@ -820,69 +886,281 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* System Instructions */}
+          {/* Model Profiles & System Instructions */}
           <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                System Instructions
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowPromptPreview((v) => !v)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
-              >
-                {showPromptPreview ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Model Profiles &amp; Prompt Presets
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Switch reusable setups combining instructions, temperature, agent tools, and preferred model.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {onSaveCustomProfile && (
+                  <button
+                    type="button"
+                    data-testid="settings-new-profile-btn"
+                    onClick={openNewProfileForm}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    New Profile
+                  </button>
                 )}
-                View Effective System Prompt
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPromptPreview((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  {showPromptPreview ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                  Prompt Preview
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => update('systemPreset', 'standard')}
-                className={`text-left p-3 rounded-xl border transition-colors ${
-                  !isCustomPromptMode
-                    ? 'border-blue-500 bg-blue-500/8'
-                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
-              >
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Standard Engineer (Default)
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Direct technical execution: writes complete code without brainstorm pitches or filler.
-                </div>
-              </button>
+            {profiles.length > 0 && onSelectProfile && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {profiles.map((prof) => {
+                  const isActive = prof.id === activeProfileId;
+                  return (
+                    <div
+                      key={prof.id}
+                      data-testid={`settings-profile-card-${prof.id}`}
+                      className={`p-3 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
+                        isActive
+                          ? 'border-blue-500 bg-blue-500/8'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectProfile(prof.id)}
+                        className="text-left w-full"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {prof.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            T={prof.temperature}
+                          </span>
+                        </div>
+                        {prof.description && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                            {prof.description}
+                          </div>
+                        )}
+                      </button>
 
-              <button
-                type="button"
-                onClick={() => update('systemPreset', 'custom')}
-                className={`text-left p-3 rounded-xl border transition-colors ${
-                  isCustomPromptMode
-                    ? 'border-blue-500 bg-blue-500/8'
-                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60 text-[10.5px] font-mono text-slate-400">
+                        <span className="truncate">
+                          {prof.defaultModel ? prof.defaultModel : prof.agentMode ? 'Agent On' : 'Chat Only'}
+                        </span>
+                        {!prof.builtIn && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Edit profile ${prof.name}`}
+                              onClick={() => openEditProfileForm(prof)}
+                              className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {onDeleteCustomProfile && (
+                              <button
+                                type="button"
+                                aria-label={`Delete profile ${prof.name}`}
+                                onClick={() => onDeleteCustomProfile(prof.id)}
+                                className="p-1 rounded text-slate-400 hover:text-red-500"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {profileFormOpen && onSaveCustomProfile && (
+              <form
+                onSubmit={handleSaveProfileForm}
+                data-testid="settings-profile-form"
+                className="p-4 rounded-xl border border-blue-500/40 bg-slate-50/90 dark:bg-[#0D1119] space-y-3"
               >
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  Custom Instructions
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {editingProfileId ? 'Edit Custom Profile' : 'Create Custom Profile'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setProfileFormOpen(false)}
+                    aria-label="Cancel profile editor"
+                    className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Layer your own instructions on top of built-in tools, memory, and workspace context.
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="profile-name-input"
+                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Profile Name
+                    </label>
+                    <input
+                      id="profile-name-input"
+                      data-testid="profile-name-input"
+                      type="text"
+                      required
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      placeholder="e.g. Grant Proposal Writer"
+                      className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="profile-model-select"
+                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Default Model (Optional)
+                    </label>
+                    <select
+                      id="profile-model-select"
+                      value={profileModel}
+                      onChange={(e) => setProfileModel(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    >
+                      <option value="">Keep current session model</option>
+                      {nonEmbeddingModels.map((m) => (
+                        <option key={m.name} value={m.name}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              </button>
-            </div>
+
+                <div>
+                  <label
+                    htmlFor="profile-desc-input"
+                    className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Short Description
+                  </label>
+                  <input
+                    id="profile-desc-input"
+                    type="text"
+                    value={profileDesc}
+                    onChange={(e) => setProfileDesc(e.target.value)}
+                    placeholder="What this profile specializes in..."
+                    className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="profile-instructions-input"
+                    className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    System Instructions
+                  </label>
+                  <textarea
+                    id="profile-instructions-input"
+                    data-testid="profile-instructions-input"
+                    rows={3}
+                    value={profileInstructions}
+                    onChange={(e) => setProfileInstructions(e.target.value)}
+                    placeholder="Instructions layered on top of Foundry's workspace tools and formats..."
+                    className="w-full p-2.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>Temp:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1.5}
+                        step={0.05}
+                        value={profileTemp}
+                        onChange={(e) => setProfileTemp(Number(e.target.value))}
+                        className="w-16 px-2 py-1 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={profileAgent}
+                        onChange={(e) => setProfileAgent(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-blue-600 rounded"
+                      />
+                      <span>Agent Tools</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={profileThink}
+                        onChange={(e) => setProfileThink(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-blue-600 rounded"
+                      />
+                      <span>Thinking</span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setProfileFormOpen(false)}
+                      className="px-2.5 py-1 rounded-md text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="save-profile-submit"
+                      className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                    >
+                      Save Profile
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            <label className="flex items-center justify-between cursor-pointer pt-1">
+              <span className="text-xs text-slate-700 dark:text-slate-300">
+                Append extra custom instructions on top of active profile
+              </span>
+              <input
+                type="checkbox"
+                checked={isCustomPromptMode}
+                onChange={(e) => update('systemPreset', e.target.checked ? 'custom' : 'standard')}
+                className="w-4 h-4 accent-blue-600 rounded"
+              />
+            </label>
 
             {isCustomPromptMode && (
               <textarea
                 aria-label="Custom system prompt"
-                rows={4}
+                rows={3}
                 value={settings.customSystemPrompt}
                 onChange={(e) => update('customSystemPrompt', e.target.value)}
-                placeholder="Add custom instructions layered on top of Foundry's built-in tools, memory, and workspace context..."
+                placeholder="Add custom instructions layered on top of Foundry's active profile and workspace context..."
                 className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
             )}

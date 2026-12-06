@@ -9,6 +9,7 @@ import {
   parseLatexInline,
   renderLatexMathToHtml,
   stripLatexComments,
+  validateLatexSyntax,
 } from './latexDocument';
 import {
   buildPrintableHtmlDocument,
@@ -191,3 +192,20 @@ test('compileLatexLocal validates empty and oversized sources safely', async () 
     assert.ok(normalRes.pdfBase64 && normalRes.pdfBase64.length > 50);
   }
 });
+
+test('validateLatexSyntax reports clean valid docs and catches mismatched or unclosed constructs', () => {
+  assert.deepEqual(validateLatexSyntax(SAMPLE_LATEX), []);
+
+  const broken = `\\documentclass{article}
+\\begin{document}
+\\section{Broken
+\\begin{itemize}
+\\item One
+\\end{enumerate}
+\\end{document}`;
+  const issues = validateLatexSyntax(broken);
+  assert.ok(issues.length >= 2);
+  assert.ok(issues.some((i) => /mismatched environment/i.test(i.message)));
+  assert.ok(issues.some((i) => /unclosed curly brace/i.test(i.message)));
+});
+

@@ -75,6 +75,9 @@ export interface UploadedAttachment {
   size: number;
   mimeType: string;
   kind: 'text' | 'image';
+  documentType?: 'pdf' | 'docx';
+  pageCount?: number;
+  wordCount?: number;
   textContent?: string;
   dataUrl?: string;
   base64?: string;
@@ -161,6 +164,8 @@ export interface ArtifactVersion {
   timestamp: number;
   messageId: string;
   artifact: ParsedArtifact;
+  label?: string;
+  source?: 'model' | 'edit' | 'restore';
 }
 
 export interface OllamaModelInfo {
@@ -186,6 +191,18 @@ export interface RunningOllamaModel {
 }
 
 export type SystemPreset = 'standard' | 'custom' | 'vibe_coder' | 'architect' | 'ui_designer' | 'reviewer';
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  defaultModel?: string;
+  temperature: number;
+  agentMode: boolean;
+  thinkEnabled: boolean;
+  builtIn?: boolean;
+}
 
 export interface MemoryEntry {
   id: string;
@@ -213,6 +230,7 @@ export interface InferenceSettings {
   numCtx: number;
   maxTokens: number;
   systemPreset: SystemPreset;
+  activeProfileId?: string;
   customSystemPrompt: string;
   autoApplyFiles: boolean;
   autoOpenArtifact: boolean;

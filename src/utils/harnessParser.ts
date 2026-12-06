@@ -359,6 +359,8 @@ export interface HarnessPromptOptions {
   compactionToolEnabled?: boolean;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
+  profileName?: string;
+  profileInstructions?: string;
 }
 
 export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer working inside Foundry, a local development workspace.
@@ -380,7 +382,14 @@ export function buildHarnessSystemPrompt(
     memoryEnabled = true,
     webToolsEnabled = true,
     compactionToolEnabled = true,
+    profileName,
+    profileInstructions,
   } = options;
+
+  const profileBlock =
+    profileInstructions && profileInstructions.trim()
+      ? `\n\n<active_profile${profileName ? ` name="${profileName.replace(/"/g, '')}"` : ''}>\n${profileInstructions.trim()}\n</active_profile>`
+      : '';
 
   const customInstructionsBlock =
     preset === 'custom' && customPrompt.trim()
@@ -457,7 +466,7 @@ You have access to workspace tools: ${toolNames.join(', ')}.
 
   return `${STANDARD_ENGINEER_INTRO}
 
-Current date: ${currentDateIso}.${customInstructionsBlock}
+Current date: ${currentDateIso}.${profileBlock}${customInstructionsBlock}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 

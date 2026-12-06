@@ -25,6 +25,7 @@ import type {
   GenerationStats,
   InferenceSettings,
   MemoryEntry,
+  ModelProfile,
   OllamaModelInfo,
   ParsedArtifact,
   ParsedFileOp,
@@ -80,6 +81,22 @@ import { fetchUrlAsMarkdown, searchWeb } from './utils/webApi';
 import { appendUniqueQuote } from './utils/messageQuotes';
 import { isHtmlDocumentContent } from './utils/documentExport';
 import { classifyStreamError } from './utils/streamInterruption';
+import {
+  extractTextFromDocxBytes,
+  extractTextFromPdfViaBackend,
+  isDocxFile,
+  isImageFile,
+  isPdfFile,
+} from './utils/documentExtract';
+import { createEditedVersion, createRestoredVersion } from './utils/artifactVersions';
+import {
+  deleteCustomProfile,
+  getAllProfiles,
+  loadCustomProfiles,
+  resolveActiveProfile,
+  saveCustomProfiles,
+  upsertCustomProfile,
+} from './utils/modelProfiles';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -121,6 +138,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   webToolsEnabled: true,
   thinkEnabled: true,
   maxThinkingTokens: 1024,
+  activeProfileId: 'standard',
 };
 
 const STARTER_CARDS = [
@@ -268,8 +286,19 @@ export default function App() {
   const memoriesRef = useRef<MemoryEntry[]>(memories);
   memoriesRef.current = memories;
 
+  const [customProfiles, setCustomProfiles] = useState<ModelProfile[]>(() => loadCustomProfiles());
+  const allProfiles = useMemo(() => getAllProfiles(customProfiles), [customProfiles]);
+  const activeProfile = useMemo(
+    () => resolveActiveProfile(settings.activeProfileId, customProfiles),
+    [settings.activeProfileId, customProfiles]
+  );
+
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
+  const [uploadFeedback, setUploadFeedback] = useState<{
+    status: 'extracting' | 'error';
+    message: string;
+  } | null>(null);
   const [quotes, setQuotes] = useState<QuotedExcerpt[]>([]);
   const [quoteFocusNonce, setQuoteFocusNonce] = useState(0);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -350,6 +379,10 @@ export default function App() {
       // ignore
     }
   }, [memories]);
+
+  useEffect(() => {
+    saveCustomProfiles(customProfiles);
+  }, [customProfiles]);
 
   // Check local Ollama daemon health on mount
   const testOllamaConnection = useCallback(
@@ -640,6 +673,51 @@ export default function App() {
     setMemories(next);
   }, []);
 
+  const handleSelectProfile = useCallback(
+    (profileId: string) => {
+      const target = allProfiles.find((p) => p.id === profileId);
+      if (!target) return;
+      setSettings((prev) => ({
+        ...prev,
+        activeProfileId: target.id,
+        temperature: target.temperature,
+        agentMode: target.agentMode,
+        thinkEnabled: target.thinkEnabled,
+      }));
+      if (target.defaultModel && chatModels.some((m) => m.name === target.defaultModel)) {
+        updateActiveSession((sess) => ({ ...sess, model: target.defaultModel! }));
+      }
+    },
+    [allProfiles, chatModels, updateActiveSession]
+  );
+
+  const handleSaveCustomProfile = useCallback(
+    (draft: Partial<ModelProfile>) => {
+      const res = upsertCustomProfile(customProfiles, draft);
+      if (!res.saved) return;
+      setCustomProfiles(res.profiles);
+      const saved = res.saved;
+      setSettings((prev) => ({
+        ...prev,
+        activeProfileId: saved.id,
+        temperature: saved.temperature,
+        agentMode: saved.agentMode,
+        thinkEnabled: saved.thinkEnabled,
+      }));
+      if (saved.defaultModel && chatModels.some((m) => m.name === saved.defaultModel)) {
+        updateActiveSession((sess) => ({ ...sess, model: saved.defaultModel! }));
+      }
+    },
+    [chatModels, customProfiles, updateActiveSession]
+  );
+
+  const handleDeleteCustomProfile = useCallback((profileId: string) => {
+    setCustomProfiles((prev) => deleteCustomProfile(prev, profileId));
+    setSettings((prev) =>
+      prev.activeProfileId === profileId ? { ...prev, activeProfileId: 'standard' } : prev
+    );
+  }, []);
+
   const contextPlan = useMemo(
     () =>
       planContextCompaction({
@@ -845,9 +923,11 @@ export default function App() {
     async (fileList: FileList) => {
       const items = Array.from(fileList);
       const newAttachments: UploadedAttachment[] = [];
+      let lastError: string | null = null;
+      setUploadFeedback(null);
 
       for (const file of items) {
-        if (file.type.startsWith('image/')) {
+        if (isImageFile(file.name, file.type)) {
           const dataUrl = await new Promise<string>((resolve) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result || ''));
@@ -858,10 +938,63 @@ export default function App() {
             id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             name: file.name,
             size: file.size,
-            mimeType: file.type,
+            mimeType: file.type || 'image/png',
             kind: 'image',
             dataUrl,
             base64,
+          });
+        } else if (isPdfFile(file.name, file.type)) {
+          setUploadFeedback({
+            status: 'extracting',
+            message: `Extracting PDF text from ${file.name}...`,
+          });
+          const extracted = await extractTextFromPdfViaBackend(file.name, await file.arrayBuffer());
+          if (!extracted.ok) {
+            lastError = extracted.error || `Could not extract text from ${file.name}`;
+            continue;
+          }
+          const body = extracted.text || '(No selectable text found in PDF.)';
+          const header = `[PDF Document: ${file.name}${
+            extracted.pageCount ? ` | ${extracted.pageCount} page${extracted.pageCount === 1 ? '' : 's'}` : ''
+          } | ${extracted.wordCount} words]`;
+          const textContent = `${header}\n\n${body}`;
+          newAttachments.push({
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            size: file.size,
+            mimeType: 'application/pdf',
+            kind: 'text',
+            documentType: 'pdf',
+            pageCount: extracted.pageCount,
+            wordCount: extracted.wordCount,
+            textContent,
+            lineCount: textContent.split('\n').length,
+          });
+        } else if (isDocxFile(file.name, file.type)) {
+          setUploadFeedback({
+            status: 'extracting',
+            message: `Extracting DOCX text from ${file.name}...`,
+          });
+          const extracted = await extractTextFromDocxBytes(await file.arrayBuffer());
+          if (!extracted.ok) {
+            lastError = extracted.error || `Could not extract text from ${file.name}`;
+            continue;
+          }
+          const body = extracted.text || '(Document contains no extractable text.)';
+          const header = `[Word Document: ${file.name} | ${extracted.wordCount} words]`;
+          const textContent = `${header}\n\n${body}`;
+          newAttachments.push({
+            id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            size: file.size,
+            mimeType:
+              file.type ||
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            kind: 'text',
+            documentType: 'docx',
+            wordCount: extracted.wordCount,
+            textContent,
+            lineCount: textContent.split('\n').length,
           });
         } else {
           const textContent = await file.text();
@@ -884,6 +1017,12 @@ export default function App() {
 
       if (newAttachments.length > 0) {
         setAttachments((prev) => [...prev, ...newAttachments]);
+      }
+
+      if (lastError) {
+        setUploadFeedback({ status: 'error', message: lastError });
+      } else {
+        setUploadFeedback(null);
       }
     },
     [handleUpsertFile]
@@ -1134,8 +1273,10 @@ export default function App() {
       historyForModel: ChatMessage[],
       assistantMsgId: string,
       workspaceSnapshot: Record<string, WorkspaceFile>,
-      diskRoot?: string
+      diskRoot?: string,
+      overrideModel?: string
     ) => {
+      const turnModel = overrideModel || activeModel;
       setIsStreaming(true);
       userStoppedRef.current = false;
       const controller = new AbortController();
@@ -1159,7 +1300,7 @@ export default function App() {
           setCompacting(true);
           try {
             effectiveCompactedSummary = await summarizeCompactionWithOllama({
-              model: activeModel,
+              model: turnModel,
               previousSummary: effectiveCompactedSummary,
               messagesToCompact: autoPlan.messagesToCompact,
               settings,
@@ -1266,6 +1407,8 @@ export default function App() {
         compactionToolEnabled: true,
         rankedMemories: memoryRanking?.ranked,
         relevantMemoryIds: memoryRanking?.relevantIds,
+        profileName: activeProfile.name,
+        profileInstructions: activeProfile.instructions,
       };
 
       try {
@@ -1301,7 +1444,7 @@ export default function App() {
           syncParsedOutputToSession(assistantMsgId, result.text, true);
         } else if (settings.agentMode) {
           const result = await runLiveOllamaAgentLoop({
-            model: activeModel,
+            model: turnModel,
             messages: historyForModel,
             settings,
             workspaceFiles: workspaceSnapshot,
@@ -1385,7 +1528,7 @@ export default function App() {
               setCompacting(true);
               try {
                 const nextSummary = await summarizeCompactionWithOllama({
-                  model: activeModel,
+                  model: turnModel,
                   previousSummary: effectiveCompactedSummary,
                   messagesToCompact: plan.messagesToCompact,
                   settings,
@@ -1442,7 +1585,7 @@ export default function App() {
           syncParsedOutputToSession(assistantMsgId, result.text, true);
         } else {
           const result = await streamOllamaChat({
-            model: activeModel,
+            model: turnModel,
             messages: historyForModel,
             settings,
             workspaceFiles: workspaceSnapshot,
@@ -1519,6 +1662,8 @@ export default function App() {
     [
       activeEmbeddingModel,
       activeModel,
+      activeProfile.instructions,
+      activeProfile.name,
       handleDeleteFile,
       handleUpsertFile,
       memoryActions,
@@ -1654,6 +1799,50 @@ export default function App() {
     ]
   );
 
+  const handleRegenerateAssistant = useCallback(
+    async (assistantMessageId: string, overrideModel?: string) => {
+      if (isStreaming) return;
+      const idx = activeSession.messages.findIndex((m) => m.id === assistantMessageId);
+      if (idx <= 0) return;
+      if (activeSession.messages[idx].role !== 'assistant') return;
+
+      const historyPrefix = activeSession.messages.slice(0, idx);
+      const targetModel = overrideModel || activeModel;
+      const assistantMsgId = `msg-a-${Date.now() + 1}`;
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        model: targetModel,
+      };
+
+      updateActiveSession((sess) => ({
+        ...sess,
+        model: overrideModel ? targetModel : sess.model,
+        updatedAt: Date.now(),
+        messages: [...historyPrefix, assistantPlaceholder],
+      }));
+
+      await executeAssistantTurn(
+        historyPrefix,
+        assistantMsgId,
+        activeSession.files,
+        activeSession.diskRoot,
+        targetModel
+      );
+    },
+    [
+      activeModel,
+      activeSession.diskRoot,
+      activeSession.files,
+      activeSession.messages,
+      executeAssistantTurn,
+      isStreaming,
+      updateActiveSession,
+    ]
+  );
+
   const handleForkFromMessage = useCallback(
     (messageId: string) => {
       const idx = activeSession.messages.findIndex((m) => m.id === messageId);
@@ -1766,9 +1955,70 @@ export default function App() {
   };
 
   const handleFixErrorInChat = (art: ParsedArtifact, errorMessage: string) => {
-    const repairPrompt = `The artifact "${art.title}" (${art.id}) threw a runtime error in preview:\n\n\`\`\`\n${errorMessage}\n\`\`\`\n\nPlease fix this bug and emit the updated complete artifact.`;
+    const contextLabel =
+      art.type === 'latex'
+        ? 'has a LaTeX syntax or compiler error'
+        : art.type === 'mermaid'
+        ? 'failed to render in Mermaid'
+        : 'threw a runtime error in preview';
+    const repairPrompt = `The artifact "${art.title}" (${art.id}) ${contextLabel}:\n\n\`\`\`\n${errorMessage}\n\`\`\`\n\nPlease fix this issue and emit the updated complete artifact.`;
     handleSubmit(repairPrompt);
   };
+
+  const handleFixPatchFailure = useCallback(
+    (patch: ParsedPatchOp, errorDetail: string) => {
+      const cleanPath = normalizeFilePath(patch.path);
+      const repairPrompt = `The surgical patch for \`${cleanPath}\` failed to apply (${errorDetail}). Please inspect the current contents of \`${cleanPath}\` and emit a corrected \`<foundry_patch path="${cleanPath}">\` block whose SEARCH lines match the file exactly.`;
+      handleSubmit(repairPrompt);
+    },
+    [handleSubmit]
+  );
+
+  const handleRestoreArtifactVersion = useCallback(
+    (sourceIndex: number) => {
+      if (!currentArtifact) return;
+      const artId = currentArtifact.id;
+      const existing = activeSessionRef.current.artifactVersions[artId] || [];
+      const nextList = createRestoredVersion(existing, sourceIndex);
+      if (nextList === existing) return;
+      updateActiveSession((sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        artifactVersions: {
+          ...sess.artifactVersions,
+          [artId]: nextList,
+        },
+      }));
+      setSelectedVersionMap((prev) => ({
+        ...prev,
+        [artId]: nextList.length - 1,
+      }));
+    },
+    [currentArtifact, updateActiveSession]
+  );
+
+  const handleSaveArtifactEdit = useCallback(
+    (nextContent: string) => {
+      if (!currentArtifact) return;
+      const artId = currentArtifact.id;
+      const existing = activeSessionRef.current.artifactVersions[artId] || [];
+      const nextList = createEditedVersion(existing, currentVersionIdx, nextContent);
+      if (nextList === existing) return;
+      updateActiveSession((sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        artifactVersions: {
+          ...sess.artifactVersions,
+          [artId]: nextList,
+        },
+      }));
+      setSelectedVersionMap((prev) => ({
+        ...prev,
+        [artId]: nextList.length - 1,
+      }));
+    },
+    [currentArtifact, currentVersionIdx, updateActiveSession]
+  );
 
   const workspaceFileCount = Object.keys(activeSession.files).length;
 
@@ -2100,6 +2350,7 @@ export default function App() {
                         activeArtifactId={currentArtifact?.id || null}
                         appliedFiles={activeSession.files}
                         appliedPatchStatuses={appliedPatchStatuses}
+                        availableModels={chatModels}
                         onOpenArtifact={handleOpenArtifact}
                         onOpenFile={handleOpenFileOp}
                         onOpenFilePath={handleOpenFilePath}
@@ -2108,9 +2359,11 @@ export default function App() {
                           setSelectedFilePath(normalizeFilePath(fileOp.path));
                         }}
                         onApplyPatch={handleApplyPatch}
+                        onFixPatchFailure={handleFixPatchFailure}
                         onRevertFile={handleRevertFile}
                         onApproveCommand={handleApproveCommand}
                         onEditAndRegenerate={handleEditAndRegenerate}
+                        onRegenerateMessage={handleRegenerateAssistant}
                         onForkFromMessage={handleForkFromMessage}
                         onQuoteSelection={handleQuoteSelection}
                         memoryEnabled={settings.memoryEnabled}
@@ -2207,6 +2460,10 @@ export default function App() {
                   }
                   onOpenCommandPalette={() => setPaletteOpen(true)}
                   onFetchUrl={handleFetchUrlAttachment}
+                  profiles={allProfiles}
+                  activeProfileId={activeProfile.id}
+                  onSelectProfile={handleSelectProfile}
+                  uploadFeedback={uploadFeedback}
                 />
               </div>
             </div>
@@ -2288,6 +2545,8 @@ export default function App() {
                       [currentArtifact.id]: idx,
                     }));
                   }}
+                  onRestoreVersion={handleRestoreArtifactVersion}
+                  onSaveArtifactEdit={handleSaveArtifactEdit}
                   allArtifacts={allArtifacts}
                   onSelectArtifact={(id) => setActiveArtifactId(id)}
                   onSaveToWorkspace={handleSaveArtifactToWorkspace}
@@ -2348,6 +2607,11 @@ export default function App() {
         sessionId={activeSession.id}
         workspaceFiles={activeSession.files}
         compactedSummary={activeSession.compactedSummary}
+        profiles={allProfiles}
+        activeProfileId={activeProfile.id}
+        onSelectProfile={handleSelectProfile}
+        onSaveCustomProfile={handleSaveCustomProfile}
+        onDeleteCustomProfile={handleDeleteCustomProfile}
       />
 
       <MemoryModal

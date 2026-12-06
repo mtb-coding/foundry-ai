@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Bot,
   Brain,
@@ -10,10 +11,12 @@ import {
   Image as ImageIcon,
   Paperclip,
   Quote,
+  Sliders,
   Square,
   X,
 } from 'lucide-react';
 import type {
+  ModelProfile,
   OllamaModelInfo,
   QuotedExcerpt,
   UploadedAttachment,
@@ -49,6 +52,10 @@ interface VibeComposerProps {
   onToggleThinkEnabled: () => void;
   onOpenCommandPalette?: () => void;
   onFetchUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  profiles?: ModelProfile[];
+  activeProfileId?: string;
+  onSelectProfile?: (profileId: string) => void;
+  uploadFeedback?: { status: 'extracting' | 'error'; message: string } | null;
 }
 
 const VIBE_REFINEMENTS = [
@@ -85,6 +92,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onToggleThinkEnabled,
   onOpenCommandPalette,
   onFetchUrl,
+  profiles = [],
+  activeProfileId = 'standard',
+  onSelectProfile,
+  uploadFeedback = null,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -111,6 +122,11 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       .filter((f) => f.path.toLowerCase().includes(mentionQuery))
       .slice(0, 6);
   }, [mentionQuery, mentionUrlCandidate, workspaceFiles]);
+
+  const hasImageAttachment = attachments.some((a) => a.kind === 'image');
+  const selectedModelInfo = models.find((m) => m.name === selectedModel);
+  const visionModels = useMemo(() => models.filter((m) => m.isVision), [models]);
+  const showVisionWarning = hasImageAttachment && selectedModelInfo && !selectedModelInfo.isVision;
 
   const promptTokenCount = useMemo(() => {
     let total = estimateTokens(prompt);
@@ -341,41 +357,104 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         )}
 
         {/* Uploaded Attachments Bar */}
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-3.5 pt-3">
-            {attachments.map((att) => (
-              <div
-                key={att.id}
-                className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#191D27] text-xs"
-              >
-                {att.kind === 'image' && att.dataUrl ? (
-                  <img
-                    src={att.dataUrl}
-                    alt={att.name}
-                    referrerPolicy="no-referrer"
-                    className="w-5 h-5 rounded object-cover"
-                  />
-                ) : att.kind === 'image' ? (
-                  <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
-                ) : (
-                  <FileText className="w-3.5 h-3.5 text-slate-500" />
-                )}
-                <span className="font-mono text-slate-800 dark:text-slate-200 max-w-[140px] truncate">
-                  {att.name}
-                </span>
-                <span className="text-[11px] text-slate-400 tabular-nums">
-                  {formatBytes(att.size)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onRemoveAttachment(att.id)}
-                  aria-label={`Remove ${att.name}`}
-                  className="p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white rounded"
-                >
-                  <X className="w-3 h-3" />
-                </button>
+        {(attachments.length > 0 || uploadFeedback) && (
+          <div className="px-3.5 pt-3 space-y-2">
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    data-testid={
+                      att.documentType
+                        ? `composer-doc-attachment-${att.documentType}`
+                        : att.kind === 'image'
+                        ? 'composer-image-attachment'
+                        : 'composer-file-attachment'
+                    }
+                    className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#191D27] text-xs"
+                  >
+                    {att.kind === 'image' && att.dataUrl ? (
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        referrerPolicy="no-referrer"
+                        className="w-5 h-5 rounded object-cover"
+                      />
+                    ) : att.kind === 'image' ? (
+                      <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
+                    ) : (
+                      <FileText
+                        className={`w-3.5 h-3.5 ${
+                          att.documentType === 'pdf'
+                            ? 'text-red-500'
+                            : att.documentType === 'docx'
+                            ? 'text-blue-500'
+                            : 'text-slate-500'
+                        }`}
+                      />
+                    )}
+                    {att.documentType && (
+                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        {att.documentType}
+                      </span>
+                    )}
+                    <span className="font-mono text-slate-800 dark:text-slate-200 max-w-[140px] truncate">
+                      {att.name}
+                    </span>
+                    <span className="text-[11px] text-slate-400 tabular-nums">
+                      {att.pageCount
+                        ? `${att.pageCount}p`
+                        : att.wordCount
+                        ? `${att.wordCount}w`
+                        : formatBytes(att.size)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveAttachment(att.id)}
+                      aria-label={`Remove ${att.name}`}
+                      className="p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white rounded"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
+
+            {uploadFeedback && (
+              <div
+                className={`text-[11px] font-mono ${
+                  uploadFeedback.status === 'error'
+                    ? 'text-red-500 dark:text-red-400'
+                    : 'text-blue-600 dark:text-blue-400'
+                }`}
+              >
+                {uploadFeedback.message}
+              </div>
+            )}
+
+            {showVisionWarning && (
+              <div
+                data-testid="vision-model-warning"
+                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 text-[11px] text-amber-800 dark:text-amber-200"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>
+                    <strong className="font-mono">{selectedModel}</strong> may not support vision inputs.
+                  </span>
+                </span>
+                {visionModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectModel(visionModels[0].name)}
+                    className="font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Switch to {visionModels[0].name}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -387,7 +466,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           onChange={(e) => onPromptChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder="Describe what to build, paste code, drop files, or type @ to attach workspace files..."
+          placeholder="Describe what to build, drop images/PDFs/DOCX, or type @ to attach workspace files..."
           className="w-full px-3.5 pt-3 pb-2 bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
         />
 
@@ -418,13 +497,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           }}
         />
 
-        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1 min-w-0">
-          <div className="flex items-center gap-1 min-w-0 flex-1">
+        <div className="flex flex-wrap items-center justify-between gap-y-2 gap-x-2 px-3 pb-2.5 pt-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-1 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               aria-label="Upload files"
-              title="Upload files or images"
+              title="Upload images, PDFs, Word (.docx), or code files"
               className="inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
             >
               <Paperclip className="w-3.5 h-3.5" />
@@ -497,7 +576,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               aria-label="Active model"
               value={selectedModel}
               onChange={(e) => onSelectModel(e.target.value)}
-              className="text-xs font-mono bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1.5 text-slate-800 dark:text-slate-200 min-w-[115px] flex-1 max-w-[190px] truncate focus:outline-none focus:border-blue-500"
+              className="text-xs font-mono bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1.5 text-slate-800 dark:text-slate-200 min-w-[96px] max-w-[155px] truncate focus:outline-none focus:border-blue-500"
             >
               {models.map((m) => (
                 <option key={m.name} value={m.name}>
@@ -505,9 +584,28 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 </option>
               ))}
             </select>
+
+            {profiles.length > 0 && onSelectProfile && (
+              <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1 min-w-0 max-w-[140px]">
+                <Sliders className="w-3 h-3 text-slate-400 shrink-0" />
+                <select
+                  aria-label="Model profile"
+                  data-testid="composer-profile-select"
+                  value={activeProfileId}
+                  onChange={(e) => onSelectProfile(e.target.value)}
+                  className="text-xs bg-transparent text-slate-700 dark:text-slate-200 truncate focus:outline-none min-w-0 w-full"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
             {onOpenCommandPalette && (
               <button
                 type="button"
