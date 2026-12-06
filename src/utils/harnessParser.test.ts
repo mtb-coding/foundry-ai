@@ -450,6 +450,43 @@ test('system prompt includes a compact <session_artifacts> registry when artifac
   assert.doesNotMatch(isolated, /<session_artifacts>/);
 });
 
+test('parseAssistantResponse extracts surgical artifact patches via <foundry_patch artifact="..."> and <artifact_patch>', () => {
+  const raw = `Updating the Kanban header:
+<foundry_patch artifact="sprint-kanban">
+<<<<<<< SEARCH
+<h1>Sprint Board</h1>
+=======
+<h1>Q4 Sprint Board</h1>
+>>>>>>> REPLACE
+</foundry_patch>
+
+<artifact_patch id="mermaid-arch">
+<<<<<<< SEARCH
+A --> B
+=======
+A --> C
+>>>>>>> REPLACE
+</artifact_patch>`;
+
+  const parsed = parseAssistantResponse(raw, { isFinal: true });
+  assert.equal(parsed.patches.length, 2);
+  assert.equal(parsed.patches[0].targetType, 'artifact');
+  assert.equal(parsed.patches[0].artifactId, 'sprint-kanban');
+  assert.equal(parsed.patches[0].path, 'sprint-kanban');
+  assert.equal(parsed.patches[0].hunks.length, 1);
+  assert.equal(parsed.patches[0].hunks[0].replace, '<h1>Q4 Sprint Board</h1>');
+
+  assert.equal(parsed.patches[1].targetType, 'artifact');
+  assert.equal(parsed.patches[1].artifactId, 'mermaid-arch');
+  assert.equal(parsed.patches[1].hunks[0].replace, 'A --> C');
+
+  const prompt = buildHarnessSystemPrompt('standard', '', {}, true);
+  assert.match(prompt, /read_artifact/);
+  assert.match(prompt, /patch_artifact/);
+  assert.match(prompt, /<foundry_patch artifact="existing-artifact-id">/);
+});
+
+
 
 
 

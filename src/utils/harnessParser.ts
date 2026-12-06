@@ -188,7 +188,7 @@ export function parseAssistantResponse(
   const memories: ParsedMemoryOp[] = [];
 
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -244,13 +244,30 @@ export function parseAssistantResponse(
       if (precedingText.trim()) {
         segments.push({ kind: 'text', text: precedingText.trim() });
       }
+      const tagName = match[9].toLowerCase();
       const attrs = parseAttributes(match[10] || '');
-      const filePath = (attrs.path || attrs.file || 'untitled.txt').replace(/^\/+/, '');
+      const rawArtifactAttr = (
+        attrs.artifact ||
+        attrs.artifact_id ||
+        attrs['artifact-id'] ||
+        attrs.id ||
+        ''
+      ).trim();
+      const isArtifactPatch =
+        tagName === 'foundry_artifact_patch' ||
+        tagName === 'artifact_patch' ||
+        attrs.target?.toLowerCase() === 'artifact' ||
+        Boolean(rawArtifactAttr);
+      const targetPath = isArtifactPatch
+        ? (rawArtifactAttr || attrs.path || attrs.file || 'artifact-1').trim()
+        : (attrs.path || attrs.file || 'untitled.txt').replace(/^\/+/, '');
       const rawContent = (match[11] || '').replace(/^\n/, '').replace(/\n$/, '');
       const isStreaming = streamFlag(match[12] === '');
       const hunks = parseSearchReplaceHunks(rawContent);
       const patchOp: ParsedPatchOp = {
-        path: filePath,
+        path: targetPath,
+        targetType: isArtifactPatch ? 'artifact' : 'file',
+        ...(isArtifactPatch ? { artifactId: targetPath } : {}),
         hunks,
         rawContent,
         isStreaming,
@@ -441,13 +458,20 @@ export function buildHarnessSystemPrompt(
         'list_files',
         ...(findFilesToolEnabled ? ['find_files'] : []),
         'read_file',
+        'read_artifact',
         'search_code',
         ...(activeEmbeddingModel ? [`semantic_search (embedding model: ${activeEmbeddingModel})`] : []),
       ];
   const workspaceWriteToolNames =
     workspaceAccessDisabled || workspaceReadOnly
       ? []
-      : ['write_file', 'patch_file', 'delete_file', ...(runCommandEnabled ? ['run_command'] : [])];
+      : [
+          'write_file',
+          'patch_file',
+          'patch_artifact',
+          'delete_file',
+          ...(runCommandEnabled ? ['run_command'] : []),
+        ];
 
   const enabledSkills = skills.filter((s) => s.enabled);
 
@@ -483,7 +507,7 @@ You have access to tools: ${toolNames.join(', ')}.${
             : ''
         }${
           !workspaceAccessDisabled && !workspaceReadOnly
-            ? '\n- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.\n- Finish writing all required code edits before wrapping up; when Auto-Verify is enabled, Foundry automatically verifies your changes after all code is written and feeds any failures back to you to fix.'
+            ? '\n- Prefer patch_file (or <foundry_patch path="...">) for targeted workspace edits and patch_artifact (or <foundry_patch artifact="...">, after inspecting with read_artifact if needed) for targeted edits to existing artifacts instead of rewriting them completely.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.\n- Finish writing all required code edits before wrapping up; when Auto-Verify is enabled, Foundry automatically verifies your changes after all code is written and feeds any failures back to you to fix.'
             : !workspaceAccessDisabled && workspaceReadOnly
             ? '\n- Workspace access is READ-ONLY in this run; do not attempt to write, patch, or delete files.'
             : ''
@@ -570,10 +594,19 @@ When creating a NEW file in the workspace, use:
 // complete file content
 </foundry_file>
 
-When making a SURGICAL EDIT to an existing file, prefer search/replace patching instead of rewriting the entire file:
+When making a SURGICAL EDIT to an existing workspace file or an existing session artifact, prefer search/replace patching instead of rewriting the entire file or artifact:
 <foundry_patch path="src/path/to/file.tsx">
 <<<<<<< SEARCH
 exact lines to find
+=======
+replacement lines
+>>>>>>> REPLACE
+</foundry_patch>
+
+To surgically patch an existing artifact by its id, use:
+<foundry_patch artifact="existing-artifact-id">
+<<<<<<< SEARCH
+exact lines to find inside the artifact
 =======
 replacement lines
 >>>>>>> REPLACE

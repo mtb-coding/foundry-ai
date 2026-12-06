@@ -85,6 +85,7 @@ export interface ChatDeltaState {
 export interface StreamThinkingMeta {
   thinking?: string;
   isThinking: boolean;
+  toolCalls?: NativeToolCall[];
 }
 
 const thinkingSupportCache = new Map<string, boolean>();
@@ -608,6 +609,7 @@ export async function streamOllamaWireTurn(params: {
         onChunk(deltas.content, finalStats, {
           thinking: deltas.thinking || undefined,
           isThinking: deltas.thinking.length > 0 && deltas.content.length === 0 && !parsed.done,
+          toolCalls: toolCalls.length > 0 ? [...toolCalls] : undefined,
         });
         if (
           pass.budget !== null &&
@@ -683,6 +685,7 @@ export async function streamOllamaWireTurn(params: {
     onChunk(deltas.content, finalStats, {
       thinking: deltas.thinking || undefined,
       isThinking: false,
+      toolCalls: toolCalls.length > 0 ? [...toolCalls] : undefined,
     });
   }
 

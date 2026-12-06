@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { ArtifactVersion } from '../types/harness';
 import {
   createEditedVersion,
+  createPatchedVersion,
   createRestoredVersion,
   extractArtifactDescription,
   formatArtifactsForSystemPrompt,
@@ -137,5 +138,25 @@ test('formatArtifactsForSystemPrompt lists latest versions sorted by recency and
   assert.match(capped, /Audio Sequencer/);
   assert.doesNotMatch(capped, /Design Spec/);
   assert.match(capped, /\.\.\.and 1 older artifact/);
+  assert.match(formatted, /patch_artifact/);
 });
+
+test('createPatchedVersion appends a surgical patch revision preserving metadata and version number', () => {
+  const history = [makeVersion(1, 'line one\nline two')];
+  const patched = createPatchedVersion(history, 'line one\nline two patched', {
+    messageId: 'msg-patch-1',
+    label: 'Surgical patch · line 2',
+    now: 9000,
+  });
+
+  assert.equal(patched.length, 2);
+  assert.equal(patched[1].version, 2);
+  assert.equal(patched[1].source, 'model');
+  assert.equal(patched[1].label, 'Surgical patch · line 2');
+  assert.equal(patched[1].artifact.id, 'doc-1');
+  assert.equal(patched[1].artifact.title, 'Design Spec');
+  assert.equal(patched[1].artifact.content, 'line one\nline two patched');
+  assert.equal(patched[0].artifact.content, 'line one\nline two');
+});
+
 

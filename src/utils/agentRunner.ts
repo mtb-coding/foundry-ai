@@ -1,10 +1,12 @@
 import type {
   AgentRound,
   AgentToolStep,
+  ArtifactVersion,
   ChatMessage,
   GenerationStats,
   InferenceSettings,
   MemoryEntry,
+  ParsedArtifact,
   Routine,
   SkillEntry,
   StreamInterruption,
@@ -15,7 +17,8 @@ import {
   parseAssistantResponse,
   type HarnessPromptOptions,
 } from './harnessParser';
-import { applySurgicalPatch } from './surgicalPatch';
+import { createPatchedVersion } from './artifactVersions';
+import { applySurgicalPatch, parseSearchReplaceHunks } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
 import type { WebFetchApiResponse, WebSearchApiResponse, WebSearchRequestOptions } from './webApi';
@@ -105,6 +108,25 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'read_artifact',
+      description:
+        'Read the latest version of an existing session artifact with line numbers before surgically patching it (or omit id / pass "*" to list all session artifacts).',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Artifact id or title from <session_artifacts>, or "*" to list all artifacts',
+          },
+          start_line: { type: 'number', description: 'Optional 1-indexed start line' },
+          end_line: { type: 'number', description: 'Optional 1-indexed end line' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_code',
       description:
         'Search across workspace files for a text pattern, keyword, or regex, optionally filtered by file path or glob pattern.',
@@ -172,6 +194,24 @@ export const AGENT_TOOL_DEFINITIONS = [
           replace: { type: 'string', description: 'Replacement lines' },
         },
         required: ['path', 'search', 'replace'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'patch_artifact',
+      description:
+        'Surgically edit an existing session artifact by replacing an exact search snippet with new code or text, creating a new version in Artifact Studio without rewriting the entire artifact.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Artifact id or title from <session_artifacts>' },
+          search: { type: 'string', description: 'Exact lines to match inside the artifact' },
+          replace: { type: 'string', description: 'Replacement lines' },
+          title: { type: 'string', description: 'Optional updated artifact title' },
+        },
+        required: ['id', 'search', 'replace'],
       },
     },
   },
@@ -561,6 +601,177 @@ export function normalizeNativeToolCall(raw: NativeToolCall): {
   return { name: raw.function.name, arguments: args };
 }
 
+/**
+ * Strips completed or in-progress <tool_call> blocks from assistant prose so raw JSON
+ * tool-call payloads do not clutter the chat message while streaming.
+ */
+export function stripStreamingToolCallMarkup(text: string): string {
+  if (!text.includes('<tool_call>')) return text;
+  return text
+    .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trimEnd();
+}
+
+function extractPartialXmlToolCallArgs(rawBody: string): {
+  name: string;
+  arguments: Record<string, unknown>;
+} {
+  const nameMatch = rawBody.match(/"name"\s*:\s*"([^"]+)"/);
+  const name = nameMatch?.[1]?.trim() || 'tool_call';
+  const args: Record<string, unknown> = {};
+
+  const simpleKeys = [
+    'path',
+    'id',
+    'artifact',
+    'command',
+    'query',
+    'target',
+    'slug',
+    'url',
+    'directory',
+    'pattern',
+  ] as const;
+  for (const key of simpleKeys) {
+    const m = rawBody.match(new RegExp(`"${key}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`));
+    if (m && m[1]) {
+      args[key] = m[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+  }
+
+  const contentIdx = rawBody.search(/"(?:content|replace|instructions)"\s*:\s*"/);
+  if (contentIdx >= 0) {
+    const tail = rawBody.slice(contentIdx);
+    const newlineCount = (tail.match(/\\n/g)?.length || 0) + 1;
+    args._liveProgress =
+      name === 'patch_file' || name === 'patch_artifact'
+        ? `patching (~${newlineCount} ${newlineCount === 1 ? 'line' : 'lines'})...`
+        : `writing ~${newlineCount} ${newlineCount === 1 ? 'line' : 'lines'}...`;
+  } else {
+    args._liveProgress = 'streaming arguments...';
+  }
+
+  return { name, arguments: args };
+}
+
+/**
+ * Extracts live in-progress AgentToolSteps while a model turn is still streaming:
+ * - Native Ollama tool_calls emitted mid-stream
+ * - Closed or partially streamed <tool_call>{...} payloads (e.g. write_file / patch_file / patch_artifact)
+ * - In-progress <foundry_file> / <foundry_patch> tags written directly in text
+ */
+export function extractStreamingToolSteps(
+  accumulatedText: string,
+  nativeToolCalls: NativeToolCall[] | undefined,
+  turnIndex: number
+): AgentToolStep[] {
+  const live: AgentToolStep[] = [];
+
+  if (nativeToolCalls && nativeToolCalls.length > 0) {
+    nativeToolCalls.forEach((raw, idx) => {
+      const normalized = normalizeNativeToolCall(raw);
+      const args: Record<string, unknown> = { ...normalized.arguments };
+      if (normalized.name === 'write_file' && typeof args.content === 'string') {
+        const lines = args.content.split('\n').length;
+        args._liveProgress = `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...`;
+      } else if (normalized.name === 'patch_file' || normalized.name === 'patch_artifact') {
+        args._liveProgress = 'preparing patch...';
+      }
+      live.push({
+        id: `stream-native-${turnIndex}-${idx}`,
+        name: normalized.name,
+        arguments: args,
+        status: 'running',
+      });
+    });
+    return live;
+  }
+
+  if (accumulatedText.includes('<tool_call>')) {
+    const regex = /<tool_call>\s*([\s\S]*?)(<\/tool_call>|$)/g;
+    let m: RegExpExecArray | null;
+    let idx = 0;
+    while ((m = regex.exec(accumulatedText)) !== null) {
+      const body = m[1] || '';
+      const isClosed = m[2] === '</tool_call>';
+      let parsedCall: { name: string; arguments: Record<string, unknown> } | null = null;
+      if (isClosed) {
+        try {
+          const parsed = JSON.parse(body);
+          if (parsed && typeof parsed.name === 'string') {
+            parsedCall = {
+              name: parsed.name,
+              arguments:
+                typeof parsed.arguments === 'object' && parsed.arguments !== null
+                  ? { ...parsed.arguments }
+                  : {},
+            };
+          }
+        } catch {
+          parsedCall = null;
+        }
+      }
+      if (!parsedCall) {
+        parsedCall = extractPartialXmlToolCallArgs(body);
+      } else if (
+        parsedCall.name === 'write_file' &&
+        typeof parsedCall.arguments.content === 'string'
+      ) {
+        const lines = parsedCall.arguments.content.split('\n').length;
+        parsedCall.arguments._liveProgress = `queued (${lines} ${lines === 1 ? 'line' : 'lines'})`;
+      }
+      live.push({
+        id: `stream-xml-${turnIndex}-${idx++}`,
+        name: parsedCall.name,
+        arguments: parsedCall.arguments,
+        status: 'running',
+      });
+    }
+    if (live.length > 0) return live;
+  }
+
+  if (
+    accumulatedText.includes('<foundry_file') ||
+    accumulatedText.includes('<file ') ||
+    accumulatedText.includes('<foundry_patch') ||
+    accumulatedText.includes('<foundry_artifact_patch') ||
+    accumulatedText.includes('<artifact_patch') ||
+    accumulatedText.includes('<patch ')
+  ) {
+    const parsed = parseAssistantResponse(accumulatedText, { isFinal: false });
+    parsed.files.forEach((f, idx) => {
+      const lines = f.content ? f.content.split('\n').length : 0;
+      live.push({
+        id: `stream-file-${turnIndex}-${idx}`,
+        name: 'write_file',
+        arguments: {
+          path: f.path,
+          ...(f.isStreaming
+            ? { _liveProgress: `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...` }
+            : {}),
+        },
+        status: f.isStreaming ? 'running' : 'completed',
+        output: f.isStreaming ? undefined : `Wrote ${f.path} (${lines} lines).`,
+      });
+    });
+    parsed.patches.forEach((p, idx) => {
+      const isArtifact = p.targetType === 'artifact' || Boolean(p.artifactId);
+      live.push({
+        id: `stream-patch-${turnIndex}-${idx}`,
+        name: isArtifact ? 'patch_artifact' : 'patch_file',
+        arguments: {
+          ...(isArtifact ? { id: p.artifactId || p.path } : { path: p.path }),
+          ...(p.isStreaming ? { _liveProgress: 'streaming patch...' } : {}),
+        },
+        status: p.isStreaming ? 'running' : 'completed',
+      });
+    });
+  }
+
+  return live;
+}
+
 export interface CompactContextToolResult {
   compacted: boolean;
   compactedMessageCount: number;
@@ -623,8 +834,45 @@ export function matchFilePattern(filePath: string, rawPattern: string): boolean 
   }
 }
 
+export function resolveArtifactVersionEntry(
+  artifactVersions: Record<string, ArtifactVersion[]> | undefined,
+  rawTarget: string
+): { id: string; versions: ArtifactVersion[]; latest: ArtifactVersion } | null {
+  if (!artifactVersions) return null;
+  const entries = Object.entries(artifactVersions).filter(([, list]) => list && list.length > 0);
+  if (entries.length === 0) return null;
+
+  const target = rawTarget.trim();
+  if (!target) {
+    if (entries.length === 1) {
+      const [id, versions] = entries[0];
+      return { id, versions, latest: versions[versions.length - 1] };
+    }
+    return null;
+  }
+
+  if (artifactVersions[target] && artifactVersions[target].length > 0) {
+    const versions = artifactVersions[target];
+    return { id: target, versions, latest: versions[versions.length - 1] };
+  }
+
+  const lower = target.toLowerCase();
+  for (const [id, versions] of entries) {
+    const latest = versions[versions.length - 1];
+    if (
+      id.toLowerCase() === lower ||
+      (latest.artifact.id || '').toLowerCase() === lower ||
+      (latest.artifact.title || '').toLowerCase() === lower
+    ) {
+      return { id, versions, latest };
+    }
+  }
+  return null;
+}
+
 export interface ToolExecutionContext {
   files: Record<string, WorkspaceFile>;
+  artifactVersions?: Record<string, ArtifactVersion[]>;
   diskRoot?: string;
   /** When true, file write/patch/delete/command tools are blocked. */
   workspaceReadOnly?: boolean;
@@ -633,11 +881,17 @@ export interface ToolExecutionContext {
   /** When true, shell commands are disabled (e.g. during background routines). */
   disableRunCommand?: boolean;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onPatchArtifact?: (
+    artifactId: string,
+    patchedContent: string,
+    meta?: { title?: string; lineStart?: number; matchType?: string }
+  ) => void;
   execCommand?: (command: string, files: Record<string, WorkspaceFile>, diskRoot?: string) => Promise<{
     exitCode: number;
     stdout: string;
     stderr: string;
   }>;
+  requestPatchApproval?: (targetLabel: string, kind: 'file' | 'artifact') => Promise<boolean>;
   requestCommandApproval?: (command: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string) => Promise<boolean>;
   onDeleteFile?: (path: string) => void | Promise<void>;
@@ -686,10 +940,16 @@ export async function executeWorkspaceTool(
       'list_files',
       'find_files',
       'read_file',
+      'read_artifact',
       'search_code',
       'semantic_search',
     ]);
-    const workspaceWriteTools = new Set(['write_file', 'patch_file', 'delete_file']);
+    const workspaceWriteTools = new Set([
+      'write_file',
+      'patch_file',
+      'patch_artifact',
+      'delete_file',
+    ]);
 
     if (
       ctx.workspaceAccessDisabled &&
@@ -760,6 +1020,47 @@ export async function executeWorkspaceTool(
         .map((line, i) => `${start + i}: ${line}`)
         .join('\n');
       return { status: 'completed', output: numbered };
+    }
+
+    if (name === 'read_artifact') {
+      const versionsMap = ctx.artifactVersions || {};
+      const entries = Object.entries(versionsMap).filter(([, list]) => list && list.length > 0);
+      const requested = String(args.id || args.artifact || args.artifact_id || args.target || '').trim();
+      if (!requested || requested === '*') {
+        if (entries.length === 0) {
+          return { status: 'completed', output: 'No artifacts exist in this session yet.' };
+        }
+        const list = entries
+          .map(([id, listArr]) => {
+            const latest = listArr[listArr.length - 1];
+            const lines = latest.artifact.content ? latest.artifact.content.split('\n').length : 0;
+            return `- ${id} ("${latest.artifact.title}", type: ${latest.artifact.type}, v${latest.version}, ${lines} lines)`;
+          })
+          .join('\n');
+        return { status: 'completed', output: `Session artifacts:\n${list}` };
+      }
+
+      const resolved = resolveArtifactVersionEntry(versionsMap, requested);
+      if (!resolved) {
+        const available = entries.map(([id]) => id).join(', ');
+        return {
+          status: 'error',
+          output: available
+            ? `Artifact not found: "${requested}". Available artifacts: ${available}`
+            : `Artifact not found: "${requested}" (no artifacts exist in this session yet).`,
+        };
+      }
+      const allLines = resolved.latest.artifact.content.split('\n');
+      const start = Math.max(1, Number(args.start_line || 1));
+      const end = Math.min(allLines.length, Number(args.end_line || allLines.length));
+      const numbered = allLines
+        .slice(start - 1, end)
+        .map((line, i) => `${start + i}: ${line}`)
+        .join('\n');
+      return {
+        status: 'completed',
+        output: `Artifact "${resolved.latest.artifact.title}" (id: ${resolved.id}, type: ${resolved.latest.artifact.type}, v${resolved.latest.version}, lines ${start}-${end} of ${allLines.length}):\n${numbered}`,
+      };
     }
 
     if (name === 'search_code') {
@@ -843,13 +1144,91 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'patch_artifact') {
+      const target = String(args.id || args.artifact || args.artifact_id || args.target || '').trim();
+      const resolved = resolveArtifactVersionEntry(ctx.artifactVersions, target);
+      if (!resolved) {
+        const available = Object.keys(ctx.artifactVersions || {}).join(', ');
+        return {
+          status: 'error',
+          output: available
+            ? `Cannot patch missing artifact: "${target || '(empty)'}". Available artifacts: ${available}`
+            : `Cannot patch missing artifact: "${target || '(empty)'}" (no artifacts exist in this session yet).`,
+        };
+      }
+      const rawPatchBlock = typeof args.patch === 'string' ? args.patch : '';
+      const hunks =
+        rawPatchBlock && args.search === undefined
+          ? parseSearchReplaceHunks(rawPatchBlock)
+          : [{ search: String(args.search ?? ''), replace: String(args.replace ?? '') }];
+      if (hunks.length === 0) {
+        return { status: 'error', output: 'No valid search/replace hunk provided for patch_artifact.' };
+      }
+
+      if (ctx.requestPatchApproval) {
+        const approved = await ctx.requestPatchApproval(
+          `artifact "${resolved.latest.artifact.title}" (${resolved.id})`,
+          'artifact'
+        );
+        if (!approved) {
+          return { status: 'rejected', output: 'Artifact patch rejected by user.' };
+        }
+      }
+
+      const res = applySurgicalPatch(resolved.latest.artifact.content, hunks);
+      if (!res.success) {
+        return {
+          status: 'error',
+          output: `Patch failed on artifact "${resolved.latest.artifact.title}" (${resolved.id}): ${
+            res.hunkResults.find((h) => !h.applied)?.error || 'No match found.'
+          }`,
+        };
+      }
+
+      const nextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+      const lineStart = res.hunkResults[0]?.lineStart || 1;
+      const matchType = res.hunkResults[0]?.matchType || 'exact';
+      const updatedVersions = createPatchedVersion(resolved.versions, res.patchedContent, {
+        title: nextTitle,
+        label: `Surgical patch · line ${lineStart}`,
+      });
+      if (ctx.artifactVersions) {
+        ctx.artifactVersions[resolved.id] = updatedVersions;
+      }
+      ctx.onPatchArtifact?.(resolved.id, res.patchedContent, {
+        title: nextTitle,
+        lineStart,
+        matchType,
+      });
+      const latestVersion = updatedVersions[updatedVersions.length - 1];
+      return {
+        status: 'completed',
+        output: `Patched artifact "${latestVersion.artifact.title}" (id: ${resolved.id}, v${latestVersion.version}) at line ${lineStart} (${matchType}).`,
+      };
+    }
+
     if (name === 'patch_file') {
-      const path = normalizeFilePath(String(args.path || ''));
+      const rawPath = String(args.path || args.artifact || '').trim();
+      const path = normalizeFilePath(rawPath);
       const search = String(args.search ?? '');
       const replace = String(args.replace ?? '');
       const existing = ctx.files[path];
       if (!existing) {
+        const artifactFallback = resolveArtifactVersionEntry(ctx.artifactVersions, rawPath);
+        if (artifactFallback) {
+          return executeWorkspaceTool(
+            'patch_artifact',
+            { id: artifactFallback.id, search, replace },
+            ctx
+          );
+        }
         return { status: 'error', output: `Cannot patch missing file: ${path}` };
+      }
+      if (ctx.requestPatchApproval) {
+        const approved = await ctx.requestPatchApproval(path, 'file');
+        if (!approved) {
+          return { status: 'rejected', output: 'Patch rejected by user.' };
+        }
       }
       const res = applySurgicalPatch(existing.content, [{ search, replace }]);
       if (!res.success) {
@@ -1263,6 +1642,7 @@ export async function runLiveOllamaAgentLoop(params: {
   messages: ChatMessage[];
   settings: InferenceSettings;
   workspaceFiles: Record<string, WorkspaceFile>;
+  artifactVersions?: Record<string, ArtifactVersion[]>;
   diskRoot?: string;
   workspaceReadOnly?: boolean;
   workspaceAccessDisabled?: boolean;
@@ -1280,8 +1660,14 @@ export async function runLiveOllamaAgentLoop(params: {
     rounds?: AgentRound[]
   ) => void;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onPatchArtifact?: (
+    artifactId: string,
+    patchedContent: string,
+    meta?: { title?: string; lineStart?: number; matchType?: string }
+  ) => void;
   onDeleteFile?: (path: string) => void | Promise<void>;
   execCommand: ToolExecutionContext['execCommand'];
+  requestPatchApproval?: (targetLabel: string, stepId: string) => Promise<boolean>;
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string, stepId: string) => Promise<boolean>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
@@ -1305,6 +1691,7 @@ export async function runLiveOllamaAgentLoop(params: {
     messages,
     settings,
     workspaceFiles,
+    artifactVersions,
     diskRoot,
     workspaceReadOnly = false,
     workspaceAccessDisabled = false,
@@ -1316,8 +1703,10 @@ export async function runLiveOllamaAgentLoop(params: {
     signal,
     onUpdate,
     onUpsertFile,
+    onPatchArtifact,
     onDeleteFile,
     execCommand,
+    requestPatchApproval,
     requestCommandApproval,
     requestDeleteApproval,
     semanticSearch,
@@ -1331,6 +1720,13 @@ export async function runLiveOllamaAgentLoop(params: {
   } = params;
 
   const localFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
+  const localArtifacts: Record<string, ArtifactVersion[]> = {};
+  for (const [artId, list] of Object.entries(artifactVersions || promptOptions?.artifactVersions || {})) {
+    if (Array.isArray(list) && list.length > 0) {
+      localArtifacts[artId] = [...list];
+    }
+  }
+  const mutatedArtifactIds = new Set<string>();
   let activePromptOptions: HarnessPromptOptions | undefined = promptOptions;
   let activeCompactedCount = compactedMessageCount || 0;
   let wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
@@ -1377,10 +1773,12 @@ export async function runLiveOllamaAgentLoop(params: {
         (fnName === 'list_files' ||
           fnName === 'find_files' ||
           fnName === 'read_file' ||
+          fnName === 'read_artifact' ||
           fnName === 'search_code' ||
           fnName === 'semantic_search' ||
           fnName === 'write_file' ||
           fnName === 'patch_file' ||
+          fnName === 'patch_artifact' ||
           fnName === 'delete_file' ||
           fnName === 'run_command')
       ) {
@@ -1390,6 +1788,7 @@ export async function runLiveOllamaAgentLoop(params: {
         workspaceReadOnly &&
         (fnName === 'write_file' ||
           fnName === 'patch_file' ||
+          fnName === 'patch_artifact' ||
           fnName === 'delete_file' ||
           fnName === 'run_command')
       ) {
@@ -1427,6 +1826,16 @@ export async function runLiveOllamaAgentLoop(params: {
       return true;
     });
 
+    if (turn > 0) {
+      onUpdate(
+        '',
+        [...steps],
+        lastStats,
+        { thinking: undefined, isThinking: false },
+        [...rounds]
+      );
+    }
+
     const turnResult = await streamTurn({
       model,
       wireMessages,
@@ -1436,7 +1845,15 @@ export async function runLiveOllamaAgentLoop(params: {
       onChunk: (accumulated, stats, thinking) => {
         if (stats) lastStats = stats;
         if (thinking?.thinking) lastThinking = thinking.thinking;
-        onUpdate(accumulated, [...steps], stats, thinking, [...rounds]);
+        const liveSteps = extractStreamingToolSteps(accumulated, thinking?.toolCalls, turn);
+        const visibleText = stripStreamingToolCallMarkup(accumulated);
+        onUpdate(
+          visibleText,
+          liveSteps.length > 0 ? [...steps, ...liveSteps] : [...steps],
+          stats,
+          thinking,
+          [...rounds]
+        );
       },
     });
 
@@ -1452,8 +1869,24 @@ export async function runLiveOllamaAgentLoop(params: {
         : null;
       const verifyFiles: Record<string, WorkspaceFile> = { ...localFiles };
       const pendingTagUpserts: Array<{ path: string; content: string; previousContent?: string }> = [];
+      const pendingArtifactTagPatches: Array<{
+        artifactId: string;
+        patchedContent: string;
+        lineStart?: number;
+        matchType?: string;
+      }> = [];
+      const verifyArtifactsMap = new Map<string, ParsedArtifact>();
+      for (const artId of mutatedArtifactIds) {
+        const list = localArtifacts[artId];
+        if (list && list.length > 0) {
+          verifyArtifactsMap.set(artId, list[list.length - 1].artifact);
+        }
+      }
 
       if (parsedTurn) {
+        for (const art of parsedTurn.artifacts) {
+          verifyArtifactsMap.set(art.id, art);
+        }
         for (const f of parsedTurn.files) {
           const p = normalizeFilePath(f.path);
           if (!p) continue;
@@ -1468,33 +1901,61 @@ export async function runLiveOllamaAgentLoop(params: {
           };
           pendingTagUpserts.push({ path: p, content: f.content, previousContent: prev });
         }
-        for (const patch of parsedTurn.patches) {
-          const p = normalizeFilePath(patch.path);
-          const existing = verifyFiles[p];
-          if (!existing) continue;
-          const patched = applySurgicalPatch(existing.content, patch.hunks);
-          if (patched.success) {
-            verifyFiles[p] = {
-              ...existing,
-              content: patched.patchedContent,
-              updatedAt: Date.now(),
-              createdBy: 'model',
-              previousContent: existing.content,
-            };
-            pendingTagUpserts.push({
-              path: p,
-              content: patched.patchedContent,
-              previousContent: existing.content,
-            });
+        if (!settings.requirePatchApproval) {
+          for (const patch of parsedTurn.patches) {
+            const isExplicitArtifact = patch.targetType === 'artifact' || Boolean(patch.artifactId);
+            const p = normalizeFilePath(patch.path);
+            const existingFile = !isExplicitArtifact ? verifyFiles[p] : undefined;
+            if (existingFile) {
+              const patched = applySurgicalPatch(existingFile.content, patch.hunks);
+              if (patched.success) {
+                verifyFiles[p] = {
+                  ...existingFile,
+                  content: patched.patchedContent,
+                  updatedAt: Date.now(),
+                  createdBy: 'model',
+                  previousContent: existingFile.content,
+                };
+                pendingTagUpserts.push({
+                  path: p,
+                  content: patched.patchedContent,
+                  previousContent: existingFile.content,
+                });
+              }
+              continue;
+            }
+            const resolvedArt = resolveArtifactVersionEntry(
+              localArtifacts,
+              patch.artifactId || patch.path
+            );
+            if (resolvedArt) {
+              const currentArt = verifyArtifactsMap.get(resolvedArt.id) || resolvedArt.latest.artifact;
+              const patched = applySurgicalPatch(currentArt.content, patch.hunks);
+              if (patched.success) {
+                const updatedArt: ParsedArtifact = {
+                  ...currentArt,
+                  content: patched.patchedContent,
+                  isStreaming: false,
+                };
+                verifyArtifactsMap.set(resolvedArt.id, updatedArt);
+                pendingArtifactTagPatches.push({
+                  artifactId: resolvedArt.id,
+                  patchedContent: patched.patchedContent,
+                  lineStart: patched.hunkResults[0]?.lineStart,
+                  matchType: patched.hunkResults[0]?.matchType,
+                });
+              }
+            }
           }
         }
       }
 
+      const verifyArtifacts = Array.from(verifyArtifactsMap.values());
       const hasTagCodeEdits = Boolean(
         parsedTurn &&
           (parsedTurn.files.length > 0 ||
             parsedTurn.patches.length > 0 ||
-            parsedTurn.artifacts.some((a) => a.type === 'react'))
+            verifyArtifacts.some((a) => a.type === 'react'))
       );
       const didMutateCode =
         hasWorkspaceMutationSince(steps, lastVerifyStepIndex) || hasTagCodeEdits;
@@ -1504,7 +1965,7 @@ export async function runLiveOllamaAgentLoop(params: {
               autoVerifyCommand,
               verifyFiles,
               diskRoot,
-              parsedTurn?.artifacts || []
+              verifyArtifacts
             )
           : { mode: 'skip' as const, command: '' };
 
@@ -1548,7 +2009,7 @@ export async function runLiveOllamaAgentLoop(params: {
         let verifyStderr = '';
         try {
           if (verifyPlan.mode === 'static') {
-            const res = verifyWorkspaceStatic(verifyFiles, parsedTurn?.artifacts || []);
+            const res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
             verifyExitCode = res.exitCode;
             verifyStdout = res.stdout;
             verifyStderr = res.stderr;
@@ -1582,10 +2043,24 @@ export async function runLiveOllamaAgentLoop(params: {
           !signal.aborted;
 
         if (canRetryAutoFix) {
-          // Persist any XML file/patch edits into localFiles before looping so the model can patch them
+          // Persist any XML file/patch edits into localFiles/localArtifacts before looping so the model can patch them
           for (const up of pendingTagUpserts) {
             localFiles[up.path] = verifyFiles[up.path];
             onUpsertFile(up.path, up.content, up.previousContent);
+          }
+          for (const ap of pendingArtifactTagPatches) {
+            if (localArtifacts[ap.artifactId]) {
+              localArtifacts[ap.artifactId] = createPatchedVersion(
+                localArtifacts[ap.artifactId],
+                ap.patchedContent,
+                { label: `Surgical patch · line ${ap.lineStart || 1}` }
+              );
+              mutatedArtifactIds.add(ap.artifactId);
+              onPatchArtifact?.(ap.artifactId, ap.patchedContent, {
+                lineStart: ap.lineStart,
+                matchType: ap.matchType,
+              });
+            }
           }
           rounds.push({
             thinking: turnResult.thinking || undefined,
@@ -1656,8 +2131,11 @@ export async function runLiveOllamaAgentLoop(params: {
         name: call.name,
         arguments: call.arguments,
         status:
-          (call.name === 'run_command' && settings.requireCommandApproval) ||
-          (call.name === 'delete_file' && settings.requireDeleteApproval)
+          (call.name === 'run_command' && settings.requireCommandApproval && Boolean(requestCommandApproval)) ||
+          (call.name === 'delete_file' && settings.requireDeleteApproval && Boolean(requestDeleteApproval)) ||
+          ((call.name === 'patch_file' || call.name === 'patch_artifact') &&
+            settings.requirePatchApproval &&
+            Boolean(requestPatchApproval))
             ? 'awaiting_approval'
             : 'running',
       };
@@ -1680,13 +2158,24 @@ export async function runLiveOllamaAgentLoop(params: {
       const started = performance.now();
       const result = await executeWorkspaceTool(call.name, call.arguments, {
         files: localFiles,
+        artifactVersions: localArtifacts,
         diskRoot,
         workspaceReadOnly,
         workspaceAccessDisabled,
         disableRunCommand,
         onUpsertFile,
+        onPatchArtifact: (artId, patchedContent, meta) => {
+          mutatedArtifactIds.add(artId);
+          onPatchArtifact?.(artId, patchedContent, meta);
+        },
         onDeleteFile,
         execCommand,
+        requestPatchApproval:
+          (call.name === 'patch_file' || call.name === 'patch_artifact') &&
+          settings.requirePatchApproval &&
+          requestPatchApproval
+            ? (targetLabel) => requestPatchApproval(targetLabel, stepId)
+            : undefined,
         requestCommandApproval:
           call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
             ? (cmd) => requestCommandApproval(cmd, stepId)

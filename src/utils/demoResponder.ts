@@ -1,5 +1,6 @@
 import type {
   AgentToolStep,
+  ArtifactVersion,
   ChatMessage,
   GenerationStats,
   OllamaModelInfo,
@@ -10,7 +11,8 @@ import type {
 } from '../types/harness';
 import { estimateTokens, parseAssistantResponse, inferLanguageFromPath } from './harnessParser';
 import { extractInvokedSkills, findSkillByTarget } from './skillStore';
-import { executeWorkspaceTool, type ToolExecutionContext } from './agentRunner';
+import { executeWorkspaceTool, resolveArtifactVersionEntry, type ToolExecutionContext } from './agentRunner';
+import { applySurgicalPatch } from './surgicalPatch';
 import { parseDayOfWeek } from './routineStore';
 import { formatAutoVerifyStepOutput, verifyWorkspaceStatic } from './autoVerify';
 import { normalizeFilePath } from './workspaceTree';
@@ -511,6 +513,7 @@ export function buildDemoRoutineOutput(
 export async function streamDemoResponse(params: {
   messages: ChatMessage[];
   workspaceFiles: Record<string, WorkspaceFile>;
+  artifactVersions?: Record<string, ArtifactVersion[]>;
   agentMode?: boolean;
   ragHits?: RagChunkHit[];
   ragModel?: string;
@@ -525,6 +528,7 @@ export async function streamDemoResponse(params: {
   const {
     messages,
     workspaceFiles,
+    artifactVersions = {},
     agentMode = false,
     ragHits = [],
     ragModel,
@@ -879,6 +883,68 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
 ${fact}
 </foundry_memory>`;
   } else if (
+    hasKanban &&
+    !isExplanatoryQuestion &&
+    /\b(artifact|board|header|title|filter|priority|badge|subtitle)\b/i.test(lower) &&
+    /\b(patch|edit|add|update|change|refine|fix)\b/i.test(lower) &&
+    Boolean(artifactVersions['sprint-kanban']?.length)
+  ) {
+    const latestKanban =
+      artifactVersions['sprint-kanban'][artifactVersions['sprint-kanban'].length - 1].artifact;
+    const hasPriorityFilterSelect = latestKanban.content.includes('All priorities');
+
+    if (agentMode) {
+      const readArtStep: AgentToolStep = {
+        id: 'demo-read-artifact-1',
+        name: 'read_artifact',
+        arguments: { id: 'sprint-kanban' },
+        status: 'running',
+      };
+      steps.push(readArtStep);
+      onChunk('', undefined, [...steps]);
+      await new Promise((r) => setTimeout(r, 180));
+      readArtStep.status = 'completed';
+      readArtStep.durationMs = 7;
+      readArtStep.output = `Read artifact "Sprint Kanban Board" (id: sprint-kanban, ${latestKanban.content.split('\n').length} lines).`;
+      onChunk('', undefined, [...steps]);
+    }
+
+    if (!hasPriorityFilterSelect) {
+      fullResponse = `I inspected the \`sprint-kanban\` artifact and applied a surgical patch adding a live priority filter dropdown without rewriting the entire component.
+
+<foundry_patch artifact="sprint-kanban">
+<<<<<<< SEARCH
+          <div className="flex items-center gap-2">
+            
+            <div className="relative">
+=======
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Filter by priority"
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as 'All' | TaskPriority)}
+              className="px-2.5 py-1.5 text-xs bg-slate-900 border border-slate-800 rounded-lg text-slate-200"
+            >
+              <option value="All">All priorities</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
+            <div className="relative">
+>>>>>>> REPLACE
+</foundry_patch>`;
+    } else {
+      fullResponse = `I inspected the \`sprint-kanban\` artifact and applied a surgical patch updating the board subtitle with a live filtered-task counter.
+
+<foundry_patch artifact="sprint-kanban">
+<<<<<<< SEARCH
+            <p className="text-sm text-slate-400">{tasks.length} tasks tracked · Multi-file import active</p>
+=======
+            <p className="text-sm text-slate-400">{filtered.length} of {tasks.length} tasks shown · Surgical patch active</p>
+>>>>>>> REPLACE
+</foundry_patch>`;
+    }
+  } else if (
     agentMode &&
     hasKanban &&
     !isExplanatoryQuestion &&
@@ -985,11 +1051,73 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
       throw new DOMException('Aborted', 'AbortError');
     }
     cursor = Math.min(fullResponse.length, cursor + chunkSize);
-    onChunk(fullResponse.slice(0, cursor), undefined, [...steps]);
+    const partialText = fullResponse.slice(0, cursor);
+    const liveSteps: AgentToolStep[] = [];
+    if (
+      agentMode &&
+      (partialText.includes('<foundry_file') || partialText.includes('<foundry_patch'))
+    ) {
+      const parsedPartial = parseAssistantResponse(partialText, { isFinal: false });
+      parsedPartial.files.forEach((f, idx) => {
+        const lines = f.content ? f.content.split('\n').length : 0;
+        liveSteps.push({
+          id: `demo-stream-file-${idx}`,
+          name: 'write_file',
+          arguments: {
+            path: f.path,
+            ...(f.isStreaming
+              ? { _liveProgress: `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...` }
+              : {}),
+          },
+          status: f.isStreaming ? 'running' : 'completed',
+          output: f.isStreaming ? undefined : `Wrote ${f.path} (${lines} lines).`,
+        });
+      });
+      parsedPartial.patches.forEach((p, idx) => {
+        const isArtifact = p.targetType === 'artifact' || Boolean(p.artifactId);
+        liveSteps.push({
+          id: `demo-stream-patch-${idx}`,
+          name: isArtifact ? 'patch_artifact' : 'patch_file',
+          arguments: {
+            ...(isArtifact ? { id: p.artifactId || p.path } : { path: p.path }),
+            ...(p.isStreaming ? { _liveProgress: 'streaming patch...' } : {}),
+          },
+          status: p.isStreaming ? 'running' : 'completed',
+        });
+      });
+    }
+    onChunk(partialText, undefined, [...steps, ...liveSteps]);
     await new Promise((r) => setTimeout(r, 12));
   }
 
   const parsedFinalDemo = parseAssistantResponse(fullResponse, { isFinal: true });
+  if (agentMode) {
+    parsedFinalDemo.files.forEach((f, idx) => {
+      const lines = f.content ? f.content.split('\n').length : 0;
+      steps.push({
+        id: `demo-stream-file-${idx}`,
+        name: 'write_file',
+        arguments: { path: f.path },
+        status: 'completed',
+        durationMs: 14,
+        output: `Wrote ${f.path} (${lines} lines).`,
+      });
+    });
+    parsedFinalDemo.patches.forEach((p, idx) => {
+      const isArtifact = p.targetType === 'artifact' || Boolean(p.artifactId);
+      steps.push({
+        id: `demo-stream-patch-${idx}`,
+        name: isArtifact ? 'patch_artifact' : 'patch_file',
+        arguments: isArtifact ? { id: p.artifactId || p.path } : { path: p.path },
+        status: 'completed',
+        durationMs: 9,
+        output: isArtifact
+          ? `Patched artifact "${p.artifactId || p.path}".`
+          : `Patched ${p.path}.`,
+      });
+    });
+  }
+
   const demoGeneratedCode =
     parsedFinalDemo.files.length > 0 ||
     parsedFinalDemo.patches.length > 0 ||
@@ -998,6 +1126,16 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
   if (agentMode && autoVerifyEnabled && demoGeneratedCode) {
     const rawCmd = (autoVerifyCommand || 'auto').trim() || 'auto';
     if (rawCmd.toLowerCase() === 'auto') {
+      const runningVerifyStep: AgentToolStep = {
+        id: `demo-verify-static-${Date.now()}`,
+        name: 'auto_verify',
+        arguments: { command: 'static syntax & import check', attempt: 1, maxAttempts: 3 },
+        status: 'running',
+      };
+      steps.push(runningVerifyStep);
+      onChunk(fullResponse, undefined, [...steps]);
+      await new Promise((r) => setTimeout(r, 90));
+
       const mergedFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
       for (const f of parsedFinalDemo.files) {
         const p = normalizeFilePath(f.path);
@@ -1009,24 +1147,34 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
           createdBy: 'model',
         };
       }
+      const verifyArtifacts = [...parsedFinalDemo.artifacts];
+      for (const patch of parsedFinalDemo.patches) {
+        if (patch.targetType === 'artifact' || patch.artifactId) {
+          const resolved = resolveArtifactVersionEntry(artifactVersions, patch.artifactId || patch.path);
+          if (resolved) {
+            const patched = applySurgicalPatch(resolved.latest.artifact.content, patch.hunks);
+            if (patched.success) {
+              verifyArtifacts.push({
+                ...resolved.latest.artifact,
+                content: patched.patchedContent,
+                isStreaming: false,
+              });
+            }
+          }
+        }
+      }
       const startedVerify = performance.now();
-      const staticRes = verifyWorkspaceStatic(mergedFiles, parsedFinalDemo.artifacts);
-      const verifyStep: AgentToolStep = {
-        id: `demo-verify-static-${Date.now()}`,
-        name: 'auto_verify',
-        arguments: { command: 'static syntax & import check', attempt: 1, maxAttempts: 3 },
-        status: staticRes.exitCode === 0 ? 'completed' : 'error',
-        durationMs: Math.max(18, Math.round(performance.now() - startedVerify)),
-        output: formatAutoVerifyStepOutput({
-          command: 'static syntax & import check',
-          exitCode: staticRes.exitCode,
-          stdout: staticRes.stdout,
-          stderr: staticRes.stderr,
-          attempt: 1,
-          maxAttempts: 3,
-        }),
-      };
-      steps.push(verifyStep);
+      const staticRes = verifyWorkspaceStatic(mergedFiles, verifyArtifacts);
+      runningVerifyStep.status = staticRes.exitCode === 0 ? 'completed' : 'error';
+      runningVerifyStep.durationMs = Math.max(18, Math.round(performance.now() - startedVerify));
+      runningVerifyStep.output = formatAutoVerifyStepOutput({
+        command: 'static syntax & import check',
+        exitCode: staticRes.exitCode,
+        stdout: staticRes.stdout,
+        stderr: staticRes.stderr,
+        attempt: 1,
+        maxAttempts: 3,
+      });
     } else {
       const verifyFailStep: AgentToolStep = {
         id: `demo-verify-1-${Date.now()}`,

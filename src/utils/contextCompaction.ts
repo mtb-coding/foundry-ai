@@ -96,6 +96,10 @@ export function buildExtractiveCompactionSummary(
       .replace(/<think>[\s\S]*?<\/think>/g, '')
       .replace(/<artifact\b[^>]*>[\s\S]*?<\/artifact>/g, '[updated artifact]')
       .replace(/<(foundry_file|file)\b[^>]*path=["']([^"']+)["'][^>]*>[\s\S]*?<\/\1>/g, '[file: $2]')
+      .replace(
+        /<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b[^>]*(?:artifact(?:_id|-id)?|id)=["']([^"']+)["'][^>]*>[\s\S]*?<\/\1>/g,
+        '[artifact patch: $2]'
+      )
       .replace(/<(foundry_patch|patch)\b[^>]*path=["']([^"']+)["'][^>]*>[\s\S]*?<\/\1>/g, '[patch: $2]')
       .replace(/\s+/g, ' ')
       .trim();

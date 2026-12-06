@@ -88,6 +88,39 @@ export function createEditedVersion(
   return [...versions, edited];
 }
 
+/**
+ * Appends a surgical patch revision onto an existing artifact's version history.
+ */
+export function createPatchedVersion(
+  versions: ArtifactVersion[],
+  patchedContent: string,
+  options?: {
+    messageId?: string;
+    label?: string;
+    title?: string;
+    now?: number;
+  }
+): ArtifactVersion[] {
+  if (versions.length === 0) return versions;
+  const base = versions[versions.length - 1];
+  const now = options?.now ?? Date.now();
+  const nextVersionNumber = (base.version ?? versions.length) + 1;
+  const patched: ArtifactVersion = {
+    version: nextVersionNumber,
+    timestamp: now,
+    messageId: options?.messageId || `patch-${nextVersionNumber}-${now}`,
+    label: options?.label || 'Surgical patch',
+    source: 'model',
+    artifact: {
+      ...base.artifact,
+      title: options?.title?.trim() ? options.title.trim() : base.artifact.title,
+      content: patchedContent,
+      isStreaming: false,
+    },
+  };
+  return [...versions, patched];
+}
+
 function clampDescription(text: string, maxLen = 120): string {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
@@ -302,6 +335,6 @@ export function formatArtifactsForSystemPrompt(
     lines.push(`- ...and ${overflowCount} older artifact${overflowCount === 1 ? '' : 's'}`);
   }
 
-  return `<session_artifacts>\nArtifacts created in this session (reuse the same id in <artifact id="..." ...> when updating an existing artifact instead of creating a duplicate):\n${lines.join('\n')}\n</session_artifacts>`;
+  return `<session_artifacts>\nArtifacts created in this session (prefer surgical patching via patch_artifact or <foundry_patch artifact="..."> when making targeted edits; only emit a full <artifact id="..." ...> when rewriting most of the artifact, and always reuse the same id):\n${lines.join('\n')}\n</session_artifacts>`;
 }
 

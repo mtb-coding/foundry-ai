@@ -15,7 +15,12 @@ export type AutoVerifyPlan =
   | { mode: 'static'; command: string }
   | { mode: 'skip'; command: '' };
 
-const WORKSPACE_MUTATING_TOOLS = new Set(['write_file', 'patch_file', 'delete_file']);
+const WORKSPACE_MUTATING_TOOLS = new Set([
+  'write_file',
+  'patch_file',
+  'patch_artifact',
+  'delete_file',
+]);
 const STATIC_CODE_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs|json)$/i;
 const JS_TS_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs)$/i;
 
@@ -365,5 +370,5 @@ Exit code: ${exitCode}
 
 ${combined || '(No command output captured)'}
 
-Please diagnose the exact failure above, fix the broken code (using surgical \`patch_file\` / \`write_file\` edits or an updated \`<artifact>\` without touching unrelated code), and then confirm once fixed. Foundry will automatically re-verify after your edits.`;
+Please diagnose the exact failure above, fix the broken code (using surgical \`patch_file\` / \`patch_artifact\` / \`write_file\` edits or an updated \`<artifact>\` without touching unrelated code), and then confirm once fixed. Foundry will automatically re-verify after your edits.`;
 }

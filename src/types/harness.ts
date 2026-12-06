@@ -31,6 +31,8 @@ export interface PatchHunk {
 
 export interface ParsedPatchOp {
   path: string;
+  targetType?: 'file' | 'artifact';
+  artifactId?: string;
   hunks: PatchHunk[];
   rawContent: string;
   isStreaming: boolean;
@@ -161,6 +163,8 @@ export interface ChatMessage {
   workspaceBefore?: Record<string, WorkspaceFile>;
   /** Snapshot of workspace files immediately after this assistant turn finished. */
   workspaceAfter?: Record<string, WorkspaceFile>;
+  /** Persisted apply/fail outcomes for <foundry_patch> blocks in this message. */
+  appliedPatches?: Record<string, { status: 'applied' | 'failed'; detail?: string }>;
 }
 
 export interface ArtifactVersion {
@@ -242,6 +246,8 @@ export interface InferenceSettings {
   agentMode: boolean;
   maxAgentSteps: number;
   requirePatchApproval: boolean;
+  /** Explicit user preference for auto-approving surgical patches (defaults to true). */
+  autoApprovePatches?: boolean;
   requireCommandApproval: boolean;
   requireDeleteApproval: boolean;
   autoVerifyEnabled: boolean;

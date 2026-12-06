@@ -60,7 +60,7 @@ import {
   DEMO_LOCAL_MODELS,
   streamDemoResponse,
 } from './utils/demoResponder';
-import { runLiveOllamaAgentLoop } from './utils/agentRunner';
+import { resolveArtifactVersionEntry, runLiveOllamaAgentLoop } from './utils/agentRunner';
 import { applySurgicalPatch } from './utils/surgicalPatch';
 import { planContextCompaction } from './utils/contextCompaction';
 import {
@@ -102,7 +102,11 @@ import {
   isImageFile,
   isPdfFile,
 } from './utils/documentExtract';
-import { createEditedVersion, createRestoredVersion } from './utils/artifactVersions';
+import {
+  createEditedVersion,
+  createPatchedVersion,
+  createRestoredVersion,
+} from './utils/artifactVersions';
 import {
   deleteCustomProfile,
   getAllProfiles,
@@ -176,6 +180,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   agentMode: true,
   maxAgentSteps: 6,
   requirePatchApproval: false,
+  autoApprovePatches: true,
   requireCommandApproval: true,
   requireDeleteApproval: true,
   autoVerifyEnabled: true,
@@ -237,9 +242,13 @@ function loadInitialSettings(): InferenceSettings {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const autoApprovePatches =
+        typeof parsed.autoApprovePatches === 'boolean' ? parsed.autoApprovePatches : true;
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        autoApprovePatches,
+        requirePatchApproval: !autoApprovePatches,
         systemPreset: parsed.systemPreset === 'custom' ? 'custom' : 'standard',
       };
     }
@@ -420,6 +429,7 @@ export default function App() {
   const isResizingRef = useRef(false);
   const autoOpenedKeyRef = useRef<string | null>(null);
   const appliedMemoryOpsRef = useRef<Set<string>>(new Set());
+  const appliedPatchKeysRef = useRef<Set<string>>(new Set());
   const pendingCommandApprovalsRef = useRef<Record<string, (approved: boolean) => void>>({});
 
   // Sync theme class on <html>
@@ -1706,39 +1716,151 @@ export default function App() {
     [updateActiveSession]
   );
 
-  const handleApplyPatch = useCallback(
-    (patch: ParsedPatchOp, patchKey: string) => {
-      const clean = normalizeFilePath(patch.path);
-      const target = activeSession.files[clean];
-      if (!target) {
-        setAppliedPatchStatuses((prev) => ({
-          ...prev,
-          [patchKey]: { status: 'failed', detail: `Missing ${clean}` },
-        }));
-        return;
+  const handlePatchArtifactTool = useCallback(
+    (
+      artifactId: string,
+      patchedContent: string,
+      meta?: { title?: string; lineStart?: number; matchType?: string }
+    ) => {
+      updateActiveSession((sess) => {
+        const resolved = resolveArtifactVersionEntry(sess.artifactVersions, artifactId);
+        if (!resolved) return sess;
+        const nextList = createPatchedVersion(resolved.versions, patchedContent, {
+          title: meta?.title,
+          label: `Surgical patch · line ${meta?.lineStart || 1}`,
+        });
+        return {
+          ...sess,
+          updatedAt: Date.now(),
+          artifactVersions: {
+            ...sess.artifactVersions,
+            [resolved.id]: nextList,
+          },
+        };
+      });
+      if (settings.autoOpenArtifact) {
+        setActiveArtifactId(artifactId);
+        setStudioTab('artifact');
+        setSelectedVersionMap((prev) => {
+          const copy = { ...prev };
+          delete copy[artifactId];
+          return copy;
+        });
       }
-      const res = applySurgicalPatch(target.content, patch.hunks);
-      if (!res.success) {
-        setAppliedPatchStatuses((prev) => ({
-          ...prev,
-          [patchKey]: {
+    },
+    [settings.autoOpenArtifact, updateActiveSession]
+  );
+
+  const handleApplyPatch = useCallback(
+    (patch: ParsedPatchOp, patchKey: string, messageId?: string) => {
+      const clean = normalizeFilePath(patch.path);
+      const explicitArtifact = patch.targetType === 'artifact' || Boolean(patch.artifactId);
+      const targetFile = !explicitArtifact ? activeSessionRef.current.files[clean] : undefined;
+      const resolvedArt = !targetFile
+        ? resolveArtifactVersionEntry(
+            activeSessionRef.current.artifactVersions,
+            patch.artifactId || patch.path
+          )
+        : null;
+
+      const persistPatchStatus = (outcome: { status: 'applied' | 'failed'; detail?: string }) => {
+        setAppliedPatchStatuses((prev) => ({ ...prev, [patchKey]: outcome }));
+        if (messageId) {
+          updateActiveSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    appliedPatches: {
+                      ...(m.appliedPatches || {}),
+                      [patchKey]: outcome,
+                    },
+                  }
+                : m
+            ),
+          }));
+        }
+      };
+
+      if (explicitArtifact || resolvedArt) {
+        if (!resolvedArt) {
+          persistPatchStatus({
+            status: 'failed',
+            detail: `Missing artifact "${patch.artifactId || patch.path}"`,
+          });
+          return;
+        }
+        const res = applySurgicalPatch(resolvedArt.latest.artifact.content, patch.hunks);
+        if (!res.success) {
+          persistPatchStatus({
             status: 'failed',
             detail: res.hunkResults.find((h) => !h.applied)?.error || 'Match failed',
+          });
+          return;
+        }
+        const lineStart = res.hunkResults[0]?.lineStart || 1;
+        const nextList = createPatchedVersion(resolvedArt.versions, res.patchedContent, {
+          messageId: messageId ? `${messageId}:patch:${patchKey}` : undefined,
+          label: `Surgical patch · line ${lineStart}`,
+        });
+        const newVer = nextList[nextList.length - 1]?.version || nextList.length;
+        const outcome = { status: 'applied' as const, detail: `v${newVer} · line ${lineStart}` };
+        appliedPatchKeysRef.current.add(patchKey);
+        updateActiveSession((sess) => ({
+          ...sess,
+          updatedAt: Date.now(),
+          artifactVersions: {
+            ...sess.artifactVersions,
+            [resolvedArt.id]: nextList,
           },
+          messages: messageId
+            ? sess.messages.map((m) =>
+                m.id === messageId
+                  ? {
+                      ...m,
+                      appliedPatches: {
+                        ...(m.appliedPatches || {}),
+                        [patchKey]: outcome,
+                      },
+                    }
+                  : m
+              )
+            : sess.messages,
         }));
+        setAppliedPatchStatuses((prev) => ({ ...prev, [patchKey]: outcome }));
+        setActiveArtifactId(resolvedArt.id);
+        setStudioTab('artifact');
+        setSelectedVersionMap((prev) => {
+          const copy = { ...prev };
+          delete copy[resolvedArt.id];
+          return copy;
+        });
         return;
       }
+
+      if (!targetFile) {
+        persistPatchStatus({ status: 'failed', detail: `Missing ${clean}` });
+        return;
+      }
+      const res = applySurgicalPatch(targetFile.content, patch.hunks);
+      if (!res.success) {
+        persistPatchStatus({
+          status: 'failed',
+          detail: res.hunkResults.find((h) => !h.applied)?.error || 'Match failed',
+        });
+        return;
+      }
+      const outcome = {
+        status: 'applied' as const,
+        detail: `line ${res.hunkResults[0]?.lineStart || 1}`,
+      };
+      appliedPatchKeysRef.current.add(patchKey);
       handleUpsertFile(clean, res.patchedContent, 'model');
       setSelectedFilePath(clean);
-      setAppliedPatchStatuses((prev) => ({
-        ...prev,
-        [patchKey]: {
-          status: 'applied',
-          detail: `line ${res.hunkResults[0]?.lineStart || 1}`,
-        },
-      }));
+      persistPatchStatus(outcome);
     },
-    [activeSession.files, handleUpsertFile]
+    [handleUpsertFile, updateActiveSession]
   );
 
   const handleBindDiskDirectory = useCallback(
@@ -1946,9 +2068,14 @@ export default function App() {
     (assistantMsgId: string, content: string, isFinal: boolean) => {
       const parsed = parseAssistantResponse(content, { isFinal });
       const patchUpdates: Record<string, { status: 'applied' | 'failed'; detail?: string }> = {};
+      const patchedArtifactIds: string[] = [];
 
-      // Compute file writes & surgical patch results synchronously against latest session files
+      // Compute file writes & surgical patch results synchronously against latest session files & artifacts
       const baseFiles = { ...activeSessionRef.current.files };
+      const baseArtifacts: Record<string, ArtifactVersion[]> = {};
+      for (const [artId, list] of Object.entries(activeSessionRef.current.artifactVersions)) {
+        baseArtifacts[artId] = [...list];
+      }
       const diskRoot = activeSessionRef.current.diskRoot;
 
       if (settings.autoApplyFiles || isFinal) {
@@ -1971,30 +2098,107 @@ export default function App() {
         }
       }
 
-      if (isFinal && !settings.requirePatchApproval) {
+      // Apply full <artifact> tags first into baseArtifacts so any patch in the same message sees them
+      for (const art of parsed.artifacts) {
+        const list = [...(baseArtifacts[art.id] || [])];
+        const existingIdx = list.findIndex((v) => v.messageId === assistantMsgId);
+        if (existingIdx >= 0) {
+          list[existingIdx] = {
+            ...list[existingIdx],
+            timestamp: Date.now(),
+            artifact: art,
+          };
+        } else {
+          list.push({
+            version: list.length + 1,
+            timestamp: Date.now(),
+            messageId: assistantMsgId,
+            artifact: art,
+          });
+        }
+        baseArtifacts[art.id] = list;
+      }
+
+      const newlyAppliedFilePatches = new Map<string, WorkspaceFile>();
+      const newlyAppliedArtifactPatches = new Map<string, ArtifactVersion[]>();
+
+      if (!settings.requirePatchApproval) {
         parsed.segments.forEach((seg, segIdx) => {
           if (seg.kind !== 'patch' || seg.patch.isStreaming) return;
           const patchKey = `${assistantMsgId}:${seg.patch.path}:${segIdx}`;
-          const p = normalizeFilePath(seg.patch.path);
-          const target = baseFiles[p];
-          if (!target) {
-            patchUpdates[patchKey] = { status: 'failed', detail: `Missing ${p}` };
+          if (appliedPatchKeysRef.current.has(patchKey)) return;
+          if (seg.patch.hunks.length === 0) {
+            if (isFinal) {
+              patchUpdates[patchKey] = { status: 'failed', detail: 'No valid SEARCH/REPLACE hunks' };
+            }
             return;
           }
-          const res = applySurgicalPatch(target.content, seg.patch.hunks);
+
+          const explicitArtifact = seg.patch.targetType === 'artifact' || Boolean(seg.patch.artifactId);
+          const p = normalizeFilePath(seg.patch.path);
+          const targetFile = !explicitArtifact ? baseFiles[p] : undefined;
+          const resolvedArt = !targetFile
+            ? resolveArtifactVersionEntry(baseArtifacts, seg.patch.artifactId || seg.patch.path)
+            : null;
+
+          if (explicitArtifact || resolvedArt) {
+            if (!resolvedArt) {
+              if (isFinal) {
+                patchUpdates[patchKey] = {
+                  status: 'failed',
+                  detail: `Missing artifact "${seg.patch.artifactId || seg.patch.path}"`,
+                };
+              }
+              return;
+            }
+            const res = applySurgicalPatch(resolvedArt.latest.artifact.content, seg.patch.hunks);
+            if (res.success) {
+              const lineStart = res.hunkResults[0]?.lineStart || 1;
+              const nextList = createPatchedVersion(resolvedArt.versions, res.patchedContent, {
+                messageId: `${assistantMsgId}:patch:${segIdx}`,
+                label: `Surgical patch · line ${lineStart}`,
+              });
+              baseArtifacts[resolvedArt.id] = nextList;
+              newlyAppliedArtifactPatches.set(resolvedArt.id, nextList);
+              patchedArtifactIds.push(resolvedArt.id);
+              appliedPatchKeysRef.current.add(patchKey);
+              const newVer = nextList[nextList.length - 1]?.version || nextList.length;
+              patchUpdates[patchKey] = {
+                status: 'applied',
+                detail: `v${newVer} · line ${lineStart}`,
+              };
+            } else if (isFinal) {
+              patchUpdates[patchKey] = {
+                status: 'failed',
+                detail: res.hunkResults.find((h) => !h.applied)?.error || 'Match failed',
+              };
+            }
+            return;
+          }
+
+          if (!targetFile) {
+            if (isFinal) {
+              patchUpdates[patchKey] = { status: 'failed', detail: `Missing ${p}` };
+            }
+            return;
+          }
+          const res = applySurgicalPatch(targetFile.content, seg.patch.hunks);
           if (res.success) {
-            baseFiles[p] = {
-              ...target,
+            const updatedFile: WorkspaceFile = {
+              ...targetFile,
               content: res.patchedContent,
               updatedAt: Date.now(),
               createdBy: 'model',
-              previousContent: target.content,
+              previousContent: targetFile.content,
             };
+            baseFiles[p] = updatedFile;
+            newlyAppliedFilePatches.set(p, updatedFile);
+            appliedPatchKeysRef.current.add(patchKey);
             patchUpdates[patchKey] = {
               status: 'applied',
               detail: `line ${res.hunkResults[0]?.lineStart || 1}`,
             };
-          } else {
+          } else if (isFinal) {
             patchUpdates[patchKey] = {
               status: 'failed',
               detail: res.hunkResults.find((h) => !h.applied)?.error || 'Match failed',
@@ -2029,26 +2233,11 @@ export default function App() {
           }
         }
 
-        if (isFinal && !settings.requirePatchApproval) {
-          parsed.segments.forEach((seg) => {
-            if (seg.kind !== 'patch' || seg.patch.isStreaming) return;
-            const p = normalizeFilePath(seg.patch.path);
-            const target = nextFiles[p];
-            if (!target) return;
-            const res = applySurgicalPatch(target.content, seg.patch.hunks);
-            if (res.success) {
-              nextFiles[p] = {
-                ...target,
-                content: res.patchedContent,
-                updatedAt: Date.now(),
-                createdBy: 'model',
-                previousContent: target.content,
-              };
-              if (diskRoot) {
-                writeDiskFile(diskRoot, p, res.patchedContent).catch(() => {});
-              }
-            }
-          });
+        for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
+          nextFiles[p] = patchedFile;
+          if (diskRoot) {
+            writeDiskFile(diskRoot, p, patchedFile.content).catch(() => {});
+          }
         }
 
         const nextArtifactVersions = { ...sess.artifactVersions };
@@ -2072,11 +2261,31 @@ export default function App() {
           nextArtifactVersions[art.id] = list;
         }
 
+        for (const [artId, nextList] of newlyAppliedArtifactPatches.entries()) {
+          nextArtifactVersions[artId] = nextList;
+        }
+
+        const hasPatchUpdates = Object.keys(patchUpdates).length > 0;
+        const nextMessages = hasPatchUpdates
+          ? sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    appliedPatches: {
+                      ...(m.appliedPatches || {}),
+                      ...patchUpdates,
+                    },
+                  }
+                : m
+            )
+          : sess.messages;
+
         return {
           ...sess,
           updatedAt: Date.now(),
           files: nextFiles,
           artifactVersions: nextArtifactVersions,
+          messages: nextMessages,
         };
       });
 
@@ -2107,12 +2316,23 @@ export default function App() {
             return copy;
           });
         }
+      } else if (patchedArtifactIds.length > 0 && settings.autoOpenArtifact) {
+        const latestArtId = patchedArtifactIds[patchedArtifactIds.length - 1];
+        setActiveArtifactId(latestArtId);
+        setStudioTab('artifact');
+        setSelectedVersionMap((prev) => {
+          const copy = { ...prev };
+          delete copy[latestArtId];
+          return copy;
+        });
       } else if (
         isFinal &&
         parsed.artifacts.length === 0 &&
-        (parsed.files.length > 0 || parsed.patches.length > 0)
+        patchedArtifactIds.length === 0 &&
+        (parsed.files.length > 0 || parsed.patches.some((p) => p.targetType !== 'artifact' && !p.artifactId))
       ) {
-        const firstPath = parsed.files[0]?.path || parsed.patches[0]?.path;
+        const firstFilePatch = parsed.patches.find((p) => p.targetType !== 'artifact' && !p.artifactId);
+        const firstPath = parsed.files[0]?.path || firstFilePatch?.path;
         if (firstPath) {
           setSelectedFilePath(normalizeFilePath(firstPath));
         }
@@ -2283,6 +2503,7 @@ export default function App() {
           const result = await streamDemoResponse({
             messages: historyForModel,
             workspaceFiles: workspaceSnapshot,
+            artifactVersions: activeSessionRef.current.artifactVersions,
             agentMode: settings.agentMode,
             ragHits,
             ragModel: activeEmbeddingModel,
@@ -2320,6 +2541,7 @@ export default function App() {
             messages: historyForModel,
             settings,
             workspaceFiles: workspaceSnapshot,
+            artifactVersions: activeSessionRef.current.artifactVersions,
             diskRoot,
             ragContextBlock,
             promptOptions,
@@ -2349,7 +2571,12 @@ export default function App() {
             onUpsertFile: (path, content) => {
               handleUpsertFile(path, content, 'model');
             },
+            onPatchArtifact: handlePatchArtifactTool,
             execCommand: execWorkspaceCommand,
+            requestPatchApproval: (_targetLabel, stepId) =>
+              new Promise<boolean>((resolve) => {
+                pendingCommandApprovalsRef.current[stepId] = resolve;
+              }),
             requestCommandApproval: (_command, stepId) =>
               new Promise<boolean>((resolve) => {
                 pendingCommandApprovalsRef.current[stepId] = resolve;
@@ -2557,6 +2784,7 @@ export default function App() {
       activeProfile.instructions,
       activeProfile.name,
       handleDeleteFile,
+      handlePatchArtifactTool,
       handleUpsertFile,
       memoryActions,
       routineActions,
@@ -2901,6 +3129,41 @@ export default function App() {
     setSelectedFilePath(path);
   };
 
+  const handleOpenArtifactById = useCallback(
+    (artifactId: string) => {
+      const resolved = resolveArtifactVersionEntry(activeSessionRef.current.artifactVersions, artifactId);
+      setActiveArtifactId(resolved ? resolved.id : artifactId);
+      setStudioTab('artifact');
+      setMobileTab('studio');
+      if (layoutMode === 'chat') setLayoutMode('split');
+    },
+    [layoutMode]
+  );
+
+  const handleRevertArtifactPatch = useCallback(
+    (artifactId: string) => {
+      const resolved = resolveArtifactVersionEntry(activeSessionRef.current.artifactVersions, artifactId);
+      if (!resolved || resolved.versions.length < 2) return;
+      const nextList = createRestoredVersion(resolved.versions, resolved.versions.length - 2);
+      if (nextList === resolved.versions) return;
+      updateActiveSession((sess) => ({
+        ...sess,
+        updatedAt: Date.now(),
+        artifactVersions: {
+          ...sess.artifactVersions,
+          [resolved.id]: nextList,
+        },
+      }));
+      setActiveArtifactId(resolved.id);
+      setStudioTab('artifact');
+      setSelectedVersionMap((prev) => ({
+        ...prev,
+        [resolved.id]: nextList.length - 1,
+      }));
+    },
+    [updateActiveSession]
+  );
+
   const handleFixErrorInChat = (art: ParsedArtifact, errorMessage: string) => {
     const contextLabel =
       art.type === 'latex'
@@ -2908,12 +3171,19 @@ export default function App() {
         : art.type === 'mermaid'
         ? 'failed to render in Mermaid'
         : 'threw a runtime error in preview';
-    const repairPrompt = `The artifact "${art.title}" (${art.id}) ${contextLabel}:\n\n\`\`\`\n${errorMessage}\n\`\`\`\n\nPlease fix this issue and emit the updated complete artifact.`;
+    const repairPrompt = `The artifact "${art.title}" (${art.id}) ${contextLabel}:\n\n\`\`\`\n${errorMessage}\n\`\`\`\n\nPlease fix this issue using a surgical \`patch_artifact\` tool call or \`<foundry_patch artifact="${art.id}">\` block (or emit a complete updated \`<artifact id="${art.id}" ...>\` if a full rewrite is needed).`;
     handleSubmit(repairPrompt);
   };
 
   const handleFixPatchFailure = useCallback(
     (patch: ParsedPatchOp, errorDetail: string) => {
+      const isArtifactPatch = patch.targetType === 'artifact' || Boolean(patch.artifactId);
+      if (isArtifactPatch) {
+        const targetId = patch.artifactId || patch.path;
+        const repairPrompt = `The surgical patch for artifact \`${targetId}\` failed to apply (${errorDetail}). Please inspect the current artifact with \`read_artifact\` and emit a corrected \`<foundry_patch artifact="${targetId}">\` block (or \`patch_artifact\` call) whose SEARCH lines match the artifact exactly.`;
+        handleSubmit(repairPrompt);
+        return;
+      }
       const cleanPath = normalizeFilePath(patch.path);
       const repairPrompt = `The surgical patch for \`${cleanPath}\` failed to apply (${errorDetail}). Please inspect the current contents of \`${cleanPath}\` and emit a corrected \`<foundry_patch path="${cleanPath}">\` block whose SEARCH lines match the file exactly.`;
       handleSubmit(repairPrompt);
@@ -3456,9 +3726,12 @@ export default function App() {
                         isStreaming={isLastStreaming}
                         activeArtifactId={currentArtifact?.id || null}
                         appliedFiles={activeSession.files}
+                        appliedArtifacts={activeSession.artifactVersions}
                         appliedPatchStatuses={appliedPatchStatuses}
+                        requirePatchApproval={settings.requirePatchApproval}
                         availableModels={chatModels}
                         onOpenArtifact={handleOpenArtifact}
+                        onOpenArtifactById={handleOpenArtifactById}
                         onOpenFile={handleOpenFileOp}
                         onOpenFilePath={handleOpenFilePath}
                         onApplyFile={(fileOp) => {
@@ -3468,6 +3741,7 @@ export default function App() {
                         onApplyPatch={handleApplyPatch}
                         onFixPatchFailure={handleFixPatchFailure}
                         onRevertFile={handleRevertFile}
+                        onRevertArtifactPatch={handleRevertArtifactPatch}
                         onApproveCommand={handleApproveCommand}
                         onEditAndRegenerate={handleEditAndRegenerate}
                         onRegenerateMessage={handleRegenerateAssistant}

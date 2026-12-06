@@ -17,6 +17,7 @@ import {
   FileText,
   GitBranch,
   Layers,
+  Loader2,
   Pencil,
   Play,
   Printer,
@@ -31,6 +32,7 @@ import {
 } from 'lucide-react';
 import type {
   AgentToolStep,
+  ArtifactVersion,
   ChatMessage,
   OllamaModelInfo,
   ParsedArtifact,
@@ -59,15 +61,19 @@ interface ChatMessageCardProps {
   isStreaming?: boolean;
   activeArtifactId: string | null;
   appliedFiles: Record<string, { content: string; previousContent?: string }>;
+  appliedArtifacts?: Record<string, ArtifactVersion[]>;
   appliedPatchStatuses?: Record<string, { status: 'applied' | 'failed'; detail?: string }>;
+  requirePatchApproval?: boolean;
   availableModels?: OllamaModelInfo[];
   onOpenArtifact: (artifact: ParsedArtifact) => void;
+  onOpenArtifactById?: (artifactId: string) => void;
   onOpenFile: (fileOp: ParsedFileOp) => void;
   onOpenFilePath?: (path: string) => void;
   onApplyFile: (fileOp: ParsedFileOp) => void;
-  onApplyPatch?: (patch: ParsedPatchOp, patchKey: string) => void;
+  onApplyPatch?: (patch: ParsedPatchOp, patchKey: string, messageId?: string) => void;
   onFixPatchFailure?: (patch: ParsedPatchOp, errorDetail: string) => void;
   onRevertFile?: (path: string) => void;
+  onRevertArtifactPatch?: (artifactId: string) => void;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
   onEditAndRegenerate?: (messageId: string, newContent: string) => void;
   onRegenerateMessage?: (messageId: string, overrideModel?: string) => void;
@@ -115,6 +121,15 @@ function summarizeStepArgs(step: AgentToolStep): string {
     const target = typeof args.target === 'string' ? args.target.trim() : '';
     return target ? `/${target.replace(/^\/+/, '')}` : '';
   }
+  if (step.name === 'read_artifact' || step.name === 'patch_artifact') {
+    const artId =
+      typeof args.id === 'string' && args.id.trim()
+        ? args.id.trim()
+        : typeof args.artifact === 'string' && args.artifact.trim()
+        ? args.artifact.trim()
+        : '';
+    return artId && artId !== '*' ? `artifact:${artId}` : 'list artifacts';
+  }
   if (typeof args.path === 'string') return args.path;
   if (typeof args.url === 'string') return args.url;
   if (typeof args.command === 'string') return args.command;
@@ -127,30 +142,52 @@ function summarizeStepArgs(step: AgentToolStep): string {
 
 const ToolStepsPanel: React.FC<{
   steps: AgentToolStep[];
+  isStreaming?: boolean;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
-}> = ({ steps, onApproveCommand }) => {
-  const [stepsExpanded, setStepsExpanded] = useState(false);
+}> = ({ steps, isStreaming = false, onApproveCommand }) => {
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
   const hasActiveStep = steps.some(
     (s) => s.status === 'running' || s.status === 'awaiting_approval'
   );
-  const isStepsOpen = stepsExpanded || hasActiveStep;
+  const isStepsOpen =
+    manualExpanded !== null ? manualExpanded : hasActiveStep || Boolean(isStreaming);
 
+  const activeRunningStep = [...steps].reverse().find((s) => s.status === 'running');
   const lastVerifyStep = [...steps].reverse().find((s) => s.name === 'auto_verify');
+  const activeHeaderSummary = activeRunningStep ? summarizeStepArgs(activeRunningStep) : '';
+  const activeHeaderLabel = steps.some((s) => s.status === 'awaiting_approval')
+    ? 'Awaiting Approval'
+    : activeRunningStep
+    ? activeRunningStep.name === 'auto_verify'
+      ? 'Verifying...'
+      : activeHeaderSummary
+      ? `${activeRunningStep.name} ${activeHeaderSummary}`
+      : `Running ${activeRunningStep.name}`
+    : isStreaming
+    ? 'In Progress'
+    : '';
 
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
+    <div
+      data-testid="agent-tool-steps-panel"
+      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]"
+    >
       <button
         type="button"
-        onClick={() => setStepsExpanded((v) => !v)}
+        onClick={() => setManualExpanded((prev) => !(prev !== null ? prev : isStepsOpen))}
         aria-expanded={isStepsOpen}
-        className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
       >
-        <span className="inline-flex items-center gap-2 font-medium flex-wrap">
-          <Wrench className="w-3.5 h-3.5 text-blue-500" />
-          <span>Agent Tool Steps ({steps.length})</span>
-          {hasActiveStep ? (
-            <span className="text-[11px] font-mono text-blue-500">
-              · {steps.some((s) => s.status === 'awaiting_approval') ? 'Awaiting Approval' : 'Running'}
+        <span className="inline-flex items-center gap-2 font-medium flex-wrap min-w-0">
+          {hasActiveStep || isStreaming ? (
+            <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+          ) : (
+            <Wrench className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+          )}
+          <span className="shrink-0">Agent Tool Steps ({steps.length})</span>
+          {activeHeaderLabel ? (
+            <span className="text-[11px] font-mono text-blue-500 truncate max-w-[260px]">
+              · {activeHeaderLabel}
             </span>
           ) : lastVerifyStep ? (
             <span
@@ -167,9 +204,9 @@ const ToolStepsPanel: React.FC<{
           ) : null}
         </span>
         {isStepsOpen ? (
-          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
         ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
         )}
       </button>
 
@@ -182,10 +219,21 @@ const ToolStepsPanel: React.FC<{
               step.name === 'read_skill' ||
               step.name === 'write_skill' ||
               step.name === 'delete_skill';
+            const isRunning = step.status === 'running';
+            const liveProgress =
+              isRunning && typeof step.arguments?._liveProgress === 'string'
+                ? step.arguments._liveProgress
+                : '';
             return (
               <div
                 key={step.id}
-                data-testid={isAutoVerify ? 'agent-step-auto-verify' : undefined}
+                data-testid={
+                  isAutoVerify
+                    ? 'agent-step-auto-verify'
+                    : isRunning
+                    ? 'agent-step-running'
+                    : undefined
+                }
                 className={`rounded-md border px-3 py-2 space-y-1.5 ${
                   isAutoVerify
                     ? step.status === 'completed'
@@ -193,12 +241,16 @@ const ToolStepsPanel: React.FC<{
                       : step.status === 'error'
                       ? 'border-red-500/30 bg-red-500/5 dark:bg-red-500/8'
                       : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
+                    : isRunning
+                    ? 'border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/8'
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0 font-mono">
-                    {isAutoVerify ? (
+                    {isRunning ? (
+                      <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+                    ) : isAutoVerify ? (
                       <ShieldCheck
                         className={`w-3.5 h-3.5 shrink-0 ${
                           step.status === 'completed'
@@ -240,6 +292,8 @@ const ToolStepsPanel: React.FC<{
                     >
                       {step.status === 'awaiting_approval'
                         ? 'Confirm'
+                        : liveProgress
+                        ? liveProgress
                         : isAutoVerify && step.status === 'completed'
                         ? 'passed'
                         : isAutoVerify && step.status === 'error'
@@ -254,6 +308,10 @@ const ToolStepsPanel: React.FC<{
                     <span className="text-[11px] text-amber-600 dark:text-amber-300">
                       {step.name === 'delete_file'
                         ? 'Allow agent to delete this file?'
+                        : step.name === 'patch_artifact'
+                        ? 'Allow agent to apply this surgical artifact patch?'
+                        : step.name === 'patch_file'
+                        ? 'Allow agent to apply this surgical file patch?'
                         : 'Allow agent to execute this shell command?'}
                     </span>
                     <div className="flex items-center gap-1.5">
@@ -271,7 +329,11 @@ const ToolStepsPanel: React.FC<{
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white"
                       >
                         <Play className="w-3 h-3" />
-                        {step.name === 'delete_file' ? 'Delete File' : 'Run Command'}
+                        {step.name === 'delete_file'
+                          ? 'Delete File'
+                          : step.name === 'patch_file' || step.name === 'patch_artifact'
+                          ? 'Apply Patch'
+                          : 'Run Command'}
                       </button>
                     </div>
                   </div>
@@ -286,6 +348,28 @@ const ToolStepsPanel: React.FC<{
             );
           })}
         </div>
+      )}
+    </div>
+  );
+};
+
+const LiveStreamStatus: React.FC<{ label: string }> = ({ label }) => {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    setElapsedSec(0);
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [label]);
+
+  return (
+    <div
+      data-testid="live-agent-status"
+      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-blue-500/25 bg-blue-500/5 dark:bg-blue-500/8 text-xs font-mono text-slate-600 dark:text-slate-300"
+    >
+      <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+      <span>{label}</span>
+      {elapsedSec > 0 && (
+        <span className="text-[11px] text-slate-400 tabular-nums">{elapsedSec}s</span>
       )}
     </div>
   );
@@ -327,15 +411,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   isStreaming = false,
   activeArtifactId,
   appliedFiles,
+  appliedArtifacts = {},
   appliedPatchStatuses = {},
+  requirePatchApproval = false,
   availableModels = [],
   onOpenArtifact,
+  onOpenArtifactById,
   onOpenFile,
   onOpenFilePath,
   onApplyFile,
   onApplyPatch,
   onFixPatchFailure,
   onRevertFile,
+  onRevertArtifactPatch,
   onApproveCommand,
   onEditAndRegenerate,
   onRegenerateMessage,
@@ -656,7 +744,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         {isStreaming && (
           <>
             <span aria-hidden="true">·</span>
-            <span className="text-blue-500 font-medium">Generating</span>
+            <span className="inline-flex items-center gap-1 text-blue-500 font-medium">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              Generating
+            </span>
           </>
         )}
         {!isStreaming && message.stats && !message.stats.tokPerSec && (
@@ -735,7 +826,11 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       )}
 
       {!rounds && allSteps.length > 0 && (
-        <ToolStepsPanel steps={allSteps} onApproveCommand={onApproveCommand} />
+        <ToolStepsPanel
+          steps={allSteps}
+          isStreaming={isStreaming}
+          onApproveCommand={onApproveCommand}
+        />
       )}
 
       <div
@@ -938,13 +1033,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     onClick={() => onOpenFile(fileOp)}
                     className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80 transition-opacity"
                   >
-                    <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    {fileOp.isStreaming ? (
+                      <Loader2 className="w-4 h-4 text-blue-500 animate-spin shrink-0" />
+                    ) : (
+                      <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                    )}
                     <div className="min-w-0">
                       <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
                         {fileOp.path}
                       </div>
                       <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        {fileOp.isStreaming ? 'Writing...' : `${lineCount} lines · ${fileOp.language}`}
+                        {fileOp.isStreaming
+                          ? `Writing · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'} · ${fileOp.language}`
+                          : `${lineCount} lines · ${fileOp.language}`}
                       </div>
                     </div>
                   </button>
@@ -993,25 +1094,56 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           if (seg.kind === 'patch') {
             const patch = seg.patch;
             const patchKey = `${message.id}:${patch.path}:${i}`;
-            const statusInfo = appliedPatchStatuses[patchKey];
-            const existing = appliedFiles[patch.path];
-            const canRevert = Boolean(existing?.previousContent !== undefined && onRevertFile);
+            const statusInfo = appliedPatchStatuses[patchKey] || message.appliedPatches?.[patchKey];
+            const targetArtifactId = patch.artifactId || patch.path;
+            const matchedArtifactVersions = appliedArtifacts[targetArtifactId];
+            const isArtifactPatch =
+              patch.targetType === 'artifact' ||
+              Boolean(patch.artifactId) ||
+              (!appliedFiles[patch.path] && Boolean(matchedArtifactVersions?.length));
+            const latestArtifact =
+              matchedArtifactVersions && matchedArtifactVersions.length > 0
+                ? matchedArtifactVersions[matchedArtifactVersions.length - 1].artifact
+                : null;
+            const existingFile = appliedFiles[patch.path];
+            const canRevertFile = Boolean(
+              !isArtifactPatch && existingFile?.previousContent !== undefined && onRevertFile
+            );
+            const canRevertArtifact = Boolean(
+              isArtifactPatch &&
+                matchedArtifactVersions &&
+                matchedArtifactVersions.length > 1 &&
+                onRevertArtifactPatch
+            );
 
             return (
               <div
                 key={patchKey}
+                data-testid={isArtifactPatch ? 'artifact-patch-card' : 'file-patch-card'}
                 className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B] overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <button
                     type="button"
-                    onClick={() => onOpenFilePath?.(patch.path)}
+                    onClick={() =>
+                      isArtifactPatch
+                        ? onOpenArtifactById?.(targetArtifactId)
+                        : onOpenFilePath?.(patch.path)
+                    }
                     className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80"
                   >
-                    <FileDiff className="w-4 h-4 text-blue-500 shrink-0" />
+                    {patch.isStreaming ? (
+                      <Loader2 className="w-4 h-4 text-blue-500 animate-spin shrink-0" />
+                    ) : isArtifactPatch ? (
+                      <Layers className="w-4 h-4 text-blue-500 shrink-0" />
+                    ) : (
+                      <FileDiff className="w-4 h-4 text-blue-500 shrink-0" />
+                    )}
                     <div className="min-w-0">
                       <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
-                        Patch: {patch.path}
+                        {isArtifactPatch
+                          ? `Artifact Patch: ${latestArtifact ? `${latestArtifact.title} (${targetArtifactId})` : targetArtifactId}`
+                          : `Patch: ${patch.path}`}
                       </div>
                       <div className="text-[11px] font-mono text-slate-500 tabular-nums">
                         {patch.isStreaming
@@ -1025,20 +1157,35 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
 
                   {!patch.isStreaming && (
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {onOpenFilePath && (
+                      {isArtifactPatch
+                        ? onOpenArtifactById && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenArtifactById(targetArtifactId)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                            >
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              Inspect
+                            </button>
+                          )
+                        : onOpenFilePath && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenFilePath(patch.path)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                            >
+                              <Code2 className="w-3.5 h-3.5" />
+                              Inspect
+                            </button>
+                          )}
+                      {(canRevertFile || canRevertArtifact) && statusInfo?.status === 'applied' && (
                         <button
                           type="button"
-                          onClick={() => onOpenFilePath(patch.path)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
-                        >
-                          <Code2 className="w-3.5 h-3.5" />
-                          Inspect
-                        </button>
-                      )}
-                      {canRevert && statusInfo?.status === 'applied' && (
-                        <button
-                          type="button"
-                          onClick={() => onRevertFile?.(patch.path)}
+                          onClick={() =>
+                            isArtifactPatch
+                              ? onRevertArtifactPatch?.(targetArtifactId)
+                              : onRevertFile?.(patch.path)
+                          }
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                         >
                           <RotateCcw className="w-3 h-3" />
@@ -1049,7 +1196,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            onFixPatchFailure(patch, statusInfo.detail || 'Search block did not match target file')
+                            onFixPatchFailure(
+                              patch,
+                              statusInfo.detail || 'Search block did not match target content'
+                            )
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
                         >
@@ -1060,7 +1210,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       {onApplyPatch && (
                         <button
                           type="button"
-                          onClick={() => onApplyPatch(patch, patchKey)}
+                          onClick={() => onApplyPatch(patch, patchKey, message.id)}
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                             statusInfo?.status === 'applied'
                               ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
@@ -1074,6 +1224,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             ? 'Patched'
                             : statusInfo?.status === 'failed'
                             ? 'Retry Patch'
+                            : requirePatchApproval
+                            ? 'Approve & Apply'
                             : 'Apply Patch'}
                         </button>
                       )}
@@ -1168,16 +1320,27 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           return null;
         })}
 
-        {isStreaming && parsed.segments.length === 0 && !thinkingText && allSteps.length === 0 && (
-          <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-            Awaiting first tokens...
-          </div>
-        )}
+        {isStreaming &&
+          parsed.segments.length === 0 &&
+          !thinkingText &&
+          !allSteps.some((s) => s.status === 'running' || s.status === 'awaiting_approval') && (
+            <LiveStreamStatus
+              label={
+                allSteps.length > 0
+                  ? 'Agent working on next step (preparing tool call or edits)...'
+                  : 'Waiting for model response or tool call...'
+              }
+            />
+          )}
       </div>
       </div>
 
       {currentSteps.length > 0 && (
-        <ToolStepsPanel steps={currentSteps} onApproveCommand={onApproveCommand} />
+        <ToolStepsPanel
+          steps={currentSteps}
+          isStreaming={isStreaming}
+          onApproveCommand={onApproveCommand}
+        />
       )}
 
       {message.interruption && !isStreaming && (() => {

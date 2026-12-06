@@ -717,7 +717,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Enable Autonomous Agent Mode (files, search, semantic_search, patch, run_command, delete_file, compact_context)
+                  Enable Autonomous Agent Mode (files, artifacts, search, semantic_search, patch, run_command, delete_file, compact_context)
                 </span>
                 <input
                   type="checkbox"
@@ -763,15 +763,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </label>
 
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Require approval before applying &lt;foundry_patch&gt; diffs
-                </span>
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <span className="text-xs text-slate-700 dark:text-slate-300">
+                    Auto-approve surgical patches (files &amp; artifacts)
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Apply <code className="font-mono">&lt;foundry_patch&gt;</code>, <code className="font-mono">patch_file</code>, and <code className="font-mono">patch_artifact</code> diffs automatically without prompting. Uncheck to require approval first.
+                  </p>
+                </div>
                 <input
                   type="checkbox"
-                  checked={settings.requirePatchApproval}
-                  onChange={(e) => update('requirePatchApproval', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  data-testid="settings-auto-approve-patches"
+                  checked={!settings.requirePatchApproval}
+                  onChange={(e) => {
+                    const autoApprove = e.target.checked;
+                    onChange({
+                      ...settings,
+                      autoApprovePatches: autoApprove,
+                      requirePatchApproval: !autoApprove,
+                    });
+                  }}
+                  className="w-4 h-4 accent-blue-600 rounded mt-0.5 shrink-0"
                 />
               </label>
 

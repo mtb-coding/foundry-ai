@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeWorkspaceTool, parseXmlToolCalls, runLiveOllamaAgentLoop } from './agentRunner';
+import {
+  executeWorkspaceTool,
+  extractStreamingToolSteps,
+  parseXmlToolCalls,
+  runLiveOllamaAgentLoop,
+  stripStreamingToolCallMarkup,
+} from './agentRunner';
 import type { AgentRound, ChatMessage, InferenceSettings, WorkspaceFile } from '../types/harness';
 import { buildOllamaMessagesPayload, type NativeToolCall, type OllamaWireMessage } from './ollamaClient';
 
@@ -911,3 +917,327 @@ test('runLiveOllamaAgentLoop omits find_files for single-workspace chat and incl
   assert.ok(seenToolSets[1].includes('search_code'));
   assert.ok(seenToolSets[1].includes('find_files'));
 });
+
+test('extractStreamingToolSteps detects in-progress XML <tool_call>, native tool_calls, and streaming <foundry_file>', () => {
+  // Partial unclosed <tool_call> while model is actively writing a file
+  const partialXml =
+    'Writing the board component...\n<tool_call>{"name": "write_file", "arguments": {"path": "src/Board.tsx", "content": "import React from \'react\';\\nexport default function Board() {\\n  return <div />';
+  const xmlSteps = extractStreamingToolSteps(partialXml, undefined, 0);
+  assert.equal(xmlSteps.length, 1);
+  assert.equal(xmlSteps[0].name, 'write_file');
+  assert.equal(xmlSteps[0].status, 'running');
+  assert.equal(xmlSteps[0].arguments.path, 'src/Board.tsx');
+  assert.match(String(xmlSteps[0].arguments._liveProgress), /writing ~3 lines/);
+  assert.equal(stripStreamingToolCallMarkup(partialXml), 'Writing the board component...');
+
+  // Native Ollama tool_calls streamed mid-turn
+  const nativeSteps = extractStreamingToolSteps(
+    '',
+    [
+      {
+        function: {
+          name: 'write_file',
+          arguments: { path: 'src/util.ts', content: 'export const a = 1;\nexport const b = 2;' },
+        },
+      },
+    ],
+    1
+  );
+  assert.equal(nativeSteps.length, 1);
+  assert.equal(nativeSteps[0].name, 'write_file');
+  assert.equal(nativeSteps[0].status, 'running');
+  assert.equal(nativeSteps[0].arguments.path, 'src/util.ts');
+  assert.match(String(nativeSteps[0].arguments._liveProgress), /writing 2 lines/);
+
+  // Streaming <foundry_file> block in text
+  const streamingFileText =
+    'Creating file:\n<foundry_file path="src/types.ts">\nexport type ID = string;\nexport interface User { id: ID; }';
+  const fileSteps = extractStreamingToolSteps(streamingFileText, undefined, 0);
+  assert.equal(fileSteps.length, 1);
+  assert.equal(fileSteps[0].name, 'write_file');
+  assert.equal(fileSteps[0].status, 'running');
+  assert.equal(fileSteps[0].arguments.path, 'src/types.ts');
+  assert.match(String(fileSteps[0].arguments._liveProgress), /writing 2 lines/);
+});
+
+test('runLiveOllamaAgentLoop surfaces in-progress write_file steps via onUpdate during streaming', async () => {
+  const seenSnapshots: Array<{ text: string; stepSummary: Array<{ name: string; status: string; path?: unknown }> }> = [];
+  let turn = 0;
+
+  const fakeStreamTurn: NonNullable<Parameters<typeof runLiveOllamaAgentLoop>[0]['streamTurn']> = async ({
+    onChunk,
+  }) => {
+    turn += 1;
+    if (turn === 1) {
+      // Simulate streaming an unclosed write_file <tool_call> mid-turn
+      onChunk(
+        'Creating module...\n<tool_call>{"name": "write_file", "arguments": {"path": "src/demo.ts", "content": "export const x = 1;\\nexport const y = 2;',
+        undefined,
+        { isThinking: false }
+      );
+      return {
+        text: 'Creating module...\n<tool_call>{"name": "write_file", "arguments": {"path": "src/demo.ts", "content": "export const x = 1;\\nexport const y = 2;"}}</tool_call>',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    }
+    return { text: 'All done.', thinking: '', toolCalls: [], stats: {} };
+  };
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u1', role: 'user', content: 'Create demo.ts', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: (text, steps) => {
+      seenSnapshots.push({
+        text,
+        stepSummary: steps.map((s) => ({ name: s.name, status: s.status, path: s.arguments?.path })),
+      });
+    },
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: fakeStreamTurn,
+  });
+
+  // First onUpdate should already show a live running write_file step with clean prose (no raw <tool_call> JSON)
+  assert.equal(seenSnapshots[0].text, 'Creating module...');
+  assert.equal(seenSnapshots[0].stepSummary[0]?.name, 'write_file');
+  assert.equal(seenSnapshots[0].stepSummary[0]?.status, 'running');
+  assert.equal(seenSnapshots[0].stepSummary[0]?.path, 'src/demo.ts');
+  // Final result.steps only contains the real completed execution step (no duplicate preview step)
+  assert.equal(result.steps.length, 1);
+  assert.equal(result.steps[0].status, 'completed');
+});
+
+test('executeWorkspaceTool supports read_artifact and surgical patch_artifact (auto-approved by default, gated when requestPatchApproval provided)', async () => {
+  const artifactVersions: Record<string, import('../types/harness').ArtifactVersion[]> = {
+    'sprint-kanban': [
+      {
+        version: 1,
+        timestamp: 1000,
+        messageId: 'm1',
+        source: 'model',
+        artifact: {
+          id: 'sprint-kanban',
+          title: 'Sprint Kanban Board',
+          type: 'react',
+          language: 'tsx',
+          content: 'export default function App() {\n  return <h1>Sprint Board</h1>;\n}',
+          isStreaming: false,
+        },
+      },
+    ],
+  };
+
+  const listed = await executeWorkspaceTool('read_artifact', {}, {
+    files: {},
+    artifactVersions,
+    onUpsertFile: () => {},
+  });
+  assert.equal(listed.status, 'completed');
+  assert.match(listed.output, /sprint-kanban/);
+
+  const read = await executeWorkspaceTool('read_artifact', { id: 'sprint-kanban' }, {
+    files: {},
+    artifactVersions,
+    onUpsertFile: () => {},
+  });
+  assert.equal(read.status, 'completed');
+  assert.match(read.output, /2:   return <h1>Sprint Board<\/h1>;/);
+
+  const patchedCallbacks: Array<{ id: string; content: string }> = [];
+  const patched = await executeWorkspaceTool(
+    'patch_artifact',
+    {
+      id: 'sprint-kanban',
+      search: '  return <h1>Sprint Board</h1>;',
+      replace: '  return <h1>Team Sprint Board</h1>;',
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+      onPatchArtifact: (id, content) => patchedCallbacks.push({ id, content }),
+    }
+  );
+  assert.equal(patched.status, 'completed');
+  assert.match(patched.output, /v2/);
+  assert.equal(artifactVersions['sprint-kanban'].length, 2);
+  assert.match(artifactVersions['sprint-kanban'][1].artifact.content, /Team Sprint Board/);
+  assert.equal(patchedCallbacks.length, 1);
+
+  // When requestPatchApproval rejects, artifact is NOT mutated
+  let promptedTarget = '';
+  const rejected = await executeWorkspaceTool(
+    'patch_artifact',
+    {
+      id: 'sprint-kanban',
+      search: 'Team Sprint Board',
+      replace: 'Rejected Title',
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+      requestPatchApproval: async (target) => {
+        promptedTarget = target;
+        return false;
+      },
+    }
+  );
+  assert.equal(rejected.status, 'rejected');
+  assert.match(promptedTarget, /sprint-kanban/);
+  assert.equal(artifactVersions['sprint-kanban'].length, 2);
+
+  // patch_file gracefully falls back to matching artifact id when no file exists at that path
+  const fallback = await executeWorkspaceTool(
+    'patch_file',
+    {
+      path: 'sprint-kanban',
+      search: 'Team Sprint Board',
+      replace: 'Fallback Patched Board',
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+    }
+  );
+  assert.equal(fallback.status, 'completed');
+  assert.equal(artifactVersions['sprint-kanban'].length, 3);
+  assert.match(artifactVersions['sprint-kanban'][2].artifact.content, /Fallback Patched Board/);
+});
+
+test('runLiveOllamaAgentLoop auto-approves surgical patches when requirePatchApproval is false and prompts only when true', async () => {
+  const makeArtifacts = (): Record<string, import('../types/harness').ArtifactVersion[]> => ({
+    'demo-ui': [
+      {
+        version: 1,
+        timestamp: 1000,
+        messageId: 'm1',
+        source: 'model',
+        artifact: {
+          id: 'demo-ui',
+          title: 'Demo UI',
+          type: 'react',
+          language: 'tsx',
+          content: 'export default function App() {\n  return <div>Hello</div>;\n}',
+          isStreaming: false,
+        },
+      },
+    ],
+  });
+
+  // 1) Default (requirePatchApproval: false) -> auto-approved without calling requestPatchApproval
+  let approvalCalls = 0;
+  let turnA = 0;
+  const patchedPayloads: string[] = [];
+  const resAuto = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u1', role: 'user', content: 'Patch the artifact greeting', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, requirePatchApproval: false, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    artifactVersions: makeArtifacts(),
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    onPatchArtifact: (_id, content) => patchedPayloads.push(content),
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    requestPatchApproval: async () => {
+      approvalCalls += 1;
+      return true;
+    },
+    streamTurn: async () => {
+      turnA += 1;
+      if (turnA === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'patch_artifact',
+                arguments: {
+                  id: 'demo-ui',
+                  search: 'return <div>Hello</div>;',
+                  replace: 'return <div>Hello World</div>;',
+                },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Patched demo-ui.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+  assert.equal(approvalCalls, 0);
+  assert.equal(resAuto.steps[0]?.status, 'completed');
+  assert.equal(patchedPayloads.length, 1);
+  assert.match(patchedPayloads[0], /Hello World/);
+
+  // 2) Manual approval enabled (requirePatchApproval: true) -> prompts via requestPatchApproval
+  let turnB = 0;
+  let sawAwaitingApproval = false;
+  const resPrompt = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u2', role: 'user', content: 'Patch the artifact greeting', createdAt: 2 }],
+    settings: { ...BASE_SETTINGS, requirePatchApproval: true, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    artifactVersions: makeArtifacts(),
+    signal: new AbortController().signal,
+    onUpdate: (_text, steps) => {
+      if (steps.some((s) => s.name === 'patch_artifact' && s.status === 'awaiting_approval')) {
+        sawAwaitingApproval = true;
+      }
+    },
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    requestPatchApproval: async () => {
+      approvalCalls += 1;
+      return false;
+    },
+    streamTurn: async () => {
+      turnB += 1;
+      if (turnB === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'patch_artifact',
+                arguments: {
+                  id: 'demo-ui',
+                  search: 'return <div>Hello</div>;',
+                  replace: 'return <div>Blocked</div>;',
+                },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Understood, patch skipped.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+  assert.equal(approvalCalls, 1);
+  assert.equal(sawAwaitingApproval, true);
+  assert.equal(resPrompt.steps[0]?.status, 'rejected');
+
+  // 3) Streaming extraction detects <foundry_patch artifact="..."> as patch_artifact
+  const liveArtSteps = extractStreamingToolSteps(
+    '<foundry_patch artifact="demo-ui">\n<<<<<<< SEARCH\nHello\n=======\nWorld',
+    undefined,
+    0
+  );
+  assert.equal(liveArtSteps.length, 1);
+  assert.equal(liveArtSteps[0].name, 'patch_artifact');
+  assert.equal(liveArtSteps[0].arguments.id, 'demo-ui');
+  assert.equal(liveArtSteps[0].status, 'running');
+});
+
+
