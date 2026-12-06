@@ -259,3 +259,48 @@ export interface StudioSession {
   files: Record<string, WorkspaceFile>;
   artifactVersions: Record<string, ArtifactVersion[]>;
 }
+
+export type RoutineCadence = 'hourly' | 'daily' | 'weekly';
+
+export type RoutineOfflinePolicy = 'queue' | 'skip';
+
+export interface Routine {
+  id: string;
+  name: string;
+  prompt: string;
+  cadence: RoutineCadence;
+  /** 0-23 (used for daily and weekly schedules). */
+  hour: number;
+  /** 0-59 (used for hourly, daily, and weekly schedules). */
+  minute: number;
+  /** 0 (Sun) - 6 (Sat), used when cadence === 'weekly'. */
+  dayOfWeek: number;
+  /** Optional explicit model name; uses active model when omitted. */
+  model?: string;
+  enabled: boolean;
+  offlinePolicy: RoutineOfflinePolicy;
+  createdAt: number;
+  updatedAt: number;
+  lastRunAt?: number;
+  nextRunAt: number;
+  /** Timestamp when a missed/due run was queued while Ollama was offline. */
+  queuedAt?: number;
+  source: 'user' | 'model';
+}
+
+export type RoutineRunStatus = 'running' | 'completed' | 'queued' | 'skipped' | 'error';
+
+export interface RoutineRun {
+  id: string;
+  routineId: string;
+  routineName: string;
+  model: string;
+  prompt: string;
+  trigger: 'scheduled' | 'manual' | 'queued_retry';
+  status: RoutineRunStatus;
+  startedAt: number;
+  completedAt?: number;
+  output?: string;
+  reason?: string;
+}
+

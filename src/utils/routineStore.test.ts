@@ -1,0 +1,162 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeNextRunAt,
+  deleteRoutineEntry,
+  evaluateDueRoutines,
+  formatRoutineSchedule,
+  parseDayOfWeek,
+  patchRoutineEntry,
+  upsertRoutineEntry,
+} from './routineStore';
+
+test('computeNextRunAt calculates hourly, daily, and weekly next occurrences accurately', () => {
+  // 2026-06-10 08:20:00 local time (Wednesday = 3)
+  const base = new Date(2026, 5, 10, 8, 20, 0, 0).getTime();
+
+  // Hourly at :45 -> same hour (08:45)
+  const hSame = new Date(
+    computeNextRunAt({ cadence: 'hourly', hour: 0, minute: 45, dayOfWeek: 1 }, base)
+  );
+  assert.equal(hSame.getHours(), 8);
+  assert.equal(hSame.getMinutes(), 45);
+
+  // Hourly at :15 -> next hour (09:15)
+  const hNext = new Date(
+    computeNextRunAt({ cadence: 'hourly', hour: 0, minute: 15, dayOfWeek: 1 }, base)
+  );
+  assert.equal(hNext.getHours(), 9);
+  assert.equal(hNext.getMinutes(), 15);
+
+  // Daily at 09:00 -> same day (June 10, 09:00)
+  const dSame = new Date(
+    computeNextRunAt({ cadence: 'daily', hour: 9, minute: 0, dayOfWeek: 1 }, base)
+  );
+  assert.equal(dSame.getDate(), 10);
+  assert.equal(dSame.getHours(), 9);
+  assert.equal(dSame.getMinutes(), 0);
+
+  // Daily at 07:30 -> next day (June 11, 07:30)
+  const dNext = new Date(
+    computeNextRunAt({ cadence: 'daily', hour: 7, minute: 30, dayOfWeek: 1 }, base)
+  );
+  assert.equal(dNext.getDate(), 11);
+  assert.equal(dNext.getHours(), 7);
+  assert.equal(dNext.getMinutes(), 30);
+
+  // Weekly on Wednesday (3) at 08:20 (exact same time) -> advances 7 days to June 17
+  const wSamePast = new Date(
+    computeNextRunAt({ cadence: 'weekly', hour: 8, minute: 20, dayOfWeek: 3 }, base)
+  );
+  assert.equal(wSamePast.getDate(), 17);
+  assert.equal(wSamePast.getDay(), 3);
+
+  // Weekly on Friday (5) at 14:00 -> June 12
+  const wFri = new Date(
+    computeNextRunAt({ cadence: 'weekly', hour: 14, minute: 0, dayOfWeek: 5 }, base)
+  );
+  assert.equal(wFri.getDate(), 12);
+  assert.equal(wFri.getDay(), 5);
+  assert.equal(wFri.getHours(), 14);
+});
+
+test('formatRoutineSchedule and parseDayOfWeek format cleanly', () => {
+  assert.equal(
+    formatRoutineSchedule({ cadence: 'hourly', hour: 0, minute: 5, dayOfWeek: 1 }),
+    'Hourly at :05'
+  );
+  assert.equal(
+    formatRoutineSchedule({ cadence: 'daily', hour: 9, minute: 30, dayOfWeek: 1 }),
+    'Daily at 09:30'
+  );
+  assert.equal(
+    formatRoutineSchedule({ cadence: 'weekly', hour: 17, minute: 0, dayOfWeek: 5 }),
+    'Weekly · Fri at 17:00'
+  );
+  assert.equal(parseDayOfWeek('monday'), 1);
+  assert.equal(parseDayOfWeek('Sun'), 0);
+  assert.equal(parseDayOfWeek('6'), 6);
+});
+
+test('upsertRoutineEntry, patchRoutineEntry, and deleteRoutineEntry manage lifecycle cleanly', () => {
+  const now = new Date(2026, 5, 10, 10, 0, 0, 0).getTime();
+
+  const created = upsertRoutineEntry(
+    [],
+    {
+      name: 'Morning Digest',
+      prompt: 'Summarize recent AI releases',
+      cadence: 'daily',
+      hour: 8,
+      minute: 30,
+      offlinePolicy: 'queue',
+      source: 'model',
+    },
+    now
+  );
+  assert.ok(created.saved);
+  assert.equal(created.routines.length, 1);
+  assert.equal(created.saved.offlinePolicy, 'queue');
+
+  const patched = patchRoutineEntry(
+    created.routines,
+    'Morning Digest',
+    { cadence: 'weekly', dayOfWeek: 1, hour: 9, minute: 15, offlinePolicy: 'skip' },
+    now
+  );
+  assert.ok(patched.updated);
+  assert.equal(patched.updated.cadence, 'weekly');
+  assert.equal(patched.updated.offlinePolicy, 'skip');
+  assert.equal(formatRoutineSchedule(patched.updated), 'Weekly · Mon at 09:15');
+
+  const removed = deleteRoutineEntry(patched.routines, patched.updated.id);
+  assert.ok(removed.deleted);
+  assert.equal(removed.routines.length, 0);
+});
+
+test('evaluateDueRoutines runs online due/queued routines and queues or skips when offline', () => {
+  const now = 2_000_000;
+  const rDueQueue = upsertRoutineEntry(
+    [],
+    { name: 'Q', prompt: 'Check status', cadence: 'hourly', minute: 0, offlinePolicy: 'queue' },
+    now - 1000
+  ).saved!;
+  rDueQueue.nextRunAt = now - 500;
+
+  const rDueSkip = upsertRoutineEntry(
+    [],
+    { name: 'S', prompt: 'Ping', cadence: 'hourly', minute: 0, offlinePolicy: 'skip' },
+    now - 1000
+  ).saved!;
+  rDueSkip.nextRunAt = now - 200;
+
+  const rPaused = upsertRoutineEntry(
+    [],
+    { name: 'P', prompt: 'Paused', cadence: 'hourly', minute: 0, enabled: false },
+    now - 1000
+  ).saved!;
+  rPaused.nextRunAt = now - 200;
+
+  // Offline evaluation -> queues rDueQueue, skips rDueSkip, ignores paused
+  const offline = evaluateDueRoutines({
+    routines: [rDueQueue, rDueSkip, rPaused],
+    now,
+    canRunModel: false,
+  });
+  assert.equal(offline.toRun.length, 0);
+  assert.equal(offline.toQueue.map((r) => r.name).join(','), 'Q');
+  assert.equal(offline.toSkip.map((r) => r.name).join(','), 'S');
+
+  // Once Ollama reconnects -> previously queued routine drains as queued_retry
+  const queuedRoutine = { ...rDueQueue, queuedAt: now - 100, nextRunAt: now + 3_600_000 };
+  const online = evaluateDueRoutines({
+    routines: [queuedRoutine, rDueSkip, rPaused],
+    now,
+    canRunModel: true,
+  });
+  assert.equal(online.toRun.length, 2);
+  assert.equal(online.toRun[0].routine.name, 'Q');
+  assert.equal(online.toRun[0].trigger, 'queued_retry');
+  assert.equal(online.toRun[1].routine.name, 'S');
+  assert.equal(online.toRun[1].trigger, 'scheduled');
+});

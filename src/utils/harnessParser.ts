@@ -357,6 +357,7 @@ export interface HarnessPromptOptions {
   memoryEnabled?: boolean;
   webToolsEnabled?: boolean;
   compactionToolEnabled?: boolean;
+  routinesToolEnabled?: boolean;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
   profileName?: string;
@@ -382,6 +383,7 @@ export function buildHarnessSystemPrompt(
     memoryEnabled = true,
     webToolsEnabled = true,
     compactionToolEnabled = true,
+    routinesToolEnabled = true,
     profileName,
     profileInstructions,
   } = options;
@@ -414,6 +416,7 @@ export function buildHarnessSystemPrompt(
     ...(webToolsEnabled ? ['web_search', 'fetch_url'] : []),
     ...(compactionToolEnabled ? ['compact_context'] : []),
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
+    ...(routinesToolEnabled ? ['routine_list', 'routine_create', 'routine_update', 'routine_delete'] : []),
   ];
 
   const searchGuidance = activeEmbeddingModel
@@ -444,6 +447,10 @@ You have access to workspace tools: ${toolNames.join(', ')}.
       }${
         memoryEnabled
           ? '\n- Use memory_write (or <foundry_memory title="..." scope="global|session">...</foundry_memory>) to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
+          : ''
+      }${
+        routinesToolEnabled
+          ? '\n- Use routine_list, routine_create, routine_update, and routine_delete whenever the user asks to view, schedule, edit, pause/resume, or delete recurring hourly, daily, or weekly Routines (which run automatically on schedule separate from chat).'
           : ''
       }`
     : '';

@@ -4,9 +4,12 @@ import type {
   GenerationStats,
   OllamaModelInfo,
   RagChunkHit,
+  Routine,
   WorkspaceFile,
 } from '../types/harness';
 import { estimateTokens } from './harnessParser';
+import { executeWorkspaceTool, type ToolExecutionContext } from './agentRunner';
+import { parseDayOfWeek } from './routineStore';
 
 export const DEMO_LOCAL_MODELS: OllamaModelInfo[] = [
   {
@@ -430,16 +433,74 @@ export default function App() {
 </artifact>`;
 }
 
+function parseDemoRoutineTime(text: string): { hour?: number; minute?: number } {
+  const hmMatch = text.match(/\b(\d{1,2}):(\d{2})\s*(am|pm)?\b/i);
+  if (hmMatch) {
+    let h = Number(hmMatch[1]);
+    const m = Number(hmMatch[2]);
+    const ampm = hmMatch[3]?.toLowerCase();
+    if (ampm === 'pm' && h < 12) h += 12;
+    if (ampm === 'am' && h === 12) h = 0;
+    return { hour: Math.min(23, Math.max(0, h)), minute: Math.min(59, Math.max(0, m)) };
+  }
+  const apMatch = text.match(/\b(\d{1,2})\s*(am|pm)\b/i);
+  if (apMatch) {
+    let h = Number(apMatch[1]);
+    const ampm = apMatch[2].toLowerCase();
+    if (ampm === 'pm' && h < 12) h += 12;
+    if (ampm === 'am' && h === 12) h = 0;
+    return { hour: Math.min(23, Math.max(0, h)), minute: 0 };
+  }
+  const minOnly = text.match(/:(\d{2})\b/);
+  if (minOnly) {
+    return { minute: Math.min(59, Math.max(0, Number(minOnly[1]))) };
+  }
+  return {};
+}
+
+function extractRoutineNameFromPrompt(prompt: string, fallback = 'Scheduled Routine'): string {
+  const quoted = prompt.match(/(?:called|named)\s+["']([^"']+)["']/i);
+  if (quoted?.[1]?.trim()) return quoted[1].trim();
+  const called = prompt.match(
+    /(?:called|named)\s+([A-Za-z0-9][A-Za-z0-9 _-]{1,40}?)(?=\s+(?:to|that|for|at|every|hourly|daily|weekly|with)\b|[.,!?]|$)/i
+  );
+  if (called?.[1]?.trim()) return called[1].trim();
+  return fallback;
+}
+
+export function buildDemoRoutineOutput(routine: Pick<Routine, 'name' | 'prompt'>, model: string): string {
+  const timestamp = new Date().toLocaleString();
+  return `### ${routine.name}
+
+*Simulated Demo Mode run · ${model} · ${timestamp}*
+
+**Routine Prompt:** ${routine.prompt}
+
+- **Status:** Executed successfully in Demo Mode.
+- **Summary:** When connected to a live local Ollama server, Foundry sends this prompt directly to \`${model}\` on schedule and saves the full model response right here in your Routine Run History.
+- **Next Steps:** Review or tweak the schedule anytime from the **Routines** panel, or click **Open in Chat** to continue interactively.`;
+}
+
 export async function streamDemoResponse(params: {
   messages: ChatMessage[];
   workspaceFiles: Record<string, WorkspaceFile>;
   agentMode?: boolean;
   ragHits?: RagChunkHit[];
   ragModel?: string;
+  routineActions?: ToolExecutionContext['routineActions'];
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats, steps?: AgentToolStep[]) => void;
 }): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[] }> {
-  const { messages, workspaceFiles, agentMode = false, ragHits = [], ragModel, signal, onChunk } = params;
+  const {
+    messages,
+    workspaceFiles,
+    agentMode = false,
+    ragHits = [],
+    ragModel,
+    routineActions,
+    signal,
+    onChunk,
+  } = params;
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const prompt = (lastUserMsg?.content || '').trim();
   const lower = prompt.toLowerCase();
@@ -564,9 +625,106 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
   const rememberMatch = prompt.match(
     /^(?:please\s+)?(?:remember(?:\s+that|\s+to)?|save(?:\s+this)?\s+to\s+memory(?:\s*:|\s+that)?)\s+(.+)/i
   );
+  const mentionsRoutine = /\broutines?\b/i.test(lower);
 
-  // Demonstrate real multi-step tool calling + surgical patching when Agent Mode is enabled on existing files
-  if (rememberMatch && rememberMatch[1]?.trim()) {
+  if (mentionsRoutine && routineActions) {
+    const toolCtx: ToolExecutionContext = {
+      files: workspaceFiles,
+      onUpsertFile: () => {},
+      routineActions,
+    };
+
+    const runDemoTool = async (name: string, args: Record<string, unknown>) => {
+      const step: AgentToolStep = {
+        id: `demo-routine-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        name,
+        arguments: args,
+        status: 'running',
+      };
+      steps.push(step);
+      onChunk('', undefined, [...steps]);
+      await new Promise((r) => setTimeout(r, 140));
+      const res = await executeWorkspaceTool(name, args, toolCtx);
+      step.status = res.status;
+      step.output = res.output;
+      step.durationMs = 8;
+      onChunk('', undefined, [...steps]);
+      return res;
+    };
+
+    if (/\b(delete|remove|cancel)\b/i.test(lower)) {
+      const existing = routineActions.list();
+      const matched = existing.find((r) => lower.includes(r.name.toLowerCase()));
+      const target =
+        matched?.name ||
+        prompt
+          .replace(/.*?\b(?:delete|remove|cancel)\s+(?:the\s+)?/i, '')
+          .replace(/\s+routine.*$/i, '')
+          .replace(/["']/g, '')
+          .trim() ||
+        existing[0]?.name ||
+        '';
+      const res = await runDemoTool('routine_delete', { target });
+      fullResponse =
+        res.status === 'completed'
+          ? `${res.output}\n\nOpen **Routines** in the sidebar to verify your updated schedule.`
+          : `Could not delete routine: ${res.output}`;
+    } else if (/\b(edit|update|change|reschedule|pause|resume|disable|enable)\b/i.test(lower)) {
+      const existing = routineActions.list();
+      const matched = existing.find((r) => lower.includes(r.name.toLowerCase())) || existing[0];
+      const args: Record<string, unknown> = { target: matched?.name || '' };
+      if (/\bhourly\b/i.test(lower)) args.cadence = 'hourly';
+      else if (/\bweekly\b/i.test(lower)) args.cadence = 'weekly';
+      else if (/\bdaily\b/i.test(lower)) args.cadence = 'daily';
+      const time = parseDemoRoutineTime(prompt);
+      if (time.hour !== undefined) args.hour = time.hour;
+      if (time.minute !== undefined) args.minute = time.minute;
+      const dayMatch = lower.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)\b/);
+      if (dayMatch) args.day_of_week = parseDayOfWeek(dayMatch[1], 1);
+      if (/\b(pause|disable)\b/i.test(lower)) args.enabled = false;
+      if (/\b(resume|enable)\b/i.test(lower)) args.enabled = true;
+      if (/\b(skip|cancel if offline)\b/i.test(lower)) args.offline_policy = 'skip';
+      if (/\bqueue\b/i.test(lower)) args.offline_policy = 'queue';
+      const res = await runDemoTool('routine_update', args);
+      fullResponse =
+        res.status === 'completed'
+          ? `${res.output}\n\nYou can review or run it anytime from the **Routines** panel in the sidebar.`
+          : `Could not update routine: ${res.output}`;
+    } else if (/\b(list|show|what are|view)\b/i.test(lower) && !/\b(create|set up|setup|add|schedule|make|new)\b/i.test(lower)) {
+      const res = await runDemoTool('routine_list', {});
+      fullResponse = `Here are your scheduled routines:\n\n${res.output}`;
+    } else {
+      const cadence = /\bhourly\b/i.test(lower)
+        ? 'hourly'
+        : /\bweekly\b/i.test(lower)
+        ? 'weekly'
+        : 'daily';
+      const time = parseDemoRoutineTime(prompt);
+      const dayMatch = lower.match(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)\b/);
+      const name = extractRoutineNameFromPrompt(
+        prompt,
+        cadence === 'hourly' ? 'Hourly Check-In' : cadence === 'weekly' ? 'Weekly Digest' : 'Daily Briefing'
+      );
+      const taskMatch = prompt.match(/\bto\s+(.+)$/i);
+      const routinePrompt = (taskMatch?.[1] || prompt).trim();
+      const offlinePolicy = /\b(skip|cancel if offline)\b/i.test(lower) ? 'skip' : 'queue';
+
+      const args: Record<string, unknown> = {
+        name,
+        prompt: routinePrompt,
+        cadence,
+        hour: time.hour ?? 9,
+        minute: time.minute ?? 0,
+        ...(dayMatch ? { day_of_week: parseDayOfWeek(dayMatch[1], 1) } : {}),
+        offline_policy: offlinePolicy,
+      };
+      const res = await runDemoTool('routine_create', args);
+      fullResponse =
+        res.status === 'completed'
+          ? `${res.output}\n\nOpen **Routines** in the sidebar to inspect, edit, or run it now.`
+          : `Could not create routine: ${res.output}`;
+    }
+  } else if (rememberMatch && rememberMatch[1]?.trim()) {
     const fact = rememberMatch[1].trim().replace(/[.]+$/, '');
     const isSession = /\b(this session|for now|temporarily)\b/i.test(lower);
     const scope = isSession ? 'session' : 'global';

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   Brain,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -32,6 +33,8 @@ import type {
   ParsedPatchOp,
   QuotedExcerpt,
   RagChunkHit,
+  Routine,
+  RoutineRun,
   StudioSession,
   UploadedAttachment,
   WorkspaceFile,
@@ -45,7 +48,11 @@ import {
   streamOllamaChat,
   summarizeCompactionWithOllama,
 } from './utils/ollamaClient';
-import { DEMO_LOCAL_MODELS, streamDemoResponse } from './utils/demoResponder';
+import {
+  buildDemoRoutineOutput,
+  DEMO_LOCAL_MODELS,
+  streamDemoResponse,
+} from './utils/demoResponder';
 import { runLiveOllamaAgentLoop } from './utils/agentRunner';
 import { applySurgicalPatch } from './utils/surgicalPatch';
 import { planContextCompaction } from './utils/contextCompaction';
@@ -97,6 +104,20 @@ import {
   saveCustomProfiles,
   upsertCustomProfile,
 } from './utils/modelProfiles';
+import {
+  appendRoutineRun,
+  computeNextRunAt,
+  deleteRoutineEntry,
+  evaluateDueRoutines,
+  loadRoutineRuns,
+  loadRoutines,
+  patchRoutineEntry,
+  saveRoutineRuns,
+  saveRoutines,
+  updateRoutineRun,
+  upsertRoutineEntry,
+  type RoutineInput,
+} from './utils/routineStore';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -104,6 +125,7 @@ import { VibeComposer } from './components/VibeComposer';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { MemoryModal } from './components/MemoryModal';
+import { RoutinesView } from './components/RoutinesView';
 
 const STORAGE_SESSIONS_KEY = 'foundry_sessions_v1';
 const STORAGE_ACTIVE_ID_KEY = 'foundry_active_session_v1';
@@ -279,12 +301,20 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [activeView, setActiveView] = useState<'chat' | 'routines'>('chat');
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
 
   const [memories, setMemories] = useState<MemoryEntry[]>(loadInitialMemories);
   const memoriesRef = useRef<MemoryEntry[]>(memories);
   memoriesRef.current = memories;
+
+  const [routines, setRoutines] = useState<Routine[]>(() => loadRoutines());
+  const routinesRef = useRef<Routine[]>(routines);
+  routinesRef.current = routines;
+  const [routineRuns, setRoutineRuns] = useState<RoutineRun[]>(() => loadRoutineRuns());
+  const [runningRoutineIds, setRunningRoutineIds] = useState<string[]>([]);
+  const runningRoutineIdsRef = useRef<Set<string>>(new Set());
 
   const [customProfiles, setCustomProfiles] = useState<ModelProfile[]>(() => loadCustomProfiles());
   const allProfiles = useMemo(() => getAllProfiles(customProfiles), [customProfiles]);
@@ -383,6 +413,14 @@ export default function App() {
   useEffect(() => {
     saveCustomProfiles(customProfiles);
   }, [customProfiles]);
+
+  useEffect(() => {
+    saveRoutines(routines);
+  }, [routines]);
+
+  useEffect(() => {
+    saveRoutineRuns(routineRuns);
+  }, [routineRuns]);
 
   // Check local Ollama daemon health on mount
   const testOllamaConnection = useCallback(
@@ -717,6 +755,441 @@ export default function App() {
       prev.activeProfileId === profileId ? { ...prev, activeProfileId: 'standard' } : prev
     );
   }, []);
+
+  const routineActions = useMemo(
+    () => ({
+      list: () => routinesRef.current,
+      create: (input: RoutineInput) => {
+        const res = upsertRoutineEntry(routinesRef.current, input);
+        if (res.saved) {
+          routinesRef.current = res.routines;
+          setRoutines(res.routines);
+        }
+        return { saved: res.saved, error: res.error };
+      },
+      update: (target: string, patch: Partial<Omit<RoutineInput, 'id'>>) => {
+        const res = patchRoutineEntry(routinesRef.current, target, patch);
+        if (res.updated) {
+          routinesRef.current = res.routines;
+          setRoutines(res.routines);
+        }
+        return { updated: res.updated, error: res.error };
+      },
+      remove: (target: string) => {
+        const res = deleteRoutineEntry(routinesRef.current, target);
+        if (res.deleted) {
+          routinesRef.current = res.routines;
+          setRoutines(res.routines);
+        }
+        return { deleted: res.deleted };
+      },
+    }),
+    []
+  );
+
+  const handleSaveRoutineFromView = useCallback((input: RoutineInput): Routine | null => {
+    const res = upsertRoutineEntry(routinesRef.current, input);
+    if (!res.saved) return null;
+    routinesRef.current = res.routines;
+    setRoutines(res.routines);
+    return res.saved;
+  }, []);
+
+  const handleToggleRoutine = useCallback((routineId: string, enabled: boolean) => {
+    const res = patchRoutineEntry(routinesRef.current, routineId, { enabled });
+    if (!res.updated) return;
+    routinesRef.current = res.routines;
+    setRoutines(res.routines);
+  }, []);
+
+  const handleDeleteRoutine = useCallback((routineId: string) => {
+    const res = deleteRoutineEntry(routinesRef.current, routineId);
+    if (!res.deleted) return;
+    routinesRef.current = res.routines;
+    setRoutines(res.routines);
+  }, []);
+
+  const handleCancelQueuedRoutine = useCallback((routineId: string) => {
+    const target = routinesRef.current.find((r) => r.id === routineId);
+    if (!target) return;
+    const now = Date.now();
+    const nextList = routinesRef.current.map((r) =>
+      r.id === routineId
+        ? { ...r, queuedAt: undefined, nextRunAt: computeNextRunAt(r, now), updatedAt: now }
+        : r
+    );
+    routinesRef.current = nextList;
+    setRoutines(nextList);
+    setRoutineRuns((prev) =>
+      appendRoutineRun(prev, {
+        id: `rrun-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        routineId: target.id,
+        routineName: target.name,
+        model: target.model || activeModel,
+        prompt: target.prompt,
+        trigger: 'queued_retry',
+        status: 'skipped',
+        startedAt: now,
+        completedAt: now,
+        reason: 'Queued run cancelled by user.',
+      })
+    );
+  }, [activeModel]);
+
+  const executeRoutine = useCallback(
+    async (
+      routine: Routine,
+      trigger: 'scheduled' | 'manual' | 'queued_retry'
+    ) => {
+      if (runningRoutineIdsRef.current.has(routine.id)) return;
+      const now = Date.now();
+      const targetModel = routine.model || activeModel;
+
+      // Verify live Ollama availability when not in Demo Mode
+      let liveOnline = connectionStatus.ok;
+      if (!settings.demoMode && !liveOnline) {
+        const probe = await checkOllamaHealth(settings.endpoint, settings.transport);
+        liveOnline = probe.ok;
+        setConnectionStatus({
+          ok: probe.ok,
+          version: probe.version,
+          error: probe.error,
+          checking: false,
+        });
+        if (probe.ok && probe.models.length > 0) {
+          setLiveModels(probe.models);
+        }
+      }
+
+      if (!settings.demoMode && !liveOnline) {
+        const nextAt = computeNextRunAt(routine, now);
+        if (routine.offlinePolicy === 'queue') {
+          const nextList = routinesRef.current.map((r) =>
+            r.id === routine.id
+              ? {
+                  ...r,
+                  queuedAt: r.queuedAt ?? now,
+                  nextRunAt: r.nextRunAt <= now ? nextAt : r.nextRunAt,
+                  updatedAt: now,
+                }
+              : r
+          );
+          routinesRef.current = nextList;
+          setRoutines(nextList);
+          setRoutineRuns((prev) =>
+            appendRoutineRun(prev, {
+              id: `rrun-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              routineId: routine.id,
+              routineName: routine.name,
+              model: targetModel,
+              prompt: routine.prompt,
+              trigger,
+              status: 'queued',
+              startedAt: now,
+              completedAt: now,
+              reason:
+                'Ollama is currently offline. This routine is queued and will run automatically as soon as Ollama reconnects.',
+            })
+          );
+        } else {
+          const nextList = routinesRef.current.map((r) =>
+            r.id === routine.id
+              ? {
+                  ...r,
+                  queuedAt: undefined,
+                  nextRunAt: nextAt,
+                  updatedAt: now,
+                }
+              : r
+          );
+          routinesRef.current = nextList;
+          setRoutines(nextList);
+          setRoutineRuns((prev) =>
+            appendRoutineRun(prev, {
+              id: `rrun-${now}-${Math.random().toString(36).slice(2, 6)}`,
+              routineId: routine.id,
+              routineName: routine.name,
+              model: targetModel,
+              prompt: routine.prompt,
+              trigger,
+              status: 'skipped',
+              startedAt: now,
+              completedAt: now,
+              reason: 'Cancelled because Ollama was offline at execution time.',
+            })
+          );
+        }
+        return;
+      }
+
+      // Mark routine as running & advance next scheduled occurrence
+      runningRoutineIdsRef.current.add(routine.id);
+      setRunningRoutineIds(Array.from(runningRoutineIdsRef.current));
+
+      const runId = `rrun-${now}-${Math.random().toString(36).slice(2, 6)}`;
+      const initialRun: RoutineRun = {
+        id: runId,
+        routineId: routine.id,
+        routineName: routine.name,
+        model: targetModel,
+        prompt: routine.prompt,
+        trigger,
+        status: 'running',
+        startedAt: now,
+      };
+      setRoutineRuns((prev) => appendRoutineRun(prev, initialRun));
+
+      const nextList = routinesRef.current.map((r) =>
+        r.id === routine.id
+          ? {
+              ...r,
+              lastRunAt: now,
+              queuedAt: undefined,
+              nextRunAt: computeNextRunAt(r, now),
+              updatedAt: now,
+            }
+          : r
+      );
+      routinesRef.current = nextList;
+      setRoutines(nextList);
+
+      try {
+        if (settings.demoMode) {
+          await new Promise((r) => setTimeout(r, 240));
+          const output = buildDemoRoutineOutput(routine, targetModel);
+          setRoutineRuns((prev) =>
+            updateRoutineRun(prev, runId, {
+              status: 'completed',
+              completedAt: Date.now(),
+              output,
+            })
+          );
+        } else {
+          const controller = new AbortController();
+          const routineMsg: ChatMessage = {
+            id: `routine-msg-${now}`,
+            role: 'user',
+            content: routine.prompt,
+            createdAt: now,
+          };
+          const routinePromptOptions = {
+            memories: memoriesRef.current,
+            sessionId: activeSessionRef.current.id,
+            memoryEnabled: settings.memoryEnabled,
+            webToolsEnabled: settings.webToolsEnabled,
+            compactionToolEnabled: false,
+            routinesToolEnabled: false,
+            profileName: activeProfile.name,
+            profileInstructions: activeProfile.instructions,
+          };
+
+          if (settings.agentMode && settings.webToolsEnabled) {
+            const res = await runLiveOllamaAgentLoop({
+              model: targetModel,
+              messages: [routineMsg],
+              settings,
+              workspaceFiles: {},
+              promptOptions: routinePromptOptions,
+              signal: controller.signal,
+              onUpdate: (accumulated) => {
+                if (accumulated) {
+                  setRoutineRuns((prev) =>
+                    updateRoutineRun(prev, runId, { output: accumulated })
+                  );
+                }
+              },
+              onUpsertFile: () => {},
+              execCommand: async () => ({
+                exitCode: 1,
+                stdout: '',
+                stderr: 'Shell commands are disabled during background routines.',
+              }),
+              memoryActions: settings.memoryEnabled ? memoryActions : undefined,
+              webActions: {
+                search: (q, maxResults, options) =>
+                  searchWeb(q, maxResults, controller.signal, options),
+                fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
+              },
+            });
+            setRoutineRuns((prev) =>
+              updateRoutineRun(prev, runId, {
+                status: 'completed',
+                completedAt: Date.now(),
+                output: res.text || '(No text output returned.)',
+              })
+            );
+          } else {
+            const res = await streamOllamaChat({
+              model: targetModel,
+              messages: [routineMsg],
+              settings,
+              workspaceFiles: {},
+              promptOptions: routinePromptOptions,
+              signal: controller.signal,
+              onChunk: (accumulated) => {
+                if (accumulated) {
+                  setRoutineRuns((prev) =>
+                    updateRoutineRun(prev, runId, { output: accumulated })
+                  );
+                }
+              },
+            });
+            setRoutineRuns((prev) =>
+              updateRoutineRun(prev, runId, {
+                status: 'completed',
+                completedAt: Date.now(),
+                output: res.text || '(No text output returned.)',
+              })
+            );
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Routine execution failed';
+        const looksOffline = /fetch|network|refused|offline|unreachable|ECONNREFUSED|502|503/i.test(
+          msg
+        );
+        if (!settings.demoMode && looksOffline) {
+          setConnectionStatus((prev) => ({ ...prev, ok: false, error: msg }));
+          if (routine.offlinePolicy === 'queue') {
+            const queuedAt = Date.now();
+            const updatedRoutines = routinesRef.current.map((r) =>
+              r.id === routine.id ? { ...r, queuedAt, updatedAt: queuedAt } : r
+            );
+            routinesRef.current = updatedRoutines;
+            setRoutines(updatedRoutines);
+            setRoutineRuns((prev) =>
+              updateRoutineRun(prev, runId, {
+                status: 'queued',
+                completedAt: queuedAt,
+                reason: `Ollama went offline (${msg}). Queued to retry automatically when Ollama reconnects.`,
+              })
+            );
+          } else {
+            setRoutineRuns((prev) =>
+              updateRoutineRun(prev, runId, {
+                status: 'skipped',
+                completedAt: Date.now(),
+                reason: `Cancelled because Ollama was unreachable (${msg}).`,
+              })
+            );
+          }
+        } else {
+          setRoutineRuns((prev) =>
+            updateRoutineRun(prev, runId, {
+              status: 'error',
+              completedAt: Date.now(),
+              reason: msg,
+            })
+          );
+        }
+      } finally {
+        runningRoutineIdsRef.current.delete(routine.id);
+        setRunningRoutineIds(Array.from(runningRoutineIdsRef.current));
+      }
+    },
+    [
+      activeModel,
+      activeProfile.instructions,
+      activeProfile.name,
+      connectionStatus.ok,
+      memoryActions,
+      settings,
+    ]
+  );
+
+  const executeRoutineRef = useRef(executeRoutine);
+  executeRoutineRef.current = executeRoutine;
+
+  // Periodic background scheduler for due routines & auto-draining queued routines when Ollama comes online
+  useEffect(() => {
+    const tick = () => {
+      const canRunModel = !settings.demoMode && connectionStatus.ok;
+      // In Demo Mode, skip background auto-queueing/skipping so we don't spam run logs unexpectedly
+      if (settings.demoMode) return;
+
+      const plan = evaluateDueRoutines({
+        routines: routinesRef.current,
+        now: Date.now(),
+        canRunModel,
+        runningRoutineIds: runningRoutineIdsRef.current,
+      });
+
+      for (const item of plan.toRun) {
+        void executeRoutineRef.current(item.routine, item.trigger);
+      }
+      for (const r of plan.toQueue) {
+        void executeRoutineRef.current(r, 'scheduled');
+      }
+      for (const r of plan.toSkip) {
+        void executeRoutineRef.current(r, 'scheduled');
+      }
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 15_000);
+    return () => window.clearInterval(interval);
+  }, [settings.demoMode, connectionStatus.ok]);
+
+  // Gentle reconnect poll while live mode is offline and routines are queued
+  useEffect(() => {
+    if (settings.demoMode || connectionStatus.ok) return;
+    const hasQueued = routines.some((r) => r.enabled && typeof r.queuedAt === 'number');
+    if (!hasQueued) return;
+    const poll = window.setInterval(() => {
+      void testOllamaConnection(false);
+    }, 30_000);
+    return () => window.clearInterval(poll);
+  }, [settings.demoMode, connectionStatus.ok, routines, testOllamaConnection]);
+
+  const handleRunRoutineNow = useCallback(
+    (routineId: string) => {
+      const target = routinesRef.current.find((r) => r.id === routineId);
+      if (!target) return;
+      void executeRoutine(target, 'manual');
+    },
+    [executeRoutine]
+  );
+
+  const handleClearRoutineRuns = useCallback((routineId?: string) => {
+    setRoutineRuns((prev) =>
+      routineId ? prev.filter((r) => r.routineId !== routineId) : []
+    );
+  }, []);
+
+  const handleContinueRoutineInChat = useCallback(
+    (run: RoutineRun) => {
+      const now = Date.now();
+      const fresh: StudioSession = {
+        id: `sess-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        title: `${run.routineName.slice(0, 32)}`,
+        updatedAt: now,
+        model: run.model || activeModel,
+        messages: [
+          {
+            id: `msg-u-${now}`,
+            role: 'user',
+            content: run.prompt,
+            createdAt: run.startedAt,
+          },
+          {
+            id: `msg-a-${now + 1}`,
+            role: 'assistant',
+            content: run.output || '',
+            createdAt: run.completedAt || now,
+            model: run.model || activeModel,
+          },
+        ],
+        files: {},
+        artifactVersions: {},
+      };
+      setSessions((prev) => [fresh, ...prev]);
+      setActiveSessionId(fresh.id);
+      setActiveArtifactId(null);
+      setSelectedFilePath(null);
+      setActiveView('chat');
+    },
+    [activeModel]
+  );
 
   const contextPlan = useMemo(
     () =>
@@ -1405,6 +1878,7 @@ export default function App() {
         memoryEnabled: settings.memoryEnabled,
         webToolsEnabled: settings.webToolsEnabled,
         compactionToolEnabled: true,
+        routinesToolEnabled: true,
         rankedMemories: memoryRanking?.ranked,
         relevantMemoryIds: memoryRanking?.relevantIds,
         profileName: activeProfile.name,
@@ -1419,6 +1893,7 @@ export default function App() {
             agentMode: settings.agentMode,
             ragHits,
             ragModel: activeEmbeddingModel,
+            routineActions,
             signal: controller.signal,
             onChunk: (accumulated, stats, steps) => {
               updateActiveSession((sess) => ({
@@ -1563,6 +2038,7 @@ export default function App() {
                 setCompacting(false);
               }
             },
+            routineActions,
           });
 
           updateActiveSession((sess) => ({
@@ -1667,6 +2143,7 @@ export default function App() {
       handleDeleteFile,
       handleUpsertFile,
       memoryActions,
+      routineActions,
       runSemanticQuery,
       settings,
       syncParsedOutputToSession,
@@ -1890,6 +2367,7 @@ export default function App() {
     setPrompt('');
     setAttachments([]);
     setQuotes([]);
+    setActiveView('chat');
   };
 
   const handleDeleteSession = (id: string) => {
@@ -2056,7 +2534,7 @@ export default function App() {
               Sessions
             </div>
             {sessions.map((sess) => {
-              const isSelected = sess.id === activeSession.id;
+              const isSelected = activeView === 'chat' && sess.id === activeSession.id;
               const fCount = Object.keys(sess.files).length;
               return (
                 <div
@@ -2074,6 +2552,7 @@ export default function App() {
                       setActiveArtifactId(null);
                       setSelectedFilePath(null);
                       setQuotes([]);
+                      setActiveView('chat');
                     }}
                     className="flex-1 min-w-0 text-left"
                   >
@@ -2099,6 +2578,30 @@ export default function App() {
           </div>
 
           <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-1.5">
+            <button
+              type="button"
+              data-testid="sidebar-routines-btn"
+              onClick={() => {
+                setActiveView((v) => (v === 'routines' ? 'chat' : 'routines'));
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+                activeView === 'routines'
+                  ? 'bg-blue-600/12 text-blue-600 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <CalendarClock className="w-3.5 h-3.5 text-blue-500" />
+                Routines
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {routines.some((r) => typeof r.queuedAt === 'number')
+                  ? `${routines.filter((r) => typeof r.queuedAt === 'number').length} queued`
+                  : routines.filter((r) => r.enabled).length}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setMemoryOpen(true)}
@@ -2163,76 +2666,80 @@ export default function App() {
               </span>
             )}
             <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate max-w-[140px] sm:max-w-[260px]">
-              {activeSession.title}
+              {activeView === 'routines' ? 'Scheduled Routines' : activeSession.title}
             </span>
           </div>
 
-          {/* Center: Layout Mode Switcher (Desktop) & Mobile View Switcher */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
-              <button
-                type="button"
-                onClick={() => setLayoutMode('chat')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  layoutMode === 'chat'
-                    ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                Chat
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutMode('split')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  layoutMode === 'split'
-                    ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Columns2 className="w-3.5 h-3.5" />
-                Split
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutMode('studio')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  layoutMode === 'studio'
-                    ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                Studio
-              </button>
-            </div>
+          {/* Center: Layout Mode Switcher (Desktop) & Mobile View Switcher (Chat view only) */}
+          {activeView === 'chat' ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('chat')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    layoutMode === 'chat'
+                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('split')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    layoutMode === 'split'
+                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  Split
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('studio')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    layoutMode === 'studio'
+                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Studio
+                </button>
+              </div>
 
-            <div className="inline-flex lg:hidden items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
-              <button
-                type="button"
-                onClick={() => setMobileTab('chat')}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
-                  mobileTab === 'chat'
-                    ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white'
-                    : 'text-slate-500'
-                }`}
-              >
-                Chat
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileTab('studio')}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
-                  mobileTab === 'studio'
-                    ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white'
-                    : 'text-slate-500'
-                }`}
-              >
-                Studio
-              </button>
+              <div className="inline-flex lg:hidden items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
+                <button
+                  type="button"
+                  onClick={() => setMobileTab('chat')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                    mobileTab === 'chat'
+                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTab('studio')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                    mobileTab === 'studio'
+                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  Studio
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div />
+          )}
 
           {/* Right: Single Primary Action */}
           <div className="flex items-center gap-2 shrink-0">
@@ -2247,8 +2754,30 @@ export default function App() {
           </div>
         </header>
 
-        {/* Split Workbench Body */}
-        <div ref={workspaceRef} className="flex-1 min-h-0 flex relative">
+        {activeView === 'routines' ? (
+          <RoutinesView
+            routines={routines}
+            runs={routineRuns}
+            runningRoutineIds={runningRoutineIds}
+            models={chatModels}
+            activeModel={activeModel}
+            demoMode={settings.demoMode}
+            ollamaOnline={connectionStatus.ok}
+            checkingConnection={connectionStatus.checking}
+            onCheckConnection={() => testOllamaConnection(false)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onBackToChat={() => setActiveView('chat')}
+            onSaveRoutine={handleSaveRoutineFromView}
+            onToggleRoutine={handleToggleRoutine}
+            onDeleteRoutine={handleDeleteRoutine}
+            onRunNow={handleRunRoutineNow}
+            onCancelQueued={handleCancelQueuedRoutine}
+            onClearRuns={handleClearRoutineRuns}
+            onContinueInChat={handleContinueRoutineInChat}
+          />
+        ) : (
+          /* Split Workbench Body */
+          <div ref={workspaceRef} className="flex-1 min-h-0 flex relative">
           {/* Chat Pane */}
           <main
             style={{
@@ -2593,6 +3122,7 @@ export default function App() {
             </div>
           </section>
         </div>
+        )}
       </div>
 
       <SettingsModal
@@ -2644,6 +3174,7 @@ export default function App() {
           setActiveSessionId(id);
           setActiveArtifactId(null);
           setSelectedFilePath(null);
+          setActiveView('chat');
         }}
         onSelectModel={(model) =>
           updateActiveSession((sess) => ({ ...sess, model }))

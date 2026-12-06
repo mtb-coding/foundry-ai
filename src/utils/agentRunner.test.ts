@@ -710,5 +710,82 @@ test('runLiveOllamaAgentLoop propagates stream interruption from the final turn'
   assert.equal(result.interruption?.title, 'Output stopped at token limit');
 });
 
+test('executeWorkspaceTool supports routine_create, routine_list, routine_update, and routine_delete', async () => {
+  const {
+    upsertRoutineEntry,
+    patchRoutineEntry,
+    deleteRoutineEntry,
+  } = await import('./routineStore');
+  let store: import('../types/harness').Routine[] = [];
+  const routineActions = {
+    list: () => store,
+    create: (input: import('./routineStore').RoutineInput) => {
+      const res = upsertRoutineEntry(store, input, 1_700_000_000_000);
+      store = res.routines;
+      return { saved: res.saved, error: res.error };
+    },
+    update: (target: string, patch: Partial<Omit<import('./routineStore').RoutineInput, 'id'>>) => {
+      const res = patchRoutineEntry(store, target, patch, 1_700_000_001_000);
+      store = res.routines;
+      return { updated: res.updated, error: res.error };
+    },
+    remove: (target: string) => {
+      const res = deleteRoutineEntry(store, target);
+      store = res.routines;
+      return { deleted: res.deleted };
+    },
+  };
+
+  const created = await executeWorkspaceTool(
+    'routine_create',
+    {
+      name: 'Morning Digest',
+      prompt: 'Summarize recent AI news.',
+      cadence: 'daily',
+      hour: 8,
+      minute: 30,
+      offline_policy: 'queue',
+    },
+    { files: {}, onUpsertFile: () => {}, routineActions }
+  );
+  assert.equal(created.status, 'completed');
+  assert.match(created.output, /Daily at 08:30/);
+  assert.equal(store.length, 1);
+
+  const listed = await executeWorkspaceTool(
+    'routine_list',
+    {},
+    { files: {}, onUpsertFile: () => {}, routineActions }
+  );
+  assert.equal(listed.status, 'completed');
+  assert.match(listed.output, /Morning Digest/);
+
+  const updated = await executeWorkspaceTool(
+    'routine_update',
+    {
+      target: 'Morning Digest',
+      cadence: 'weekly',
+      day_of_week: 'Friday',
+      hour: 16,
+      minute: 0,
+      offline_policy: 'skip',
+      enabled: false,
+    },
+    { files: {}, onUpsertFile: () => {}, routineActions }
+  );
+  assert.equal(updated.status, 'completed');
+  assert.match(updated.output, /Weekly · Fri at 16:00/);
+  assert.equal(store[0]?.enabled, false);
+  assert.equal(store[0]?.offlinePolicy, 'skip');
+
+  const deleted = await executeWorkspaceTool(
+    'routine_delete',
+    { target: 'Morning Digest' },
+    { files: {}, onUpsertFile: () => {}, routineActions }
+  );
+  assert.equal(deleted.status, 'completed');
+  assert.equal(store.length, 0);
+});
+
 
 

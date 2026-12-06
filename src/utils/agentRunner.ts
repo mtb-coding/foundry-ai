@@ -5,6 +5,7 @@ import type {
   GenerationStats,
   InferenceSettings,
   MemoryEntry,
+  Routine,
   StreamInterruption,
   WorkspaceFile,
 } from '../types/harness';
@@ -14,6 +15,13 @@ import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
 import type { WebFetchApiResponse, WebSearchApiResponse, WebSearchRequestOptions } from './webApi';
 import { createMaxAgentStepsInterruption } from './streamInterruption';
+import {
+  formatRoutineSchedule,
+  normalizeCadence,
+  normalizeOfflinePolicy,
+  parseDayOfWeek,
+  type RoutineInput,
+} from './routineStore';
 import {
   buildOllamaMessagesPayload,
   streamOllamaWireTurn,
@@ -256,6 +264,115 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'routine_list',
+      description:
+        'List all scheduled Routines with their IDs, names, cadence (hourly/daily/weekly), scheduled time, enabled state, offline policy, and next run time.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'routine_create',
+      description:
+        'Create a new scheduled Routine that automatically prompts the local Ollama model hourly, daily, or weekly at a set time.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Short descriptive name for the routine' },
+          prompt: { type: 'string', description: 'The prompt to send to the model whenever the routine runs' },
+          cadence: {
+            type: 'string',
+            enum: ['hourly', 'daily', 'weekly'],
+            description: 'How often the routine runs: hourly, daily, or weekly',
+          },
+          hour: {
+            type: 'number',
+            description: '24-hour clock hour (0-23) for daily and weekly routines (default 9)',
+          },
+          minute: {
+            type: 'number',
+            description: 'Minute past the hour (0-59, default 0)',
+          },
+          day_of_week: {
+            type: 'string',
+            description:
+              'Day of week for weekly routines: 0-6 (0=Sunday..6=Saturday) or weekday name like "Monday" / "Fri"',
+          },
+          model: {
+            type: 'string',
+            description: 'Optional Ollama model name to run this routine with (defaults to active model)',
+          },
+          offline_policy: {
+            type: 'string',
+            enum: ['queue', 'skip'],
+            description:
+              'Behavior if Ollama is offline at scheduled time: "queue" (run automatically once Ollama reconnects, default) or "skip" (cancel missed run)',
+          },
+          enabled: {
+            type: 'boolean',
+            description: 'Whether the routine starts enabled (default true)',
+          },
+        },
+        required: ['name', 'prompt', 'cadence'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'routine_update',
+      description:
+        'Edit an existing scheduled Routine by ID or name (change its prompt, cadence, time, model, offline_policy, or enabled/paused status).',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'ID or name of the existing routine to edit' },
+          name: { type: 'string', description: 'Optional updated routine name' },
+          prompt: { type: 'string', description: 'Optional updated prompt text' },
+          cadence: {
+            type: 'string',
+            enum: ['hourly', 'daily', 'weekly'],
+            description: 'Optional updated cadence',
+          },
+          hour: { type: 'number', description: 'Optional updated hour (0-23)' },
+          minute: { type: 'number', description: 'Optional updated minute (0-59)' },
+          day_of_week: {
+            type: 'string',
+            description: 'Optional updated weekday (0-6 or name) for weekly routines',
+          },
+          model: { type: 'string', description: 'Optional updated Ollama model name (empty string resets to active model)' },
+          offline_policy: {
+            type: 'string',
+            enum: ['queue', 'skip'],
+            description: 'Optional updated offline policy ("queue" or "skip")',
+          },
+          enabled: { type: 'boolean', description: 'Set false to pause or true to resume' },
+        },
+        required: ['target'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'routine_delete',
+      description: 'Delete a scheduled Routine permanently by ID or name.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'ID or name of the routine to delete' },
+        },
+        required: ['target'],
+      },
+    },
+  },
 ];
 
 export function parseXmlToolCalls(text: string): Array<{ name: string; arguments: Record<string, unknown> }> {
@@ -337,6 +454,15 @@ export interface ToolExecutionContext {
     keepRecent?: number;
     focus?: string;
   }) => Promise<CompactContextToolResult>;
+  routineActions?: {
+    list: () => Routine[];
+    create: (input: RoutineInput) => { saved: Routine | null; error?: string };
+    update: (
+      target: string,
+      patch: Partial<Omit<RoutineInput, 'id'>>
+    ) => { updated: Routine | null; error?: string };
+    remove: (target: string) => { deleted: Routine | null };
+  };
 }
 
 export async function executeWorkspaceTool(
@@ -637,6 +763,107 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'routine_list') {
+      if (!ctx.routineActions) {
+        return { status: 'error', output: 'Routines are unavailable in this session.' };
+      }
+      const list = ctx.routineActions.list();
+      if (list.length === 0) {
+        return { status: 'completed', output: 'No scheduled routines configured.' };
+      }
+      const lines = list.map((r) => {
+        const status = r.enabled ? (r.queuedAt ? 'queued (offline)' : 'active') : 'paused';
+        const nextStr = new Date(r.nextRunAt).toLocaleString();
+        return `- ${r.name} (${r.id}) · ${formatRoutineSchedule(r)} · ${status} · offline: ${r.offlinePolicy}${r.model ? ` · model: ${r.model}` : ''} · next: ${nextStr}\n  Prompt: ${r.prompt}`;
+      });
+      return { status: 'completed', output: lines.join('\n') };
+    }
+
+    if (name === 'routine_create') {
+      if (!ctx.routineActions) {
+        return { status: 'error', output: 'Routines are unavailable in this session.' };
+      }
+      const rName = String(args.name || '').trim();
+      const rPrompt = String(args.prompt || '').trim();
+      if (!rName || !rPrompt) {
+        return { status: 'error', output: 'Both name and prompt are required to create a routine.' };
+      }
+      const res = ctx.routineActions.create({
+        name: rName,
+        prompt: rPrompt,
+        cadence: normalizeCadence(args.cadence),
+        hour: args.hour !== undefined ? Number(args.hour) : undefined,
+        minute: args.minute !== undefined ? Number(args.minute) : undefined,
+        dayOfWeek:
+          args.day_of_week !== undefined ? parseDayOfWeek(args.day_of_week, 1) : undefined,
+        model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined,
+        offlinePolicy:
+          args.offline_policy !== undefined
+            ? normalizeOfflinePolicy(args.offline_policy)
+            : 'queue',
+        enabled: args.enabled !== undefined ? Boolean(args.enabled) : true,
+        source: 'model',
+      });
+      if (!res.saved) {
+        return { status: 'error', output: res.error || 'Failed to create routine.' };
+      }
+      const s = res.saved;
+      return {
+        status: 'completed',
+        output: `Created routine "${s.name}" (${s.id}) — ${formatRoutineSchedule(s)}, offline policy: ${s.offlinePolicy}, next run: ${new Date(s.nextRunAt).toLocaleString()}.`,
+      };
+    }
+
+    if (name === 'routine_update') {
+      if (!ctx.routineActions) {
+        return { status: 'error', output: 'Routines are unavailable in this session.' };
+      }
+      const target = String(args.target || args.id || '').trim();
+      if (!target) {
+        return { status: 'error', output: 'Missing target routine ID or name.' };
+      }
+      const patch: Partial<Omit<RoutineInput, 'id'>> = {};
+      if (typeof args.name === 'string') patch.name = args.name;
+      if (typeof args.prompt === 'string') patch.prompt = args.prompt;
+      if (args.cadence !== undefined) patch.cadence = normalizeCadence(args.cadence);
+      if (args.hour !== undefined) patch.hour = Number(args.hour);
+      if (args.minute !== undefined) patch.minute = Number(args.minute);
+      if (args.day_of_week !== undefined) patch.dayOfWeek = parseDayOfWeek(args.day_of_week, 1);
+      if (typeof args.model === 'string') patch.model = args.model;
+      if (args.offline_policy !== undefined) {
+        patch.offlinePolicy = normalizeOfflinePolicy(args.offline_policy);
+      }
+      if (args.enabled !== undefined) patch.enabled = Boolean(args.enabled);
+
+      const res = ctx.routineActions.update(target, patch);
+      if (!res.updated) {
+        return { status: 'error', output: res.error || `Routine not found: ${target}` };
+      }
+      const u = res.updated;
+      return {
+        status: 'completed',
+        output: `Updated routine "${u.name}" (${u.id}) — ${formatRoutineSchedule(u)}, ${u.enabled ? 'active' : 'paused'}, offline policy: ${u.offlinePolicy}, next run: ${new Date(u.nextRunAt).toLocaleString()}.`,
+      };
+    }
+
+    if (name === 'routine_delete') {
+      if (!ctx.routineActions) {
+        return { status: 'error', output: 'Routines are unavailable in this session.' };
+      }
+      const target = String(args.target || args.id || '').trim();
+      if (!target) {
+        return { status: 'error', output: 'Missing target routine ID or name.' };
+      }
+      const res = ctx.routineActions.remove(target);
+      if (!res.deleted) {
+        return { status: 'error', output: `Routine not found: ${target}` };
+      }
+      return {
+        status: 'completed',
+        output: `Deleted routine "${res.deleted.name}" (${res.deleted.id}).`,
+      };
+    }
+
     return { status: 'error', output: `Unknown tool: ${name}` };
   } catch (err) {
     return {
@@ -672,6 +899,7 @@ export async function runLiveOllamaAgentLoop(params: {
   memoryActions?: ToolExecutionContext['memoryActions'];
   webActions?: ToolExecutionContext['webActions'];
   compactContext?: ToolExecutionContext['compactContext'];
+  routineActions?: ToolExecutionContext['routineActions'];
   streamTurn?: typeof streamOllamaWireTurn;
 }): Promise<{
     text: string;
@@ -701,6 +929,7 @@ export async function runLiveOllamaAgentLoop(params: {
     memoryActions,
     webActions,
     compactContext,
+    routineActions,
     streamTurn = streamOllamaWireTurn,
   } = params;
 
@@ -739,6 +968,15 @@ export async function runLiveOllamaAgentLoop(params: {
       if (
         !memoryActions &&
         (fnName === 'memory_read' || fnName === 'memory_write' || fnName === 'memory_delete')
+      ) {
+        return false;
+      }
+      if (
+        !routineActions &&
+        (fnName === 'routine_list' ||
+          fnName === 'routine_create' ||
+          fnName === 'routine_update' ||
+          fnName === 'routine_delete')
       ) {
         return false;
       }
@@ -836,6 +1074,7 @@ export async function runLiveOllamaAgentLoop(params: {
         memoryActions,
         webActions,
         compactContext: wrappedCompactContext,
+        routineActions,
       });
 
       step.status = result.status;
