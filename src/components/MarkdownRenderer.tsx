@@ -7,10 +7,54 @@ import {
   tryParseMarkdownTable,
   type TableAlignment,
 } from '../utils/markdownTables';
+import {
+  parseMarkdownMath,
+  renderMarkdownMathToHtml,
+  splitDisplayMathBlocks,
+} from '../utils/markdownMath';
 
 interface MarkdownRendererProps {
   text: string;
   theme?: 'dark' | 'light';
+}
+
+function MarkdownMath({
+  tex,
+  display,
+  raw,
+}: {
+  tex: string;
+  display: boolean;
+  raw: string;
+}) {
+  const html = renderMarkdownMathToHtml(tex, display);
+  if (!html) {
+    return <span>{raw}</span>;
+  }
+  if (display) {
+    return (
+      <div
+        className="my-3 overflow-x-auto"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
+  return <span dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function renderMathSegments(text: string, keyPrefix: string): React.ReactNode[] {
+  return parseMarkdownMath(text).map((segment, i) => {
+    const key = `${keyPrefix}-${i}`;
+    if (segment.kind === 'text') return <React.Fragment key={key}>{segment.text}</React.Fragment>;
+    return (
+      <MarkdownMath
+        key={key}
+        tex={segment.tex}
+        display={segment.kind === 'display'}
+        raw={segment.raw}
+      />
+    );
+  });
 }
 
 function renderInline(text: string): React.ReactNode[] {
@@ -22,7 +66,7 @@ function renderInline(text: string): React.ReactNode[] {
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > last) {
-      parts.push(text.slice(last, match.index));
+      parts.push(...renderMathSegments(text.slice(last, match.index), `t${key}`));
     }
     const token = match[0];
     if (token.startsWith('`') && token.endsWith('`')) {
@@ -37,13 +81,13 @@ function renderInline(text: string): React.ReactNode[] {
     } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
         <strong key={key++} className="font-semibold text-slate-900 dark:text-white">
-          {token.slice(2, -2)}
+          {renderMathSegments(token.slice(2, -2), `b${key}`)}
         </strong>
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       parts.push(
         <em key={key++} className="italic">
-          {token.slice(1, -1)}
+          {renderMathSegments(token.slice(1, -1), `i${key}`)}
         </em>
       );
     }
@@ -51,7 +95,7 @@ function renderInline(text: string): React.ReactNode[] {
   }
 
   if (last < text.length) {
-    parts.push(text.slice(last));
+    parts.push(...renderMathSegments(text.slice(last), `t${key}`));
   }
   return parts;
 }
@@ -284,80 +328,97 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
           );
         }
 
-        const lines = block.content.split('\n');
-        const elements: React.ReactNode[] = [];
-        let listBuffer: string[] = [];
-        let lIdx = 0;
+        return (
+          <React.Fragment key={idx}>
+            {splitDisplayMathBlocks(block.content).map((region, rIdx) => {
+              if (region.kind === 'display') {
+                return (
+                  <MarkdownMath
+                    key={`d-${rIdx}`}
+                    tex={region.tex}
+                    display
+                    raw={region.raw}
+                  />
+                );
+              }
 
-        const flushList = (keyPrefix: string) => {
-          if (listBuffer.length === 0) return;
-          elements.push(
-            <ul key={`${keyPrefix}-ul`} className="list-disc pl-5 space-y-1">
-              {listBuffer.map((item, li) => (
-                <li key={li}>{renderInline(item)}</li>
-              ))}
-            </ul>
-          );
-          listBuffer = [];
-        };
+              const lines = region.text.split('\n');
+              const elements: React.ReactNode[] = [];
+              let listBuffer: string[] = [];
+              let lIdx = 0;
+              const prefix = `${idx}-${rIdx}`;
 
-        while (lIdx < lines.length) {
-          const trimmed = lines[lIdx].trim();
-          if (!trimmed) {
-            flushList(`${idx}-${lIdx}`);
-            lIdx += 1;
-            continue;
-          }
+              const flushList = (keyPrefix: string) => {
+                if (listBuffer.length === 0) return;
+                elements.push(
+                  <ul key={`${keyPrefix}-ul`} className="list-disc pl-5 space-y-1">
+                    {listBuffer.map((item, li) => (
+                      <li key={li}>{renderInline(item)}</li>
+                    ))}
+                  </ul>
+                );
+                listBuffer = [];
+              };
 
-          if (!/^#{1,3}\s/.test(trimmed)) {
-            const table = tryParseMarkdownTable(lines, lIdx);
-            if (table) {
-              flushList(`${idx}-${lIdx}`);
-              elements.push(
-                <MarkdownTable
-                  key={`table-${lIdx}`}
-                  headers={table.headers}
-                  alignments={table.alignments}
-                  rows={table.rows}
-                />
-              );
-              lIdx = table.endIndex;
-              continue;
-            }
-          }
+              while (lIdx < lines.length) {
+                const trimmed = lines[lIdx].trim();
+                if (!trimmed) {
+                  flushList(`${prefix}-${lIdx}`);
+                  lIdx += 1;
+                  continue;
+                }
 
-          if (trimmed.startsWith('### ')) {
-            flushList(`${idx}-${lIdx}`);
-            elements.push(
-              <h3 key={lIdx} className="text-[15px] font-semibold text-slate-900 dark:text-white pt-1">
-                {renderInline(trimmed.slice(4))}
-              </h3>
-            );
-          } else if (trimmed.startsWith('## ')) {
-            flushList(`${idx}-${lIdx}`);
-            elements.push(
-              <h2 key={lIdx} className="text-[16px] font-semibold text-slate-900 dark:text-white pt-1.5">
-                {renderInline(trimmed.slice(3))}
-              </h2>
-            );
-          } else if (trimmed.startsWith('# ')) {
-            flushList(`${idx}-${lIdx}`);
-            elements.push(
-              <h1 key={lIdx} className="text-[18px] font-semibold text-slate-900 dark:text-white pt-1.5">
-                {renderInline(trimmed.slice(2))}
-              </h1>
-            );
-          } else if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
-            listBuffer.push(trimmed.replace(/^([-*]|\d+\.)\s+/, ''));
-          } else {
-            flushList(`${idx}-${lIdx}`);
-            elements.push(<p key={lIdx}>{renderInline(trimmed)}</p>);
-          }
-          lIdx += 1;
-        }
-        flushList(`${idx}-end`);
+                if (!/^#{1,3}\s/.test(trimmed)) {
+                  const table = tryParseMarkdownTable(lines, lIdx);
+                  if (table) {
+                    flushList(`${prefix}-${lIdx}`);
+                    elements.push(
+                      <MarkdownTable
+                        key={`table-${lIdx}`}
+                        headers={table.headers}
+                        alignments={table.alignments}
+                        rows={table.rows}
+                      />
+                    );
+                    lIdx = table.endIndex;
+                    continue;
+                  }
+                }
 
-        return <React.Fragment key={idx}>{elements}</React.Fragment>;
+                if (trimmed.startsWith('### ')) {
+                  flushList(`${prefix}-${lIdx}`);
+                  elements.push(
+                    <h3 key={lIdx} className="text-[15px] font-semibold text-slate-900 dark:text-white pt-1">
+                      {renderInline(trimmed.slice(4))}
+                    </h3>
+                  );
+                } else if (trimmed.startsWith('## ')) {
+                  flushList(`${prefix}-${lIdx}`);
+                  elements.push(
+                    <h2 key={lIdx} className="text-[16px] font-semibold text-slate-900 dark:text-white pt-1.5">
+                      {renderInline(trimmed.slice(3))}
+                    </h2>
+                  );
+                } else if (trimmed.startsWith('# ')) {
+                  flushList(`${prefix}-${lIdx}`);
+                  elements.push(
+                    <h1 key={lIdx} className="text-[18px] font-semibold text-slate-900 dark:text-white pt-1.5">
+                      {renderInline(trimmed.slice(2))}
+                    </h1>
+                  );
+                } else if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
+                  listBuffer.push(trimmed.replace(/^([-*]|\d+\.)\s+/, ''));
+                } else {
+                  flushList(`${prefix}-${lIdx}`);
+                  elements.push(<p key={lIdx}>{renderInline(trimmed)}</p>);
+                }
+                lIdx += 1;
+              }
+              flushList(`${prefix}-end`);
+              return <React.Fragment key={`t-${rIdx}`}>{elements}</React.Fragment>;
+            })}
+          </React.Fragment>
+        );
       })}
     </div>
   );
