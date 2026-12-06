@@ -183,6 +183,7 @@ export async function resolveModelThinkingSupport(params: {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (transport === 'proxy') {
     headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
   }
 
   try {
@@ -215,7 +216,7 @@ export async function checkOllamaHealth(
   if (transport === 'proxy') {
     try {
       const res = await fetch('/api/ollama/health', {
-        headers: { 'x-ollama-url': cleanEndpoint },
+        headers: { 'x-ollama-url': cleanEndpoint, ...foundryAuthHeaders() },
       });
       const data = await res.json();
       return {
@@ -284,7 +285,10 @@ export async function fetchRunningModels(
   const cleanEndpoint = getCleanEndpoint(endpoint);
   const url = transport === 'proxy' ? '/api/ollama/ps' : `${cleanEndpoint}/api/ps`;
   const headers: Record<string, string> = {};
-  if (transport === 'proxy') headers['x-ollama-url'] = cleanEndpoint;
+  if (transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
+  }
 
   try {
     const res = await fetch(url, { headers });
@@ -368,6 +372,7 @@ export async function generateOllamaEmbeddings(params: {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (transport === 'proxy') {
     headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
   }
 
   const res = await fetch(url, {
@@ -488,6 +493,7 @@ export async function streamOllamaWireTurn(params: {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (settings.transport === 'proxy') {
     headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
   }
 
   const startedAt = performance.now();
@@ -723,6 +729,7 @@ export async function summarizeCompactionWithOllama(params: {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (settings.transport === 'proxy') {
       headers['x-ollama-url'] = cleanEndpoint;
+      Object.assign(headers, foundryAuthHeaders());
     }
 
     const res = await fetch(url, {

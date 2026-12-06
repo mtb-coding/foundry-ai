@@ -19,6 +19,7 @@ import {
 import mermaid from 'mermaid';
 import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
+import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { CodeEditor } from './CodeEditor';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
@@ -69,15 +70,16 @@ const MermaidDiagramView: React.FC<{
         mermaid.initialize({
           startOnLoad: false,
           theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'loose',
+          securityLevel: 'strict',
           fontFamily: 'ui-sans-serif, system-ui, sans-serif',
         });
         const renderId = `foundry-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const result = await mermaid.render(renderId, code.trim());
+        const safeSvg = sanitizeMermaidSvg(result.svg);
         if (!cancelled) {
-          setSvg(result.svg);
+          setSvg(safeSvg);
           setError(null);
-          onSvgReady?.(result.svg);
+          onSvgReady?.(safeSvg);
         }
       } catch (err) {
         if (!cancelled) {
@@ -175,6 +177,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
+      if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       const data = event.data;
       if (!data || data.source !== 'foundry-sandbox') return;
       if (data.type === 'PREVIEW_READY') {
@@ -276,7 +281,11 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       code: artifact.language || 'txt',
     };
     const ext = extMap[artifact.type] || 'txt';
-    const blob = new Blob([artifact.content], { type: 'text/plain;charset=utf-8' });
+    const downloadPayload =
+      artifact.type === 'svg' ? normalizeSvgMarkup(artifact.content) : artifact.content;
+    const blob = new Blob([downloadPayload], {
+      type: artifact.type === 'svg' ? 'image/svg+xml;charset=utf-8' : 'text/plain;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -493,7 +502,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   ref={iframeRef}
                   src="/preview.html"
                   title={artifact.title}
-                  sandbox="allow-scripts allow-same-origin"
+                  sandbox="allow-scripts"
                   className="w-full h-full flex-1 border-0"
                 />
               </div>

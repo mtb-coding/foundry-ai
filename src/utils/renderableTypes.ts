@@ -26,8 +26,8 @@ export function looksLikeCompleteSvg(raw: string): boolean {
 }
 
 /**
- * Strips script tags & inline event handlers and ensures xmlns is present
- * so the SVG can be safely embedded inside an <img src="data:image/svg+xml..."> tag.
+ * Strips script/embed tags, inline event handlers, and unsafe URLs from standalone SVGs
+ * and ensures xmlns is present for safe preview and download.
  */
 export function normalizeSvgMarkup(raw: string): string {
   let svg = raw.trim();
@@ -40,15 +40,35 @@ export function normalizeSvgMarkup(raw: string): string {
     svg = svg.slice(0, endIdx + 6);
   }
 
-  // Strip potentially dangerous scripts / event attributes
+  // Strip potentially dangerous tags, event attributes, and active URLs
   svg = svg
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    .replace(/<(script|foreignobject|iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|foreignobject|iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s((?:xlink:)?href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
+      ''
+    );
 
   if (!/\bxmlns\s*=/.test(svg)) {
     svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
   }
   return svg;
+}
+
+/**
+ * Defensive post-sanitizer for Mermaid-generated SVG output (paired with securityLevel: 'strict').
+ * Preserves Mermaid's safe foreignObject text labels while stripping scripts, event handlers, and active links.
+ */
+export function sanitizeMermaidSvg(raw: string): string {
+  return raw
+    .replace(/<(script|iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s((?:xlink:)?href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
+      ''
+    );
 }
 
 export function svgToDataUrl(raw: string): string {

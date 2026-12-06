@@ -3,7 +3,9 @@ import { Download, Sun, Moon } from 'lucide-react';
 import mermaid from 'mermaid';
 import {
   looksLikeCompleteSvg,
+  normalizeSvgMarkup,
   parseCsvRows,
+  sanitizeMermaidSvg,
   svgToDataUrl,
   type RenderableKind,
 } from '../utils/renderableTypes';
@@ -32,13 +34,13 @@ const MermaidInline: React.FC<{
         mermaid.initialize({
           startOnLoad: false,
           theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'loose',
+          securityLevel: 'strict',
           fontFamily: 'ui-sans-serif, system-ui, sans-serif',
         });
         const id = `foundry-inline-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const res = await mermaid.render(id, code.trim());
         if (!cancelled) {
-          setSvg(res.svg);
+          setSvg(sanitizeMermaidSvg(res.svg));
           setError(null);
         }
       } catch (err) {
@@ -107,7 +109,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
 
     const handleDownloadSvg = (e: React.MouseEvent) => {
       e.stopPropagation();
-      const blob = new Blob([content], { type: 'image/svg+xml;charset=utf-8' });
+      const blob = new Blob([normalizeSvgMarkup(content)], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

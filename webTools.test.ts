@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   fetchPublicUrlAsMarkdown,
   htmlToCleanMarkdown,
+  interleaveSearchResults,
   isBlockedIpAddress,
   parseDuckDuckGoHtmlResults,
   searchWebFree,
@@ -154,29 +155,148 @@ test('fetchPublicUrlAsMarkdown blocks redirect to private IP, rejects binary con
   assert.match(htmlRes.markdown || '', /\[truncated at 500 chars\]/);
 });
 
-test('searchWebFree falls back from DuckDuckGo HTML to Wikipedia OpenSearch when HTML fails', async () => {
+test('interleaveSearchResults balances across providers and deduplicates trailing slashes', () => {
+  const { results, providers } = interleaveSearchResults(
+    [
+      {
+        provider: 'mdn',
+        results: [
+          { title: 'MDN 1', url: 'https://developer.mozilla.org/en-US/docs/Web/API/', snippet: 'Doc 1' },
+          { title: 'MDN 2', url: 'https://developer.mozilla.org/en-US/docs/Web/JS', snippet: 'Doc 2' },
+        ],
+      },
+      {
+        provider: 'stackoverflow',
+        results: [
+          { title: 'SO Dup', url: 'https://developer.mozilla.org/en-US/docs/Web/API#top', snippet: 'Dup' },
+          { title: 'SO 1', url: 'https://stackoverflow.com/questions/123/test', snippet: 'Answer 1' },
+        ],
+      },
+      {
+        provider: 'wikipedia',
+        results: [
+          { title: 'Wiki 1', url: 'https://en.wikipedia.org/wiki/TypeScript', snippet: 'Encyclopedia' },
+        ],
+      },
+    ],
+    4
+  );
+
+  assert.deepEqual(providers, ['mdn', 'stackoverflow', 'wikipedia']);
+  assert.equal(results.length, 4);
+  assert.deepEqual(
+    results.map((r) => r.title),
+    ['MDN 1', 'SO 1', 'Wiki 1', 'MDN 2']
+  );
+});
+
+test('searchWebFree bypasses DuckDuckGo 202 challenge and aggregates multi-provider JSON APIs', async () => {
+  const requestedUrls: string[] = [];
   const mockFetch = (async (input: string | URL) => {
     const url = String(input);
-    if (url.includes('duckduckgo.com')) {
-      return new Response('<html>No results</html>', { status: 200 });
+    requestedUrls.push(url);
+    if (url.includes('html.duckduckgo.com')) {
+      return new Response('<html>Anomaly challenge</html>', { status: 202 });
+    }
+    if (url.includes('api.duckduckgo.com')) {
+      return new Response(JSON.stringify({}), { status: 200 });
+    }
+    if (url.includes('developer.mozilla.org')) {
+      return new Response(
+        JSON.stringify({
+          documents: [
+            { title: 'useEffect', mdn_url: '/en-US/docs/React/useEffect', summary: 'Synchronize with external systems.' },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('api.stackexchange.com')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              item_type: 'question',
+              question_id: 555,
+              title: 'How to clean up &amp; cancel fetch in useEffect?',
+              excerpt: 'Return an <span class="highlight">AbortController</span> cleanup function inside useEffect.',
+              tags: ['reactjs', 'use-effect'],
+              score: 42,
+              answer_count: 3,
+              is_answered: true,
+            },
+          ],
+        }),
+        { status: 200 }
+      );
     }
     if (url.includes('wikipedia.org')) {
       return new Response(
-        JSON.stringify([
-          'typescript',
-          ['TypeScript'],
-          ['Typed superset of JavaScript'],
-          ['https://en.wikipedia.org/wiki/TypeScript'],
-        ]),
-        { status: 200, headers: { 'content-type': 'application/json' } }
+        JSON.stringify({
+          query: {
+            search: [
+              {
+                title: 'React (software)',
+                snippet: 'React provides <span class="searchmatch">useEffect</span> for side effects.',
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('hn.algolia.com')) {
+      return new Response(
+        JSON.stringify({
+          hits: [
+            {
+              objectID: '999',
+              title: 'Deep Dive into React Effects',
+              url: 'https://overreacted.io/a-complete-guide-to-useeffect/',
+              points: 350,
+              num_comments: 95,
+            },
+          ],
+        }),
+        { status: 200 }
       );
     }
     return new Response('', { status: 404 });
   }) as typeof fetch;
 
-  const res = await searchWebFree('typescript', 3, mockFetch);
+  const res = await searchWebFree('react useeffect cleanup', 4, mockFetch);
   assert.equal(res.ok, true);
-  assert.equal(res.provider, 'duckduckgo-wiki-fallback');
-  assert.equal(res.results.length, 1);
-  assert.equal(res.results[0].url, 'https://en.wikipedia.org/wiki/TypeScript');
+  assert.equal(res.results.length, 4);
+  assert.equal(res.provider, 'stackoverflow+wikipedia+hackernews+mdn');
+  // Skips lite.duckduckgo.com immediately when html.duckduckgo.com returns 202
+  assert.equal(requestedUrls.some((u) => u.includes('lite.duckduckgo.com')), false);
+  assert.equal(res.results[0].title, 'How to clean up & cancel fetch in useEffect?');
+  assert.equal(res.results[0].url, 'https://stackoverflow.com/questions/555');
+  assert.match(res.results[0].snippet, /Return an AbortController cleanup function inside useEffect\./);
+  assert.equal(res.results[1].url, 'https://en.wikipedia.org/wiki/React_(software)');
+  assert.equal(res.results[1].snippet, 'React provides useEffect for side effects.');
+  assert.equal(res.results[2].url, 'https://overreacted.io/a-complete-guide-to-useeffect/');
+  assert.equal(res.results[3].url, 'https://developer.mozilla.org/en-US/docs/React/useEffect');
+});
+
+test('searchWebFree returns ok:true with empty results when online with no matches, and ok:false only when offline', async () => {
+  const onlineEmptyFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('html.duckduckgo.com')) {
+      return new Response('', { status: 202 });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  }) as typeof fetch;
+
+  const emptyRes = await searchWebFree('zzzzqqqqxxxx9999nonexistent', 5, onlineEmptyFetch);
+  assert.equal(emptyRes.ok, true);
+  assert.deepEqual(emptyRes.results, []);
+
+  const offlineFetch = (async () => {
+    throw new Error('ENOTFOUND');
+  }) as typeof fetch;
+
+  const offlineRes = await searchWebFree('typescript', 5, offlineFetch);
+  assert.equal(offlineRes.ok, false);
+  assert.match(offlineRes.error || '', /unreachable|unavailable/i);
 });

@@ -406,7 +406,7 @@ You have access to workspace tools: ${toolNames.join(', ')}.
 - Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.
 - Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.${
         webToolsEnabled
-          ? '\n- Use web_search to look up current libraries, error messages, or docs on the web, and fetch_url to read a public documentation page as clean Markdown.'
+          ? '\n- Use web_search to look up current libraries, error messages, docs, or facts (returns titles, URLs, and snippets). When a snippet does not have enough detail or code examples, call fetch_url on the most relevant returned URL (or links inside fetched pages) to browse and read the full page as clean Markdown.'
           : ''
       }${
         compactionToolEnabled

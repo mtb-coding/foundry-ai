@@ -4,6 +4,12 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
 const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 export const TOKEN_PROTECTED_PATHS = new Set([
+  '/api/ollama/health',
+  '/api/ollama/ps',
+  '/api/ollama/show',
+  '/api/ollama/embed',
+  '/api/ollama/embeddings',
+  '/api/ollama/chat',
   '/api/ollama/unload',
   '/api/ollama/delete',
   '/api/ollama/pull',
@@ -18,11 +24,34 @@ export function isLoopbackBindHost(host: string): boolean {
 }
 
 export function requiresFoundryToken(pathname: string): boolean {
-  return (
-    pathname.startsWith('/api/workspace/') ||
-    pathname.startsWith('/api/web/') ||
-    TOKEN_PROTECTED_PATHS.has(pathname)
-  );
+  return pathname.startsWith('/api/');
+}
+
+export function normalizeSafeOllamaBase(rawUrl: string | undefined, defaultUrl = 'http://127.0.0.1:11434'): string | null {
+  const candidate = (rawUrl || defaultUrl).trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host ||
+      host === '0.0.0.0' ||
+      host === '::' ||
+      host === 'metadata.google.internal' ||
+      host.startsWith('169.254.') ||
+      host.startsWith('fe80:')
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 export function parseHostHeader(

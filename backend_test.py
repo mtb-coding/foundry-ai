@@ -11,9 +11,11 @@ from pathlib import Path
 from backend import (
     FOUNDRY_TOKEN,
     FoundryHandler,
+    _fetch_api_json,
     delete_workspace_file,
     html_to_clean_markdown,
     inject_foundry_token,
+    interleave_search_results,
     is_allowed_api_host,
     is_allowed_api_origin,
     is_blocked_ip_address,
@@ -21,6 +23,7 @@ from backend import (
     parse_duckduckgo_html_results,
     requires_foundry_token,
     resolve_contained_path,
+    resolve_safe_write_path,
     tokens_match,
     validate_public_fetch_url,
 )
@@ -81,9 +84,17 @@ class BackendTest(unittest.TestCase):
     def test_normalize_ollama_base_and_containment(self) -> None:
         self.assertEqual(normalize_ollama_base("http://127.0.0.1:11434/"), "http://127.0.0.1:11434")
         self.assertIsNone(normalize_ollama_base("file:///etc/passwd"))
+        self.assertIsNone(normalize_ollama_base("http://169.254.169.254/latest/meta-data/"))
+        self.assertIsNone(normalize_ollama_base("http://user:pass@127.0.0.1:11434"))
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNotNone(resolve_contained_path(tmp, "src/App.tsx"))
             self.assertIsNone(resolve_contained_path(tmp, "../../etc/passwd"))
+            with tempfile.TemporaryDirectory() as outside:
+                link_dir = Path(tmp) / "escaped-dir"
+                link_dir.symlink_to(outside)
+                st, target, _err = resolve_safe_write_path(tmp, "escaped-dir/pwn.txt")
+                self.assertEqual(st, 403)
+                self.assertIsNone(target)
 
     def test_health_ps_stream_and_workspace_exec(self) -> None:
         fake_ollama = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllamaHandler)
@@ -95,9 +106,20 @@ class BackendTest(unittest.TestCase):
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
 
         try:
-            ps_req = urllib.request.Request(
+            unauth_ps = urllib.request.Request(
                 f"http://127.0.0.1:{proxy_port}/api/ollama/ps",
                 headers={"x-ollama-url": f"http://127.0.0.1:{ollama_port}"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as unauth_ctx:
+                urllib.request.urlopen(unauth_ps, timeout=3)
+            self.assertEqual(unauth_ctx.exception.code, 401)
+
+            ps_req = urllib.request.Request(
+                f"http://127.0.0.1:{proxy_port}/api/ollama/ps",
+                headers={
+                    "x-ollama-url": f"http://127.0.0.1:{ollama_port}",
+                    "X-Foundry-Token": FOUNDRY_TOKEN,
+                },
             )
             with urllib.request.urlopen(ps_req, timeout=3) as ps_res:
                 ps_data = json.loads(ps_res.read().decode("utf-8"))
@@ -109,6 +131,7 @@ class BackendTest(unittest.TestCase):
                 headers={
                     "Content-Type": "application/json",
                     "x-ollama-url": f"http://127.0.0.1:{ollama_port}",
+                    "X-Foundry-Token": FOUNDRY_TOKEN,
                 },
                 method="POST",
             )
@@ -383,6 +406,61 @@ class BackendTest(unittest.TestCase):
         finally:
             proxy.shutdown()
             proxy.server_close()
+
+    def test_interleave_search_results_and_gzip_json(self) -> None:
+        import gzip
+
+        results, providers = interleave_search_results(
+            [
+                (
+                    "mdn",
+                    [
+                        {"title": "MDN 1", "url": "https://developer.mozilla.org/en-US/docs/Web/", "snippet": "Web docs"},
+                        {"title": "MDN 2", "url": "https://developer.mozilla.org/en-US/docs/JS", "snippet": "JS docs"},
+                    ],
+                ),
+                (
+                    "stackoverflow",
+                    [
+                        {"title": "Dup", "url": "https://developer.mozilla.org/en-US/docs/Web#top", "snippet": "Dup"},
+                        {"title": "SO 1", "url": "https://stackoverflow.com/questions/42/test", "snippet": "Answer"},
+                    ],
+                ),
+                (
+                    "wikipedia",
+                    [
+                        {"title": "Wiki 1", "url": "https://en.wikipedia.org/wiki/Python", "snippet": "Lang"},
+                    ],
+                ),
+            ],
+            4,
+        )
+        self.assertEqual(providers, ["mdn", "stackoverflow", "wikipedia"])
+        self.assertEqual([r["title"] for r in results], ["MDN 1", "SO 1", "Wiki 1", "MDN 2"])
+
+        class GzipJsonHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                payload = gzip.compress(json.dumps({"items": [{"title": "ok"}]}).encode("utf-8"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), GzipJsonHandler)
+        srv_port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            ok, data = _fetch_api_json(f"http://127.0.0.1:{srv_port}/search")
+            self.assertTrue(ok)
+            self.assertEqual(data, {"items": [{"title": "ok"}]})
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

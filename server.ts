@@ -13,9 +13,10 @@ import {
   isAllowedApiHost,
   isAllowedApiOrigin,
   isLoopbackBindHost,
+  normalizeSafeOllamaBase,
   tokensMatch,
 } from './localSecurity';
-import { deleteWorkspaceFile } from './workspacePaths';
+import { deleteWorkspaceFile, resolveSafeWritePath } from './workspacePaths';
 import { fetchPublicUrlAsMarkdown, searchWebFree } from './webTools';
 
 const execAsync = promisify(exec);
@@ -45,34 +46,12 @@ const BINARY_EXTS = new Set([
 ]);
 
 function normalizeOllamaBase(rawUrl: string | undefined): string | null {
-  const candidate = (rawUrl || DEFAULT_OLLAMA_URL).trim().replace(/\/+$/, '');
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
-function resolveContainedPath(rootDir: string, relPath: string): string | null {
-  const resolvedRoot = path.resolve(rootDir);
-  const cleanRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const resolvedTarget = path.resolve(resolvedRoot, cleanRel);
-  if (
-    resolvedTarget !== resolvedRoot &&
-    !resolvedTarget.startsWith(resolvedRoot + path.sep)
-  ) {
-    return null;
-  }
-  return resolvedTarget;
+  return normalizeSafeOllamaBase(rawUrl, DEFAULT_OLLAMA_URL);
 }
 
 function scanDirectoryFiles(rootDir: string, maxFiles = 400): Record<string, string> {
   const out: Record<string, string> = {};
-  const resolvedRoot = path.resolve(rootDir);
+  const resolvedRoot = fs.realpathSync(path.resolve(rootDir));
 
   const walk = (dir: string) => {
     if (Object.keys(out).length >= maxFiles) return;
@@ -86,6 +65,7 @@ function scanDirectoryFiles(rootDir: string, maxFiles = 400): Record<string, str
     for (const entry of entries) {
       if (Object.keys(out).length >= maxFiles) break;
       if (IGNORED_DIRS.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) continue;
 
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -123,6 +103,15 @@ async function startServer() {
 
   app.use((req, res, next) => {
     if (!req.path.startsWith('/api')) {
+      // Allow opaque-origin (sandbox="allow-scripts") preview iframe to load static JS/CSS/font assets,
+      // while never setting CORS headers on index.html or /api/* (which hold or check FOUNDRY_TOKEN).
+      const isHtmlDoc =
+        req.path === '/' ||
+        req.path === '/index.html' ||
+        req.path === '/preview.html';
+      if (!isHtmlDoc && req.headers.origin === 'null') {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+      }
       next();
       return;
     }
@@ -133,6 +122,10 @@ async function startServer() {
     }
     if (!isAllowedApiOrigin(req.headers.origin, listenPort)) {
       res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    if (!tokensMatch(req.header('x-foundry-token'), FOUNDRY_TOKEN)) {
+      res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     next();
@@ -399,18 +392,14 @@ async function startServer() {
     const directory = String(req.body?.directory || '').trim();
     const relPath = String(req.body?.path || '').trim();
     const content = String(req.body?.content ?? '');
-    if (!directory || !relPath) {
-      res.status(400).json({ ok: false, error: 'directory and path are required.' });
-      return;
-    }
-    const target = resolveContainedPath(directory, relPath);
-    if (!target) {
-      res.status(403).json({ ok: false, error: 'Path escapes bound workspace directory.' });
+    const safe = resolveSafeWritePath(directory, relPath);
+    if (!safe.ok) {
+      res.status(safe.status).json({ ok: false, error: safe.error });
       return;
     }
     try {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, content, 'utf-8');
+      fs.mkdirSync(path.dirname(safe.target), { recursive: true });
+      fs.writeFileSync(safe.target, content, 'utf-8');
       res.json({ ok: true, path: relPath });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Write failed' });
@@ -441,10 +430,10 @@ async function startServer() {
       if (!cwd || !fs.existsSync(cwd)) {
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-exec-'));
         for (const [rel, content] of Object.entries(files)) {
-          const target = resolveContainedPath(tempDir, rel);
-          if (target) {
-            fs.mkdirSync(path.dirname(target), { recursive: true });
-            fs.writeFileSync(target, String(content), 'utf-8');
+          const safe = resolveSafeWritePath(tempDir, rel);
+          if (safe.ok) {
+            fs.mkdirSync(path.dirname(safe.target), { recursive: true });
+            fs.writeFileSync(safe.target, String(content), 'utf-8');
           }
         }
         cwd = tempDir;

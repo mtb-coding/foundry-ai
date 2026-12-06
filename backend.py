@@ -9,6 +9,7 @@ Usage:
 
 from __future__ import annotations
 
+import gzip
 import hmac
 import html as html_mod
 import ipaddress
@@ -26,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,10 +41,17 @@ FOUNDRY_TOKEN = secrets.token_hex(32)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1"}
 LOOPBACK_BIND_HOSTS = {"127.0.0.1", "localhost", "::1"}
 TOKEN_PROTECTED_PATHS = {
+    "/api/ollama/health",
+    "/api/ollama/ps",
+    "/api/ollama/show",
+    "/api/ollama/embed",
+    "/api/ollama/embeddings",
+    "/api/ollama/chat",
     "/api/ollama/unload",
     "/api/ollama/delete",
     "/api/ollama/pull",
 }
+MAX_REQUEST_BODY_BYTES = 50 * 1024 * 1024
 
 IGNORED_DIRS = {
     "node_modules",
@@ -82,11 +91,7 @@ def is_loopback_bind_host(host: str) -> bool:
 
 
 def requires_foundry_token(pathname: str) -> bool:
-    return (
-        pathname.startswith("/api/workspace/")
-        or pathname.startswith("/api/web/")
-        or pathname in TOKEN_PROTECTED_PATHS
-    )
+    return pathname.startswith("/api/")
 
 
 def parse_host_header(host_header: str | None) -> tuple[str, str | None] | None:
@@ -166,18 +171,82 @@ def normalize_ollama_base(raw_url: str | None) -> str | None:
         parsed = urllib.parse.urlparse(candidate)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return None
+        if parsed.username or parsed.password:
+            return None
+        host = (parsed.hostname or "").strip().lower().strip("[]")
+        if (
+            not host
+            or host in ("0.0.0.0", "::", "metadata.google.internal")
+            or host.startswith("169.254.")
+            or host.startswith("fe80:")
+        ):
+            return None
         return f"{parsed.scheme}://{parsed.netloc}"
     except Exception:
         return None
 
 
 def resolve_contained_path(root_dir: str, rel_path: str) -> Path | None:
-    root = Path(root_dir).resolve()
+    if is_unsafe_relative_path(rel_path):
+        return None
+    root = Path(os.path.realpath(root_dir))
     clean_rel = rel_path.replace("\\", "/").lstrip("/")
     target = (root / clean_rel).resolve()
     if target != root and root not in target.parents:
         return None
     return target
+
+
+def resolve_safe_write_path(directory: str, rel_path: str) -> tuple[int, Path | None, str | None]:
+    dir_name = (directory or "").strip()
+    rel = (rel_path or "").strip()
+    if not dir_name or not rel:
+        return HTTPStatus.BAD_REQUEST, None, "directory and path are required."
+    if is_unsafe_relative_path(rel):
+        return HTTPStatus.FORBIDDEN, None, "Path escapes bound workspace directory."
+
+    try:
+        resolved_root = Path(os.path.realpath(dir_name))
+    except OSError:
+        return HTTPStatus.NOT_FOUND, None, "Directory not found."
+    if not resolved_root.is_dir():
+        return HTTPStatus.NOT_FOUND, None, "Directory not found."
+
+    clean_rel = rel.replace("\\", "/").lstrip("/")
+    segments = [s for s in clean_rel.split("/") if s and s != "."]
+    if not segments:
+        return HTTPStatus.FORBIDDEN, None, "Cannot write to the workspace root."
+
+    joined = Path(os.path.abspath(str(resolved_root / clean_rel)))
+    if joined == resolved_root or resolved_root not in joined.parents:
+        return HTTPStatus.FORBIDDEN, None, "Path escapes bound workspace directory."
+
+    current = resolved_root
+    for idx, seg in enumerate(segments):
+        current = current / seg
+        try:
+            lst = current.lstat()
+        except FileNotFoundError:
+            break
+        except OSError:
+            return HTTPStatus.FORBIDDEN, None, "Path escapes bound workspace directory."
+
+        import stat as stat_mod
+
+        if stat_mod.S_ISLNK(lst.st_mode):
+            try:
+                real = Path(os.path.realpath(current))
+            except OSError:
+                return HTTPStatus.FORBIDDEN, None, "Path escapes bound workspace directory."
+            if real == resolved_root or resolved_root not in real.parents:
+                return HTTPStatus.FORBIDDEN, None, "Path escapes bound workspace directory."
+            if idx == len(segments) - 1:
+                return HTTPStatus.FORBIDDEN, None, "Cannot overwrite symbolic links."
+        elif idx == len(segments) - 1 and stat_mod.S_ISDIR(lst.st_mode):
+            return HTTPStatus.BAD_REQUEST, None, "Target path is a directory."
+
+    return HTTPStatus.OK, joined, None
+
 
 def is_unsafe_relative_path(rel_path: str) -> bool:
     raw = rel_path.strip()
@@ -254,15 +323,17 @@ def delete_workspace_file(directory: str, rel_path: str) -> tuple[int, dict]:
 
 def scan_directory_files(root_dir: str, max_files: int = 400) -> dict[str, str]:
     files: dict[str, str] = {}
-    root = Path(root_dir).resolve()
+    root = Path(os.path.realpath(root_dir))
 
-    for current_dir, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
+    for current_dir, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [
+            d for d in dirnames if d not in IGNORED_DIRS and not (Path(current_dir) / d).is_symlink()
+        ]
         for fname in filenames:
             if len(files) >= max_files:
                 return files
             fpath = Path(current_dir) / fname
-            if fpath.suffix.lower() in BINARY_EXTS:
+            if fpath.is_symlink() or fpath.suffix.lower() in BINARY_EXTS:
                 continue
             try:
                 if fpath.stat().st_size > 512 * 1024:
@@ -275,6 +346,7 @@ def scan_directory_files(root_dir: str, max_files: int = 400) -> dict[str, str]:
 
 
 WEB_USER_AGENT = "Mozilla/5.0 (compatible; FoundryLocalStudio/1.0; +https://localhost) AppleWebKit/537.36"
+WEB_API_USER_AGENT = "FoundryLocalStudio/1.0 (https://localhost; local coding assistant)"
 WEB_MAX_BYTES = 1_500_000
 WEB_MAX_REDIRECTS = 3
 
@@ -611,6 +683,268 @@ def parse_duckduckgo_html_results(raw_html: str, max_results: int = 6) -> list[d
     return results
 
 
+def _normalize_url_for_dedup(raw_url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(raw_url)
+        pathname = parsed.path.rstrip("/") if len(parsed.path) > 1 else parsed.path
+        host = (parsed.hostname or "").lower()
+        port = f":{parsed.port}" if parsed.port else ""
+        query = f"?{parsed.query}" if parsed.query else ""
+        return f"{parsed.scheme}://{host}{port}{pathname}{query}"
+    except Exception:
+        return raw_url
+
+
+def interleave_search_results(buckets: list[tuple[str, list[dict]]], limit: int) -> tuple[list[dict], list[str]]:
+    results: list[dict] = []
+    seen: set[str] = set()
+    used_providers: list[str] = []
+    cursors = [0 for _ in buckets]
+
+    progressed = True
+    while len(results) < limit and progressed:
+        progressed = False
+        for idx, (provider, items) in enumerate(buckets):
+            if len(results) >= limit:
+                break
+            while cursors[idx] < len(items):
+                cand = items[cursors[idx]]
+                cursors[idx] += 1
+                safe_url = _resolve_safe_http_url(str(cand.get("url") or ""))
+                title = str(cand.get("title") or "").strip()
+                if not safe_url or not title:
+                    continue
+                key = _normalize_url_for_dedup(safe_url)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if provider not in used_providers:
+                    used_providers.append(provider)
+                results.append(
+                    {
+                        "title": title,
+                        "url": safe_url,
+                        "snippet": str(cand.get("snippet") or "").strip(),
+                    }
+                )
+                progressed = True
+                break
+
+    return results, used_providers
+
+
+def _fetch_api_json(url: str, timeout: float = 5.5) -> tuple[bool, object]:
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": WEB_API_USER_AGENT,
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            if res.status != 200:
+                return False, None
+            raw = res.read(WEB_MAX_BYTES)
+            encoding = (res.headers.get("Content-Encoding") or "").lower()
+            if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+                raw = gzip.decompress(raw)
+            return True, json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return False, None
+
+
+def _search_ddg_instant(encoded: str, query: str, limit: int) -> tuple[str, bool, list[dict]]:
+    ok, data = _fetch_api_json(
+        f"https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1"
+    )
+    if not ok or not isinstance(data, dict):
+        return ("duckduckgo-instant", False, [])
+    results: list[dict] = []
+    if data.get("AbstractText") and data.get("AbstractURL"):
+        safe = _resolve_safe_http_url(str(data["AbstractURL"]))
+        if safe:
+            results.append(
+                {
+                    "title": _strip_html_tags(str(data.get("Heading") or query)),
+                    "url": safe,
+                    "snippet": _strip_html_tags(str(data["AbstractText"])),
+                }
+            )
+    flat_topics: list[dict] = []
+    for topic in data.get("RelatedTopics") or []:
+        if isinstance(topic, dict) and isinstance(topic.get("Topics"), list):
+            flat_topics.extend(t for t in topic["Topics"] if isinstance(t, dict))
+        elif isinstance(topic, dict):
+            flat_topics.append(topic)
+    for topic in flat_topics:
+        if len(results) >= limit:
+            break
+        if topic.get("FirstURL") and topic.get("Text"):
+            safe = _resolve_safe_http_url(str(topic["FirstURL"]))
+            if safe:
+                text = _strip_html_tags(str(topic["Text"]))
+                results.append(
+                    {
+                        "title": text.split(" - ")[0][:90],
+                        "url": safe,
+                        "snippet": text,
+                    }
+                )
+    return ("duckduckgo-instant", True, results)
+
+
+def _search_mdn_docs(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    size = min(limit, 4)
+    ok, data = _fetch_api_json(f"https://developer.mozilla.org/api/v1/search?q={encoded}&size={size}")
+    if not ok or not isinstance(data, dict):
+        return ("mdn", False, [])
+    results: list[dict] = []
+    for doc in data.get("documents") or []:
+        if len(results) >= size or not isinstance(doc, dict):
+            continue
+        title = str(doc.get("title") or "").strip()
+        mdn_url = str(doc.get("mdn_url") or "").strip()
+        if not title or not mdn_url:
+            continue
+        safe = _resolve_safe_http_url(mdn_url, "https://developer.mozilla.org")
+        if not safe:
+            continue
+        results.append(
+            {
+                "title": f"{_strip_html_tags(title)} — MDN Web Docs",
+                "url": safe,
+                "snippet": _strip_html_tags(str(doc.get("summary") or "")),
+            }
+        )
+    return ("mdn", True, results)
+
+
+def _search_stackoverflow(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    page_size = min(limit, 5)
+    ok, data = _fetch_api_json(
+        f"https://api.stackexchange.com/2.3/search/excerpts?order=desc&sort=relevance&q={encoded}&site=stackoverflow&pagesize={page_size}"
+    )
+    if not ok or not isinstance(data, dict):
+        return ("stackoverflow", False, [])
+    results: list[dict] = []
+    for item in data.get("items") or []:
+        if len(results) >= page_size or not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        link = str(item.get("link") or "").strip()
+        if not link:
+            if item.get("item_type") == "answer" and item.get("answer_id"):
+                link = f"https://stackoverflow.com/a/{item['answer_id']}"
+            elif item.get("question_id"):
+                link = f"https://stackoverflow.com/questions/{item['question_id']}"
+        safe = _resolve_safe_http_url(link)
+        if not safe:
+            continue
+        meta = ["Stack Overflow"]
+        if item.get("is_answered"):
+            meta.append("Answered")
+        if isinstance(item.get("score"), int):
+            meta.append(f"{item['score']} votes")
+        if isinstance(item.get("answer_count"), int):
+            cnt = item["answer_count"]
+            meta.append(f"{cnt} {'answer' if cnt == 1 else 'answers'}")
+        tags = item.get("tags")
+        if isinstance(tags, list) and tags:
+            meta.append("Tags: " + ", ".join(str(t) for t in tags[:4]))
+        raw_excerpt = str(item.get("excerpt") or "")
+        clean_excerpt = re.sub(r"\s+", " ", html_mod.unescape(_strip_html_tags(raw_excerpt))).strip()[:260]
+        snippet = f"{clean_excerpt} ({' · '.join(meta)})" if clean_excerpt else " · ".join(meta)
+        results.append(
+            {
+                "title": html_mod.unescape(_strip_html_tags(title)),
+                "url": safe,
+                "snippet": snippet,
+            }
+        )
+    return ("stackoverflow", True, results)
+
+
+def _search_wikipedia_full_text(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    sr_limit = min(limit, 5)
+    ok, data = _fetch_api_json(
+        f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={encoded}&srlimit={sr_limit}&utf8=1&format=json"
+    )
+    if not ok or data is None:
+        return ("wikipedia", False, [])
+    results: list[dict] = []
+    if isinstance(data, list) and len(data) >= 4:
+        for title, desc, link in zip(data[1], data[2], data[3]):
+            if len(results) >= sr_limit:
+                break
+            safe = _resolve_safe_http_url(str(link))
+            if safe and title:
+                results.append(
+                    {
+                        "title": _strip_html_tags(str(title)),
+                        "url": safe,
+                        "snippet": _strip_html_tags(str(desc) or f"Wikipedia article for {title}"),
+                    }
+                )
+    elif isinstance(data, dict):
+        entries = (data.get("query") or {}).get("search") or []
+        for entry in entries:
+            if len(results) >= sr_limit or not isinstance(entry, dict):
+                continue
+            title = str(entry.get("title") or "").strip()
+            if not title:
+                continue
+            slug = urllib.parse.quote(title.replace(" ", "_"))
+            safe = _resolve_safe_http_url(f"https://en.wikipedia.org/wiki/{slug}")
+            if not safe:
+                continue
+            results.append(
+                {
+                    "title": _strip_html_tags(title),
+                    "url": safe,
+                    "snippet": _strip_html_tags(str(entry.get("snippet") or f"Wikipedia article for {title}")),
+                }
+            )
+    return ("wikipedia", True, results)
+
+
+def _search_hackernews(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    hits_per_page = min(limit, 5)
+    ok, data = _fetch_api_json(
+        f"https://hn.algolia.com/api/v1/search?query={encoded}&tags=story&hitsPerPage={hits_per_page}"
+    )
+    if not ok or not isinstance(data, dict):
+        return ("hackernews", False, [])
+    results: list[dict] = []
+    for hit in data.get("hits") or []:
+        if len(results) >= hits_per_page or not isinstance(hit, dict):
+            continue
+        title = str(hit.get("title") or "").strip()
+        if not title:
+            continue
+        obj_id = hit.get("objectID")
+        fallback_url = f"https://news.ycombinator.com/item?id={urllib.parse.quote(str(obj_id))}" if obj_id else ""
+        safe = _resolve_safe_http_url(str(hit.get("url") or fallback_url))
+        if not safe:
+            continue
+        meta = ["Hacker News"]
+        if isinstance(hit.get("points"), int):
+            meta.append(f"{hit['points']} points")
+        if isinstance(hit.get("num_comments"), int):
+            meta.append(f"{hit['num_comments']} comments")
+        excerpt = _strip_html_tags(str(hit.get("story_text") or ""))[:180]
+        results.append(
+            {
+                "title": _strip_html_tags(title),
+                "url": safe,
+                "snippet": f"{excerpt} ({' · '.join(meta)})" if excerpt else " · ".join(meta),
+            }
+        )
+    return ("hackernews", True, results)
+
+
 def search_web_free(raw_query: str, max_results: int = 6) -> dict:
     query = (raw_query or "").strip()
     limit = max(1, min(10, int(max_results or 6)))
@@ -618,10 +952,13 @@ def search_web_free(raw_query: str, max_results: int = 6) -> dict:
         return {"ok": False, "query": "", "results": [], "error": "Search query is required."}
 
     encoded = urllib.parse.quote_plus(query)
-    for provider, url in (
-        ("duckduckgo-html", f"https://html.duckduckgo.com/html/?q={encoded}"),
-        ("duckduckgo-lite", f"https://lite.duckduckgo.com/lite/?q={encoded}"),
+    ddg_challenged = False
+    for provider, url, timeout in (
+        ("duckduckgo-html", f"https://html.duckduckgo.com/html/?q={encoded}", 3.5),
+        ("duckduckgo-lite", f"https://lite.duckduckgo.com/lite/?q={encoded}", 3.0),
     ):
+        if ddg_challenged:
+            break
         try:
             req = urllib.request.Request(
                 url,
@@ -631,80 +968,44 @@ def search_web_free(raw_query: str, max_results: int = 6) -> dict:
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
-            with urllib.request.urlopen(req, timeout=10.0) as res:
-                raw_html = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
-                parsed = parse_duckduckgo_html_results(raw_html, limit)
-                if parsed:
-                    return {"ok": True, "query": query, "provider": provider, "results": parsed}
+            with urllib.request.urlopen(req, timeout=timeout) as res:
+                if res.status == 202:
+                    ddg_challenged = True
+                    break
+                if res.status == 200:
+                    raw_html = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
+                    parsed = parse_duckduckgo_html_results(raw_html, limit)
+                    if parsed:
+                        return {"ok": True, "query": query, "provider": provider, "results": parsed}
         except Exception:
             continue
 
-    fallback: list[dict] = []
-    seen: set[str] = set()
-    try:
-        req = urllib.request.Request(
-            f"https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1",
-            headers={"User-Agent": WEB_USER_AGENT},
-        )
-        with urllib.request.urlopen(req, timeout=6.0) as res:
-            data = json.loads(res.read().decode("utf-8", errors="replace"))
-            if data.get("AbstractText") and data.get("AbstractURL"):
-                safe = _resolve_safe_http_url(data["AbstractURL"])
-                if safe:
-                    seen.add(safe)
-                    fallback.append(
-                        {"title": data.get("Heading") or query, "url": safe, "snippet": data["AbstractText"]}
-                    )
-            for topic in data.get("RelatedTopics") or []:
-                if len(fallback) >= limit:
-                    break
-                if isinstance(topic, dict) and topic.get("FirstURL") and topic.get("Text"):
-                    safe = _resolve_safe_http_url(topic["FirstURL"])
-                    if safe and safe not in seen:
-                        seen.add(safe)
-                        fallback.append(
-                            {
-                                "title": str(topic["Text"]).split(" - ")[0][:90],
-                                "url": safe,
-                                "snippet": str(topic["Text"]),
-                            }
-                        )
-    except Exception:
-        pass
+    # Parallel aggregation across verified free zero-key official JSON APIs
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        futures = [
+            executor.submit(_search_ddg_instant, encoded, query, limit),
+            executor.submit(_search_stackoverflow, encoded, limit),
+            executor.submit(_search_wikipedia_full_text, encoded, limit),
+            executor.submit(_search_hackernews, encoded, limit),
+            executor.submit(_search_mdn_docs, encoded, limit),
+        ]
+        bucket_outcomes = [f.result() for f in futures]
 
-    if len(fallback) < limit:
-        try:
-            req = urllib.request.Request(
-                f"https://en.wikipedia.org/w/api.php?action=opensearch&search={encoded}&limit={limit}&namespace=0&format=json",
-                headers={"User-Agent": WEB_USER_AGENT},
-            )
-            with urllib.request.urlopen(req, timeout=6.0) as res:
-                data = json.loads(res.read().decode("utf-8", errors="replace"))
-                if isinstance(data, list) and len(data) >= 4:
-                    titles, descs, urls = data[1], data[2], data[3]
-                    for title, desc, link in zip(titles, descs, urls):
-                        if len(fallback) >= limit:
-                            break
-                        safe = _resolve_safe_http_url(str(link))
-                        if safe and safe not in seen:
-                            seen.add(safe)
-                            fallback.append(
-                                {
-                                    "title": str(title),
-                                    "url": safe,
-                                    "snippet": str(desc) or f"Wikipedia article for {title}",
-                                }
-                            )
-        except Exception:
-            pass
+    any_provider_succeeded = any(ok for _name, ok, _items in bucket_outcomes)
+    results, providers = interleave_search_results(
+        [(name, items) for name, _ok, items in bucket_outcomes],
+        limit,
+    )
 
-    if fallback:
-        return {"ok": True, "query": query, "provider": "duckduckgo-wiki-fallback", "results": fallback}
+    if results:
+        return {"ok": True, "query": query, "provider": "+".join(providers), "results": results}
+    if any_provider_succeeded:
+        return {"ok": True, "query": query, "provider": "multi-search", "results": []}
     return {
         "ok": False,
         "query": query,
         "results": [],
-        "error": "No web search results found or search providers are unreachable offline.",
+        "error": "Search providers are unreachable offline or temporarily unavailable.",
     }
 
 
@@ -723,17 +1024,31 @@ class FoundryHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        raw = self.rfile.read(length) if length > 0 else b"{}"
+    def _read_raw_body(self) -> bytes | None:
         try:
-            return json.loads(raw.decode("utf-8"))
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length header"})
+            return None
+        if length < 0:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length header"})
+            return None
+        if length > MAX_REQUEST_BODY_BYTES:
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request payload too large"})
+            return None
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _read_json_body(self) -> dict | None:
+        raw = self._read_raw_body()
+        if raw is None:
+            return None
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
         except Exception:
             return {}
-
-    def _read_raw_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        return self.rfile.read(length) if length > 0 else b""
 
     def _get_ollama_base(self) -> str | None:
         parsed = urllib.parse.urlparse(self.path)
@@ -869,6 +1184,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Ollama URL"})
             return
         payload = self._read_json_body()
+        if payload is None:
+            return
         req = urllib.request.Request(
             f"{base}/api/generate",
             data=json.dumps({"model": payload.get("model"), "keep_alive": 0}).encode("utf-8"),
@@ -893,6 +1210,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
             return
 
         body = self._read_raw_body()
+        if body is None:
+            return
         req = urllib.request.Request(
             f"{base}{upstream_path}",
             data=body,
@@ -924,6 +1243,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
             return
 
         body = self._read_raw_body()
+        if body is None:
+            return
         req = urllib.request.Request(
             f"{base}{upstream_path}",
             data=body,
@@ -959,6 +1280,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _handle_workspace_bind(self) -> None:
         data = self._read_json_body()
+        if data is None:
+            return
         raw_dir = str(data.get("directory") or "").strip()
         if not raw_dir:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Directory path is required."})
@@ -972,15 +1295,14 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _handle_workspace_write(self) -> None:
         data = self._read_json_body()
+        if data is None:
+            return
         directory = str(data.get("directory") or "").strip()
         rel_path = str(data.get("path") or "").strip()
         content = str(data.get("content") if data.get("content") is not None else "")
-        if not directory or not rel_path:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "directory and path are required."})
-            return
-        target = resolve_contained_path(directory, rel_path)
-        if not target:
-            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Path escapes bound workspace directory."})
+        status, target, err_msg = resolve_safe_write_path(directory, rel_path)
+        if target is None:
+            self._send_json(status, {"ok": False, "error": err_msg or "Write denied."})
             return
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -991,6 +1313,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _handle_workspace_delete(self) -> None:
         data = self._read_json_body()
+        if data is None:
+            return
         directory = str(data.get("directory") or "").strip()
         rel_path = str(data.get("path") or "").strip()
         status, body = delete_workspace_file(directory, rel_path)
@@ -998,6 +1322,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _handle_workspace_exec(self) -> None:
         data = self._read_json_body()
+        if data is None:
+            return
         command = str(data.get("command") or "").strip()
         directory = str(data.get("directory") or "").strip()
         files = data.get("files") or {}
@@ -1014,8 +1340,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
         with tempfile.TemporaryDirectory(prefix="foundry-exec-") as tmp_dir:
             if isinstance(files, dict):
                 for rel, content in files.items():
-                    target = resolve_contained_path(tmp_dir, str(rel))
-                    if target:
+                    _st, target, _err = resolve_safe_write_path(tmp_dir, str(rel))
+                    if target is not None:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_text(str(content), encoding="utf-8")
             self._run_subprocess(command, tmp_dir)
@@ -1045,6 +1371,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _handle_web_fetch(self) -> None:
         data = self._read_json_body()
+        if data is None:
+            return
         raw_url = str(data.get("url") or "").strip()
         max_chars = int(data.get("maxChars") or 14000)
         result = fetch_public_url_as_markdown(raw_url, max_chars)
@@ -1052,6 +1380,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
     def _handle_web_search(self) -> None:
         data = self._read_json_body()
+        if data is None:
+            return
         query = str(data.get("query") or "").strip()
         max_results = int(data.get("maxResults") or 6)
         result = search_web_free(query, max_results)
@@ -1065,21 +1395,25 @@ class FoundryHandler(BaseHTTPRequestHandler):
             )
             return
 
+        dist_root = Path(os.path.realpath(DIST_DIR))
         clean = req_path.lstrip("/") or "index.html"
-        target = (DIST_DIR / clean).resolve()
+        target = Path(os.path.realpath(dist_root / clean))
 
-        if not str(target).startswith(str(DIST_DIR.resolve())) or not target.is_file():
-            target = DIST_DIR / "index.html"
+        if (target != dist_root and dist_root not in target.parents) or not target.is_file():
+            target = dist_root / "index.html"
 
         ext = target.suffix.lower()
         mime = MIME_OVERRIDES.get(ext) or mimetypes.guess_type(str(target))[0]
         content = target.read_bytes()
-        if target.name == "index.html":
+        is_index = target.name == "index.html"
+        if is_index:
             content = inject_foundry_token(content.decode("utf-8")).encode("utf-8")
             mime = "text/html; charset=utf-8"
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(content)))
+        if not is_index and target.name != "preview.html" and self.headers.get("Origin") == "null":
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(content)
 

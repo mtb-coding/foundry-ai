@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { deleteWorkspaceFile, isUnsafeRelativePath } from './workspacePaths';
+import { deleteWorkspaceFile, isUnsafeRelativePath, resolveSafeWritePath } from './workspacePaths';
 
 function makeWorkspace(): { root: string; cleanup: () => void } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-del-'));
@@ -117,3 +117,34 @@ test('deleteWorkspaceFile refuses to delete directories', () => {
     cleanup();
   }
 });
+
+test('resolveSafeWritePath allows contained writes and blocks symlink escapes', () => {
+  const { root, cleanup } = makeWorkspace();
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-outside-'));
+  try {
+    const okRes = resolveSafeWritePath(root, 'src/nested/app.ts');
+    assert.equal(okRes.ok, true);
+
+    const traversal = resolveSafeWritePath(root, '../escape.txt');
+    assert.equal(traversal.ok, false);
+    if (!traversal.ok) assert.equal(traversal.status, 403);
+
+    // Symlinked directory pointing outside workspace
+    fs.symlinkSync(outsideDir, path.join(root, 'linked-dir'));
+    const dirEscape = resolveSafeWritePath(root, 'linked-dir/pwn.txt');
+    assert.equal(dirEscape.ok, false);
+    if (!dirEscape.ok) assert.equal(dirEscape.status, 403);
+
+    // Symlinked leaf file pointing outside workspace
+    const outsideFile = path.join(outsideDir, 'target.txt');
+    fs.writeFileSync(outsideFile, 'safe');
+    fs.symlinkSync(outsideFile, path.join(root, 'linked-file.txt'));
+    const fileEscape = resolveSafeWritePath(root, 'linked-file.txt');
+    assert.equal(fileEscape.ok, false);
+    if (!fileEscape.ok) assert.equal(fileEscape.status, 403);
+  } finally {
+    cleanup();
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+

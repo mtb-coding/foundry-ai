@@ -6,11 +6,12 @@ import {
   isAllowedApiHost,
   isAllowedApiOrigin,
   isLoopbackBindHost,
+  normalizeSafeOllamaBase,
   requiresFoundryToken,
   tokensMatch,
 } from './localSecurity';
 
-test('loopback bind hosts and token-protected routes', () => {
+test('loopback bind hosts, token-protected routes, and safe Ollama base URLs', () => {
   assert.equal(isLoopbackBindHost('127.0.0.1'), true);
   assert.equal(isLoopbackBindHost('localhost'), true);
   assert.equal(isLoopbackBindHost('::1'), true);
@@ -22,11 +23,19 @@ test('loopback bind hosts and token-protected routes', () => {
   assert.equal(requiresFoundryToken('/api/ollama/pull'), true);
   assert.equal(requiresFoundryToken('/api/ollama/delete'), true);
   assert.equal(requiresFoundryToken('/api/ollama/unload'), true);
+  assert.equal(requiresFoundryToken('/api/ollama/health'), true);
+  assert.equal(requiresFoundryToken('/api/ollama/chat'), true);
   assert.equal(requiresFoundryToken('/api/web/fetch'), true);
   assert.equal(requiresFoundryToken('/api/web/search'), true);
-  assert.equal(requiresFoundryToken('/api/ollama/health'), false);
-  assert.equal(requiresFoundryToken('/api/ollama/chat'), false);
   assert.equal(requiresFoundryToken('/index.html'), false);
+
+  assert.equal(normalizeSafeOllamaBase('http://127.0.0.1:11434/'), 'http://127.0.0.1:11434');
+  assert.equal(normalizeSafeOllamaBase('http://192.168.1.50:11434'), 'http://192.168.1.50:11434');
+  assert.equal(normalizeSafeOllamaBase('http://169.254.169.254/latest/meta-data/'), null);
+  assert.equal(normalizeSafeOllamaBase('http://metadata.google.internal'), null);
+  assert.equal(normalizeSafeOllamaBase('http://0.0.0.0:11434'), null);
+  assert.equal(normalizeSafeOllamaBase('http://user:pass@127.0.0.1:11434'), null);
+  assert.equal(normalizeSafeOllamaBase('file:///etc/passwd'), null);
 });
 
 test('Host and Origin allow only the local app', () => {

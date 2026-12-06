@@ -567,3 +567,93 @@ test('runLiveOllamaAgentLoop refreshes wireMessages after compact_context and hi
   assert.equal(JSON.stringify(wireSnapshots[1]).includes('LATEST_TASK'), true);
 });
 
+test('runLiveOllamaAgentLoop lets the model search snippets first and then browse a returned URL via fetch_url', async () => {
+  const files: Record<string, WorkspaceFile> = {};
+  const fetchedUrls: string[] = [];
+  const toolResponsesSeen: string[] = [];
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'm1', role: 'user', content: 'Look up React useEffect cleanup docs', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    webActions: {
+      search: async (query) => ({
+        ok: true,
+        query,
+        provider: 'stackoverflow+mdn',
+        results: [
+          {
+            title: 'Synchronizing with Effects',
+            url: 'https://react.dev/learn/synchronizing-with-effects',
+            snippet: 'Return a cleanup function from useEffect to cancel subscriptions.',
+          },
+        ],
+      }),
+      fetchUrl: async (url) => {
+        fetchedUrls.push(url);
+        return {
+          ok: true,
+          url,
+          finalUrl: url,
+          title: 'Synchronizing with Effects',
+          markdown: '# Cleanup\n```tsx\nreturn () => controller.abort();\n```',
+          truncated: false,
+        };
+      },
+    },
+    streamTurn: async ({ wireMessages }) => {
+      turn += 1;
+      const lastToolMsg = [...wireMessages].reverse().find((m) => m.role === 'tool');
+      if (lastToolMsg) toolResponsesSeen.push(lastToolMsg.content);
+
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'web_search', arguments: { query: 'react useEffect cleanup' } } }],
+          stats: {},
+        };
+      }
+      if (turn === 2) {
+        assert.match(lastToolMsg?.content || '', /https:\/\/react\.dev\/learn\/synchronizing-with-effects/);
+        assert.match(lastToolMsg?.content || '', /fetch_url/);
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'fetch_url',
+                arguments: { url: 'https://react.dev/learn/synchronizing-with-effects' },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      assert.match(lastToolMsg?.content || '', /controller\.abort\(\)/);
+      return {
+        text: 'Use `return () => controller.abort();` inside useEffect.',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+
+  assert.deepEqual(
+    result.steps.map((s) => s.name),
+    ['web_search', 'fetch_url']
+  );
+  assert.deepEqual(fetchedUrls, ['https://react.dev/learn/synchronizing-with-effects']);
+  assert.equal(toolResponsesSeen.length, 2);
+  assert.match(result.text, /controller\.abort/);
+});
+
+

@@ -311,6 +311,7 @@ window.addEventListener('error', (event) => {
 });
 
 window.addEventListener('message', (event) => {
+  if (event.source !== window.parent) return;
   const data = event.data;
   if (!data || data.type !== 'RENDER_ARTIFACT') return;
   const { artifactType, content, workspaceFiles } = data as {

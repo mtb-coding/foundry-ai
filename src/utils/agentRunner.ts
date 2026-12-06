@@ -190,7 +190,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'web_search',
       description:
-        'Search the public web for up-to-date documentation, library APIs, or error solutions (free, no API key required).',
+        'Search the public web for up-to-date documentation, library APIs, error solutions, or facts (free, no API key). Returns titles, URLs, and text snippets; follow up with fetch_url on any returned URL to read the full page content.',
       parameters: {
         type: 'object',
         properties: {
@@ -209,7 +209,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'fetch_url',
       description:
-        'Fetch a public http(s) documentation page or webpage and return its content as clean Markdown.',
+        'Browse and read a public http(s) webpage or documentation URL (including links returned by web_search or links found inside fetched pages) as clean Markdown.',
       parameters: {
         type: 'object',
         properties: {
@@ -572,7 +572,7 @@ export async function executeWorkspaceTool(
         .join('\n\n');
       return {
         status: 'completed',
-        output: `Web search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}`,
+        output: `Web search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}\n\nNext step: You may call fetch_url(url) on any promising link above to read the full page content and code examples as Markdown.`,
       };
     }
 

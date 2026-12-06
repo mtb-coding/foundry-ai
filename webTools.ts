@@ -31,6 +31,8 @@ const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 10_000;
 const USER_AGENT =
   'Mozilla/5.0 (compatible; FoundryLocalStudio/1.0; +https://localhost) AppleWebKit/537.36';
+const API_USER_AGENT =
+  'FoundryLocalStudio/1.0 (https://localhost; local coding assistant)';
 
 function ipv4ToInt(ip: string): number | null {
   const parts = ip.split('.');
@@ -560,6 +562,335 @@ export function parseDuckDuckGoHtmlResults(html: string, maxResults = 6): WebSea
   return results;
 }
 
+interface ProviderSearchBucket {
+  provider: string;
+  ok: boolean;
+  results: WebSearchResult[];
+}
+
+function normalizeUrlForDedup(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.hash = '';
+    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : parsed.pathname;
+    return `${parsed.protocol}//${parsed.hostname.toLowerCase()}${parsed.port ? `:${parsed.port}` : ''}${pathname}${parsed.search}`;
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function interleaveSearchResults(
+  buckets: Array<{ provider: string; results: WebSearchResult[] }>,
+  limit: number
+): { results: WebSearchResult[]; providers: string[] } {
+  const results: WebSearchResult[] = [];
+  const seen = new Set<string>();
+  const usedProviders = new Set<string>();
+  const cursors = buckets.map(() => 0);
+
+  let progressed = true;
+  while (results.length < limit && progressed) {
+    progressed = false;
+    for (let b = 0; b < buckets.length && results.length < limit; b++) {
+      const bucket = buckets[b];
+      while (cursors[b] < bucket.results.length) {
+        const candidate = bucket.results[cursors[b]++];
+        const safeUrl = resolveSafeHttpUrl(candidate.url);
+        const title = candidate.title.trim();
+        if (!safeUrl || !title) continue;
+        const key = normalizeUrlForDedup(safeUrl);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        usedProviders.add(bucket.provider);
+        results.push({
+          title,
+          url: safeUrl,
+          snippet: candidate.snippet.trim(),
+        });
+        progressed = true;
+        break;
+      }
+    }
+  }
+
+  return { results, providers: Array.from(usedProviders) };
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs = 5500
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': API_USER_AGENT,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = await res.json();
+    return { ok: true, status: res.status, data };
+  } catch {
+    clearTimeout(timer);
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+async function searchDuckDuckGoInstant(
+  encodedQuery: string,
+  query: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ProviderSearchBucket> {
+  const res = await fetchJsonWithTimeout(
+    `https://api.duckduckgo.com/?q=${encodedQuery}&format=json&no_html=1&skip_disambig=1`,
+    fetchFn
+  );
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    return { provider: 'duckduckgo-instant', ok: false, results: [] };
+  }
+  const data = res.data as {
+    Heading?: string;
+    AbstractText?: string;
+    AbstractURL?: string;
+    RelatedTopics?: Array<{
+      Text?: string;
+      FirstURL?: string;
+      Topics?: Array<{ Text?: string; FirstURL?: string }>;
+    }>;
+  };
+  const results: WebSearchResult[] = [];
+  if (data.AbstractText && data.AbstractURL) {
+    const url = resolveSafeHttpUrl(data.AbstractURL);
+    if (url) {
+      results.push({
+        title: stripTags(data.Heading || query),
+        url,
+        snippet: stripTags(data.AbstractText),
+      });
+    }
+  }
+  const flatTopics: Array<{ Text?: string; FirstURL?: string }> = [];
+  for (const topic of data.RelatedTopics || []) {
+    if (Array.isArray(topic.Topics)) {
+      flatTopics.push(...topic.Topics);
+    } else {
+      flatTopics.push(topic);
+    }
+  }
+  for (const topic of flatTopics) {
+    if (results.length >= limit) break;
+    if (topic.FirstURL && topic.Text) {
+      const url = resolveSafeHttpUrl(topic.FirstURL);
+      if (url) {
+        const cleanText = stripTags(topic.Text);
+        results.push({
+          title: cleanText.split(' - ')[0].slice(0, 90),
+          url,
+          snippet: cleanText,
+        });
+      }
+    }
+  }
+  return { provider: 'duckduckgo-instant', ok: true, results };
+}
+
+async function searchMdnDocs(
+  encodedQuery: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ProviderSearchBucket> {
+  const size = Math.min(limit, 4);
+  const res = await fetchJsonWithTimeout(
+    `https://developer.mozilla.org/api/v1/search?q=${encodedQuery}&size=${size}`,
+    fetchFn
+  );
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    return { provider: 'mdn', ok: false, results: [] };
+  }
+  const data = res.data as {
+    documents?: Array<{ title?: string; mdn_url?: string; summary?: string }>;
+  };
+  const results: WebSearchResult[] = [];
+  for (const doc of data.documents || []) {
+    if (results.length >= size) break;
+    if (!doc.title || !doc.mdn_url) continue;
+    const url = resolveSafeHttpUrl(doc.mdn_url, 'https://developer.mozilla.org');
+    if (!url) continue;
+    results.push({
+      title: `${stripTags(doc.title)} — MDN Web Docs`,
+      url,
+      snippet: stripTags(doc.summary || ''),
+    });
+  }
+  return { provider: 'mdn', ok: true, results };
+}
+
+async function searchStackOverflow(
+  encodedQuery: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ProviderSearchBucket> {
+  const pageSize = Math.min(limit, 5);
+  const res = await fetchJsonWithTimeout(
+    `https://api.stackexchange.com/2.3/search/excerpts?order=desc&sort=relevance&q=${encodedQuery}&site=stackoverflow&pagesize=${pageSize}`,
+    fetchFn
+  );
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    return { provider: 'stackoverflow', ok: false, results: [] };
+  }
+  const data = res.data as {
+    items?: Array<{
+      item_type?: string;
+      question_id?: number;
+      answer_id?: number;
+      title?: string;
+      link?: string;
+      excerpt?: string;
+      tags?: string[];
+      score?: number;
+      answer_count?: number;
+      is_answered?: boolean;
+    }>;
+  };
+  const results: WebSearchResult[] = [];
+  for (const item of data.items || []) {
+    if (results.length >= pageSize) break;
+    if (!item.title) continue;
+    const derivedLink =
+      item.link ||
+      (item.item_type === 'answer' && item.answer_id
+        ? `https://stackoverflow.com/a/${item.answer_id}`
+        : item.question_id
+          ? `https://stackoverflow.com/questions/${item.question_id}`
+          : '');
+    const url = resolveSafeHttpUrl(derivedLink);
+    if (!url) continue;
+    const meta: string[] = ['Stack Overflow'];
+    if (item.is_answered) meta.push('Answered');
+    if (typeof item.score === 'number') meta.push(`${item.score} votes`);
+    if (typeof item.answer_count === 'number') {
+      meta.push(`${item.answer_count} ${item.answer_count === 1 ? 'answer' : 'answers'}`);
+    }
+    if (Array.isArray(item.tags) && item.tags.length > 0) {
+      meta.push(`Tags: ${item.tags.slice(0, 4).join(', ')}`);
+    }
+    const cleanExcerpt = item.excerpt
+      ? decodeHtmlEntities(stripTags(item.excerpt)).replace(/\s+/g, ' ').trim().slice(0, 260)
+      : '';
+    results.push({
+      title: decodeHtmlEntities(stripTags(item.title)),
+      url,
+      snippet: cleanExcerpt ? `${cleanExcerpt} (${meta.join(' · ')})` : meta.join(' · '),
+    });
+  }
+  return { provider: 'stackoverflow', ok: true, results };
+}
+
+async function searchWikipediaFullText(
+  encodedQuery: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ProviderSearchBucket> {
+  const srLimit = Math.min(limit, 5);
+  const res = await fetchJsonWithTimeout(
+    `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodedQuery}&srlimit=${srLimit}&utf8=1&format=json`,
+    fetchFn
+  );
+  if (!res.ok || !res.data) {
+    return { provider: 'wikipedia', ok: false, results: [] };
+  }
+
+  const results: WebSearchResult[] = [];
+  if (Array.isArray(res.data)) {
+    // Support OpenSearch tuple format if returned
+    const titles = Array.isArray(res.data[1]) ? (res.data[1] as string[]) : [];
+    const descriptions = Array.isArray(res.data[2]) ? (res.data[2] as string[]) : [];
+    const urls = Array.isArray(res.data[3]) ? (res.data[3] as string[]) : [];
+    for (let i = 0; i < titles.length && results.length < srLimit; i++) {
+      const url = resolveSafeHttpUrl(urls[i] || '');
+      if (url && titles[i]) {
+        results.push({
+          title: stripTags(titles[i]),
+          url,
+          snippet: stripTags(descriptions[i] || `Wikipedia article for ${titles[i]}`),
+        });
+      }
+    }
+  } else if (typeof res.data === 'object') {
+    const data = res.data as {
+      query?: { search?: Array<{ title?: string; snippet?: string }> };
+    };
+    for (const entry of data.query?.search || []) {
+      if (results.length >= srLimit) break;
+      if (!entry.title) continue;
+      const slug = encodeURIComponent(entry.title.replace(/ /g, '_'));
+      const url = resolveSafeHttpUrl(`https://en.wikipedia.org/wiki/${slug}`);
+      if (!url) continue;
+      results.push({
+        title: stripTags(entry.title),
+        url,
+        snippet: stripTags(entry.snippet || `Wikipedia article for ${entry.title}`),
+      });
+    }
+  }
+
+  return { provider: 'wikipedia', ok: true, results };
+}
+
+async function searchHackerNews(
+  encodedQuery: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ProviderSearchBucket> {
+  const hitsPerPage = Math.min(limit, 5);
+  const res = await fetchJsonWithTimeout(
+    `https://hn.algolia.com/api/v1/search?query=${encodedQuery}&tags=story&hitsPerPage=${hitsPerPage}`,
+    fetchFn
+  );
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    return { provider: 'hackernews', ok: false, results: [] };
+  }
+  const data = res.data as {
+    hits?: Array<{
+      objectID?: string;
+      title?: string;
+      url?: string;
+      points?: number;
+      num_comments?: number;
+      story_text?: string;
+    }>;
+  };
+  const results: WebSearchResult[] = [];
+  for (const hit of data.hits || []) {
+    if (results.length >= hitsPerPage) break;
+    if (!hit.title) continue;
+    const fallbackItemUrl = hit.objectID
+      ? `https://news.ycombinator.com/item?id=${encodeURIComponent(hit.objectID)}`
+      : '';
+    const url = resolveSafeHttpUrl(hit.url || fallbackItemUrl);
+    if (!url) continue;
+    const meta: string[] = ['Hacker News'];
+    if (typeof hit.points === 'number') meta.push(`${hit.points} points`);
+    if (typeof hit.num_comments === 'number') meta.push(`${hit.num_comments} comments`);
+    const excerpt = hit.story_text ? stripTags(hit.story_text).slice(0, 180) : '';
+    results.push({
+      title: stripTags(hit.title),
+      url,
+      snippet: excerpt ? `${excerpt} (${meta.join(' · ')})` : meta.join(' · '),
+    });
+  }
+  return { provider: 'hackernews', ok: true, results };
+}
+
 export async function searchWebFree(
   rawQuery: string,
   maxResults = 6,
@@ -573,13 +904,16 @@ export async function searchWebFree(
 
   const encoded = encodeURIComponent(query);
 
-  // 1. Try DuckDuckGo HTML (free, no API key)
+  // 1. Fast probe of DuckDuckGo HTML (free, no API key).
+  // Skip Lite immediately if DDG returns HTTP 202 (bot anomaly challenge).
+  let ddgChallenged = false;
   for (const candidate of [
-    { name: 'duckduckgo-html', url: `https://html.duckduckgo.com/html/?q=${encoded}` },
-    { name: 'duckduckgo-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}` },
+    { name: 'duckduckgo-html', url: `https://html.duckduckgo.com/html/?q=${encoded}`, timeoutMs: 3500 },
+    { name: 'duckduckgo-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}`, timeoutMs: 3000 },
   ]) {
+    if (ddgChallenged) break;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), candidate.timeoutMs);
     try {
       const res = await fetchFn(candidate.url, {
         method: 'GET',
@@ -591,7 +925,11 @@ export async function searchWebFree(
         signal: controller.signal,
       });
       clearTimeout(timer);
-      if (res.ok) {
+      if (res.status === 202) {
+        ddgChallenged = true;
+        break;
+      }
+      if (res.status === 200) {
         const html = await res.text();
         const parsed = parseDuckDuckGoHtmlResults(html, limit);
         if (parsed.length > 0) {
@@ -603,94 +941,40 @@ export async function searchWebFree(
     }
   }
 
-  // 2. Fallback: DuckDuckGo Instant Answer JSON + Wikipedia OpenSearch (both free, no key)
-  const fallbackResults: WebSearchResult[] = [];
-  const seen = new Set<string>();
+  // 2. Parallel aggregation across verified free zero-key official JSON APIs
+  const buckets = await Promise.all([
+    searchDuckDuckGoInstant(encoded, query, limit, fetchFn),
+    searchStackOverflow(encoded, limit, fetchFn),
+    searchWikipediaFullText(encoded, limit, fetchFn),
+    searchHackerNews(encoded, limit, fetchFn),
+    searchMdnDocs(encoded, limit, fetchFn),
+  ]);
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const ddgRes = await fetchFn(
-      `https://api.duckduckgo.com/?q=${encoded}&format=json&no_html=1&skip_disambig=1`,
-      { headers: { 'User-Agent': USER_AGENT }, signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (ddgRes.ok) {
-      const data = (await ddgRes.json()) as {
-        Heading?: string;
-        AbstractText?: string;
-        AbstractURL?: string;
-        RelatedTopics?: Array<{ Text?: string; FirstURL?: string }>;
-      };
-      if (data.AbstractText && data.AbstractURL) {
-        const url = resolveSafeHttpUrl(data.AbstractURL);
-        if (url) {
-          seen.add(url);
-          fallbackResults.push({
-            title: data.Heading || query,
-            url,
-            snippet: data.AbstractText,
-          });
-        }
-      }
-      for (const topic of data.RelatedTopics || []) {
-        if (fallbackResults.length >= limit) break;
-        if (topic.FirstURL && topic.Text) {
-          const url = resolveSafeHttpUrl(topic.FirstURL);
-          if (url && !seen.has(url)) {
-            seen.add(url);
-            fallbackResults.push({
-              title: topic.Text.split(' - ')[0].slice(0, 90),
-              url,
-              snippet: topic.Text,
-            });
-          }
-        }
-      }
-    }
-  } catch {
-    // ignore fallback error
+  const anyProviderSucceeded = buckets.some((b) => b.ok);
+  const { results, providers } = interleaveSearchResults(buckets, limit);
+
+  if (results.length > 0) {
+    return {
+      ok: true,
+      query,
+      provider: providers.join('+'),
+      results,
+    };
   }
 
-  if (fallbackResults.length < limit) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      const wikiRes = await fetchFn(
-        `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encoded}&limit=${limit}&namespace=0&format=json`,
-        { headers: { 'User-Agent': USER_AGENT }, signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (wikiRes.ok) {
-        const data = (await wikiRes.json()) as [string, string[], string[], string[]];
-        const titles = Array.isArray(data[1]) ? data[1] : [];
-        const descriptions = Array.isArray(data[2]) ? data[2] : [];
-        const urls = Array.isArray(data[3]) ? data[3] : [];
-        for (let i = 0; i < titles.length && fallbackResults.length < limit; i++) {
-          const url = resolveSafeHttpUrl(urls[i] || '');
-          if (url && !seen.has(url)) {
-            seen.add(url);
-            fallbackResults.push({
-              title: titles[i],
-              url,
-              snippet: descriptions[i] || `Wikipedia article for ${titles[i]}`,
-            });
-          }
-        }
-      }
-    } catch {
-      // ignore fallback error
-    }
-  }
-
-  if (fallbackResults.length > 0) {
-    return { ok: true, query, provider: 'duckduckgo-wiki-fallback', results: fallbackResults };
+  if (anyProviderSucceeded) {
+    return {
+      ok: true,
+      query,
+      provider: 'multi-search',
+      results: [],
+    };
   }
 
   return {
     ok: false,
     query,
     results: [],
-    error: 'No web search results found or search providers are unreachable offline.',
+    error: 'Search providers are unreachable offline or temporarily unavailable.',
   };
 }
