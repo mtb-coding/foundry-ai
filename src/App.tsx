@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  BookMarked,
   Brain,
   CalendarClock,
   ChevronDown,
@@ -40,6 +41,7 @@ import type {
   RagChunkHit,
   Routine,
   RoutineRun,
+  SkillEntry,
   StudioSession,
   UploadedAttachment,
   WorkspaceFile,
@@ -140,6 +142,15 @@ import {
   sortAndFilterSessions,
   type FoundryBackupBundle,
 } from './utils/sessionBackup';
+import {
+  extractInvokedSkills,
+  findSkillByTarget,
+  getDefaultSkills,
+  loadSkills,
+  saveSkills,
+  upsertSkillEntry,
+  type UpsertSkillInput,
+} from './utils/skillStore';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -147,6 +158,7 @@ import { VibeComposer } from './components/VibeComposer';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { MemoryModal } from './components/MemoryModal';
+import { SkillsModal } from './components/SkillsModal';
 import { RoutinesView } from './components/RoutinesView';
 import { DiffViewerModal } from './components/DiffViewerModal';
 import { BackupModal } from './components/BackupModal';
@@ -166,6 +178,9 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   requirePatchApproval: false,
   requireCommandApproval: true,
   requireDeleteApproval: true,
+  autoVerifyEnabled: true,
+  autoVerifyCommand: 'auto',
+  autoVerifyMaxRetries: 2,
   temperature: 0.4,
   topP: 0.9,
   topK: 40,
@@ -327,6 +342,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [diffModalMessageId, setDiffModalMessageId] = useState<string | null>(null);
   const [sessionSearchQuery, setSessionSearchQuery] = useState('');
@@ -337,6 +353,10 @@ export default function App() {
   const [memories, setMemories] = useState<MemoryEntry[]>(loadInitialMemories);
   const memoriesRef = useRef<MemoryEntry[]>(memories);
   memoriesRef.current = memories;
+
+  const [skills, setSkills] = useState<SkillEntry[]>(() => loadSkills());
+  const skillsRef = useRef<SkillEntry[]>(skills);
+  skillsRef.current = skills;
 
   const [routines, setRoutines] = useState<Routine[]>(() => loadRoutines());
   const routinesRef = useRef<Routine[]>(routines);
@@ -454,6 +474,10 @@ export default function App() {
       // ignore
     }
   }, [memories]);
+
+  useEffect(() => {
+    saveSkills(skills);
+  }, [skills]);
 
   useEffect(() => {
     saveCustomProfiles(customProfiles);
@@ -743,6 +767,27 @@ export default function App() {
       },
     }),
     [activeEmbeddingModel, embedTexts]
+  );
+
+  const skillActions = useMemo(
+    () => ({
+      list: () => skillsRef.current,
+      write: (input: UpsertSkillInput) => {
+        const res = upsertSkillEntry(skillsRef.current, input);
+        skillsRef.current = res.skills;
+        setSkills(res.skills);
+        return { saved: res.saved, updatedExisting: res.updatedExisting };
+      },
+      remove: (target: string) => {
+        const found = findSkillByTarget(skillsRef.current, target);
+        if (!found) return { deleted: null };
+        const next = skillsRef.current.filter((s) => s.id !== found.id);
+        skillsRef.current = next;
+        setSkills(next);
+        return { deleted: found };
+      },
+    }),
+    []
   );
 
   const handleSaveMemoryFromModal = useCallback(
@@ -1077,6 +1122,7 @@ export default function App() {
           const linkedRoutineSession = resolvedWs.linkedSessionId
             ? sessionsRef.current.find((s) => s.id === resolvedWs.linkedSessionId)
             : undefined;
+          const routineInvokedSkills = extractInvokedSkills(routine.prompt, skillsRef.current);
           const routinePromptOptions = {
             memories: memoriesRef.current,
             sessionId: resolvedWs.linkedSessionId || activeSessionRef.current.id,
@@ -1092,6 +1138,8 @@ export default function App() {
             artifactVersions: linkedRoutineSession?.artifactVersions,
             profileName: activeProfile.name,
             profileInstructions: activeProfile.instructions,
+            skills: skillsRef.current,
+            invokedSkillIds: routineInvokedSkills.map((s) => s.id),
           };
 
           const shouldUseAgentLoop =
@@ -1174,6 +1222,8 @@ export default function App() {
                 stderr: 'Shell commands are disabled during background routines.',
               }),
               memoryActions: settings.memoryEnabled ? memoryActions : undefined,
+              skills: skillsRef.current,
+              skillActions,
               webActions: settings.webToolsEnabled
                 ? {
                     search: (q, maxResults, options) =>
@@ -1442,6 +1492,7 @@ export default function App() {
       memories: memoriesRef.current,
       routines: routinesRef.current,
       routineRuns,
+      skills: skillsRef.current,
       settings,
     });
     const blob = new Blob([JSON.stringify(bundle, null, 2)], {
@@ -1464,6 +1515,7 @@ export default function App() {
           memories: memoriesRef.current,
           routines: routinesRef.current,
           routineRuns,
+          skills: skillsRef.current,
         },
         bundle,
         mode
@@ -1475,6 +1527,10 @@ export default function App() {
       routinesRef.current = next.routines;
       setRoutines(next.routines);
       setRoutineRuns(next.routineRuns);
+      if (next.skills) {
+        skillsRef.current = next.skills;
+        setSkills(next.skills);
+      }
       if (bundle.settings && mode === 'replace') {
         setSettings((prev) => ({ ...prev, ...bundle.settings }));
       }
@@ -1484,6 +1540,44 @@ export default function App() {
     },
     [routineRuns]
   );
+
+  const handleSaveSkill = useCallback((input: UpsertSkillInput) => {
+    setSkills((prev) => upsertSkillEntry(prev, input).skills);
+  }, []);
+
+  const handleToggleSkill = useCallback((id: string, enabled: boolean) => {
+    setSkills((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, enabled, updatedAt: Date.now() } : s))
+    );
+  }, []);
+
+  const handleToggleAlwaysActiveSkill = useCallback((id: string, alwaysActive: boolean) => {
+    setSkills((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, alwaysActive, updatedAt: Date.now() } : s))
+    );
+  }, []);
+
+  const handleDeleteSkill = useCallback((id: string) => {
+    setSkills((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleResetBuiltInSkills = useCallback(() => {
+    const defaults = getDefaultSkills();
+    setSkills((prev) => {
+      const custom = prev.filter((s) => !s.builtIn);
+      return [...defaults, ...custom];
+    });
+  }, []);
+
+  const handleInvokeSkillInComposer = useCallback((slug: string) => {
+    setActiveView('chat');
+    setPrompt((prev) => {
+      const token = `/${slug}`;
+      if (prev.toLowerCase().includes(token.toLowerCase())) return prev;
+      return prev.trim() ? `${token} ${prev}` : `${token} `;
+    });
+    setQuoteFocusNonce((n) => n + 1);
+  }, []);
 
   const contextPlan = useMemo(
     () =>
@@ -2165,6 +2259,7 @@ export default function App() {
       }
 
       const memoryRanking = await memoryRankingPromise;
+      const invokedSkills = extractInvokedSkills(memoryQuery, skillsRef.current);
       const promptOptions = {
         activeEmbeddingModel: activeEmbeddingModel || undefined,
         memories: memoriesRef.current,
@@ -2179,6 +2274,8 @@ export default function App() {
         artifactVersions: activeSessionRef.current.artifactVersions,
         profileName: activeProfile.name,
         profileInstructions: activeProfile.instructions,
+        skills: skillsRef.current,
+        invokedSkillIds: invokedSkills.map((s) => s.id),
       };
 
       try {
@@ -2190,6 +2287,10 @@ export default function App() {
             ragHits,
             ragModel: activeEmbeddingModel,
             routineActions,
+            skills: skillsRef.current,
+            skillActions,
+            autoVerifyEnabled: settings.autoVerifyEnabled,
+            autoVerifyCommand: settings.autoVerifyCommand,
             signal: controller.signal,
             onChunk: (accumulated, stats, steps) => {
               updateActiveSession((sess) => ({
@@ -2223,6 +2324,8 @@ export default function App() {
             ragContextBlock,
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
+            skills: skillsRef.current,
+            skillActions,
             signal: controller.signal,
             onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?, rounds?: AgentRound[]) => {
               updateActiveSession((sess) => ({
@@ -3041,6 +3144,21 @@ export default function App() {
 
             <button
               type="button"
+              data-testid="sidebar-skills-btn"
+              onClick={() => setSkillsOpen(true)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <BookMarked className="w-3.5 h-3.5 text-blue-500" />
+                Skills
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {skills.filter((s) => s.enabled).length}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMemoryOpen(true)}
               className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
             >
@@ -3447,6 +3565,20 @@ export default function App() {
                   }
                   compacting={compacting}
                   onCompactContext={handleCompactContext}
+                  skills={skills}
+                  onOpenSkills={() => setSkillsOpen(true)}
+                  autoVerifyEnabled={settings.autoVerifyEnabled}
+                  autoVerifyCommand={settings.autoVerifyCommand}
+                  onToggleAutoVerify={() => {
+                    if (!settings.autoVerifyEnabled && !settings.autoVerifyCommand.trim()) {
+                      setSettingsOpen(true);
+                      return;
+                    }
+                    setSettings((prev) => ({
+                      ...prev,
+                      autoVerifyEnabled: !prev.autoVerifyEnabled,
+                    }));
+                  }}
                 />
               </div>
             </div>
@@ -3612,6 +3744,18 @@ export default function App() {
         onDeleteMemory={handleDeleteMemoryById}
       />
 
+      <SkillsModal
+        open={skillsOpen}
+        onClose={() => setSkillsOpen(false)}
+        skills={skills}
+        onSaveSkill={handleSaveSkill}
+        onToggleSkill={handleToggleSkill}
+        onToggleAlwaysActive={handleToggleAlwaysActiveSkill}
+        onDeleteSkill={handleDeleteSkill}
+        onResetBuiltInSkills={handleResetBuiltInSkills}
+        onInvokeSkillInComposer={handleInvokeSkillInComposer}
+      />
+
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
@@ -3641,6 +3785,7 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenMemory={() => setMemoryOpen(true)}
+        onOpenSkills={() => setSkillsOpen(true)}
         onCompactContext={
           contextPlan.messagesToCompact.length > 0 ? handleCompactContext : undefined
         }
@@ -3670,6 +3815,7 @@ export default function App() {
         sessionCount={sessions.length}
         memoryCount={memories.length}
         routineCount={routines.length}
+        skillCount={skills.length}
         onClose={() => setBackupOpen(false)}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}

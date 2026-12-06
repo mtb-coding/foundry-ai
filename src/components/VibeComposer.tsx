@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowUp,
+  BookMarked,
   Bot,
   Brain,
   Check,
@@ -14,6 +15,7 @@ import {
   Image as ImageIcon,
   Paperclip,
   Quote,
+  ShieldCheck,
   Sliders,
   Square,
   X,
@@ -22,6 +24,7 @@ import type {
   ModelProfile,
   OllamaModelInfo,
   QuotedExcerpt,
+  SkillEntry,
   UploadedAttachment,
   WorkspaceFile,
 } from '../types/harness';
@@ -62,6 +65,11 @@ interface VibeComposerProps {
   canCompactContext?: boolean;
   compacting?: boolean;
   onCompactContext?: () => void;
+  skills?: SkillEntry[];
+  onOpenSkills?: () => void;
+  autoVerifyEnabled?: boolean;
+  autoVerifyCommand?: string;
+  onToggleAutoVerify?: () => void;
 }
 
 const VIBE_REFINEMENTS = [
@@ -105,6 +113,11 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   canCompactContext = false,
   compacting = false,
   onCompactContext,
+  skills = [],
+  onOpenSkills,
+  autoVerifyEnabled = false,
+  autoVerifyCommand = '',
+  onToggleAutoVerify,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -157,6 +170,25 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       .slice(0, 6);
   }, [mentionQuery, mentionUrlCandidate, workspaceFiles]);
 
+  // /skill slash autocomplete detection
+  const rawSlashSkill = useMemo(() => {
+    const match = prompt.match(/(?:^|\s)\/([a-z0-9-]*)$/i);
+    return match ? match[1].toLowerCase() : null;
+  }, [prompt]);
+
+  const slashSkillMatches = useMemo(() => {
+    if (rawSlashSkill === null) return [];
+    const enabled = skills.filter((s) => s.enabled);
+    return enabled
+      .filter(
+        (s) =>
+          !rawSlashSkill ||
+          s.slug.toLowerCase().includes(rawSlashSkill) ||
+          s.name.toLowerCase().includes(rawSlashSkill)
+      )
+      .slice(0, 6);
+  }, [rawSlashSkill, skills]);
+
   const hasImageAttachment = attachments.some((a) => a.kind === 'image');
   const selectedModelInfo = models.find((m) => m.name === selectedModel);
   const visionModels = useMemo(() => models.filter((m) => m.isVision), [models]);
@@ -187,6 +219,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     onAttachWorkspaceFile(file);
     const cleaned = prompt.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(' ') ? ' ' : ''));
     onPromptChange(cleaned);
+    textareaRef.current?.focus();
+  };
+
+  const handleSelectSlashSkill = (skill: SkillEntry) => {
+    const replaced = prompt.replace(/(?:^|\s)\/[a-z0-9-]*$/i, (m) =>
+      m.startsWith(' ') ? ` /${skill.slug} ` : `/${skill.slug} `
+    );
+    onPromptChange(replaced);
     textareaRef.current?.focus();
   };
 
@@ -318,6 +358,51 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 ))}
               </>
             )}
+          </div>
+        )}
+
+        {/* / Skill Slash Command Autocomplete Menu */}
+        {slashSkillMatches.length > 0 && mentionMatches.length === 0 && !mentionUrlCandidate && (
+          <div
+            data-testid="composer-skill-menu"
+            className="absolute bottom-full left-3 mb-2 w-96 max-w-[90vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1 z-30"
+          >
+            <div className="px-3 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400">
+              <span>Invoke Skill</span>
+              {onOpenSkills && (
+                <button
+                  type="button"
+                  onClick={onOpenSkills}
+                  className="text-blue-500 hover:underline"
+                >
+                  Manage
+                </button>
+              )}
+            </div>
+            {slashSkillMatches.map((skill) => (
+              <button
+                key={skill.id}
+                type="button"
+                data-testid={`composer-skill-option-${skill.slug}`}
+                onClick={() => handleSelectSlashSkill(skill)}
+                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 flex items-start gap-2"
+              >
+                <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                      /{skill.slug}
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300 truncate">
+                      {skill.name}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {skill.description}
+                  </div>
+                </div>
+              </button>
+            ))}
           </div>
         )}
 
@@ -517,7 +602,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           onChange={(e) => onPromptChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder="Describe what to build, drop images/PDFs/DOCX, or type @ to attach workspace files..."
+          placeholder="Describe what to build, drop images/PDFs/DOCX, type @ for files or / for skills..."
           className="w-full px-3.5 pt-3 pb-2 bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
         />
 
@@ -604,6 +689,29 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               <span className="hidden sm:inline">Agent</span>
             </button>
 
+            {agentMode && onToggleAutoVerify && (
+              <button
+                type="button"
+                data-testid="composer-autoverify-toggle"
+                onClick={onToggleAutoVerify}
+                aria-pressed={autoVerifyEnabled}
+                aria-label="Toggle auto-verify after edits"
+                title={
+                  autoVerifyEnabled
+                    ? `Auto-verify ON (${autoVerifyCommand === 'auto' || !autoVerifyCommand ? 'auto-detect' : autoVerifyCommand}) — verifies changes automatically after code is written`
+                    : `Auto-verify OFF (${autoVerifyCommand === 'auto' || !autoVerifyCommand ? 'auto-detect' : autoVerifyCommand}) — click to auto-verify changes after code is written`
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                  autoVerifyEnabled
+                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/30'
+                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Verify</span>
+              </button>
+            )}
+
             {thinkingSupported && (
               <button
                 type="button"
@@ -621,7 +729,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               </button>
             )}
 
-            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
+            <div className="hidden 2xl:block h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
 
             <select
               aria-label="Active model"

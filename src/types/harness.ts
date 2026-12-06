@@ -219,6 +219,22 @@ export interface MemoryEntry {
   source: 'user' | 'model';
 }
 
+export interface SkillEntry {
+  id: string;
+  /** Kebab-case identifier used for /slug invocation and read_skill(name). */
+  slug: string;
+  name: string;
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  /** When true, full instructions are injected directly into every prompt; otherwise loaded on demand via read_skill or /slug. */
+  alwaysActive?: boolean;
+  builtIn?: boolean;
+  source: 'builtin' | 'user' | 'imported' | 'model';
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface InferenceSettings {
   endpoint: string;
   transport: 'proxy' | 'direct';
@@ -228,6 +244,9 @@ export interface InferenceSettings {
   requirePatchApproval: boolean;
   requireCommandApproval: boolean;
   requireDeleteApproval: boolean;
+  autoVerifyEnabled: boolean;
+  autoVerifyCommand: string;
+  autoVerifyMaxRetries: number;
   temperature: number;
   topP: number;
   topK: number;

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Archive,
+  BookMarked,
   Bot,
   Brain,
   Cpu,
@@ -48,6 +49,7 @@ interface CommandPaletteProps {
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenMemory?: () => void;
+  onOpenSkills?: () => void;
   onCompactContext?: () => void;
 }
 
@@ -71,6 +73,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleTheme,
   onOpenSettings,
   onOpenMemory,
+  onOpenSkills,
   onCompactContext,
 }) => {
   const [query, setQuery] = useState('');
@@ -107,6 +110,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               label: 'Open Persistent Model Memory',
               hint: 'Cross-session facts',
               onSelect: onOpenMemory,
+            },
+          ]
+        : []),
+      ...(onOpenSkills
+        ? [
+            {
+              id: 'act-skills',
+              category: 'Actions' as const,
+              label: 'Manage Agent Skills',
+              hint: 'SKILL.md playbooks · /slug',
+              onSelect: onOpenSkills,
             },
           ]
         : []),
@@ -190,6 +204,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onNewSession,
     onToggleAgentMode,
     onOpenMemory,
+    onOpenSkills,
     onCompactContext,
     onOpenSettings,
     onToggleTheme,
@@ -222,6 +237,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (item.id === 'act-new-session') return <Plus className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-toggle-agent') return <Bot className="w-3.5 h-3.5 text-emerald-500" />;
     if (item.id === 'act-memory') return <Brain className="w-3.5 h-3.5 text-blue-500" />;
+    if (item.id === 'act-skills') return <BookMarked className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;
     if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />;
     if (item.id === 'act-theme') {

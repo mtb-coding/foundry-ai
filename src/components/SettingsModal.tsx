@@ -774,6 +774,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-blue-600 rounded"
                 />
               </label>
+
+              {/* Auto-Verify & Auto-Fix Loop */}
+              <div className="mt-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3">
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Auto-Verify &amp; Auto-Fix After Edits
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Automatically verify changes after the model finishes writing code (using <code className="font-mono">auto</code> project/syntax detection or your custom command) and feed any errors back to auto-fix.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-autoverify-toggle"
+                    checked={settings.autoVerifyEnabled}
+                    onChange={(e) => update('autoVerifyEnabled', e.target.checked)}
+                    className="w-4 h-4 accent-blue-600 rounded mt-0.5 shrink-0"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="auto-verify-command"
+                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                    >
+                      Verification Command
+                    </label>
+                    <input
+                      id="auto-verify-command"
+                      data-testid="settings-autoverify-command"
+                      value={settings.autoVerifyCommand}
+                      onChange={(e) => update('autoVerifyCommand', e.target.value)}
+                      placeholder="auto, npm test, npx tsc --noEmit, pytest"
+                      className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="auto-verify-retries"
+                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                    >
+                      Max Auto-Fix Retries
+                    </label>
+                    <select
+                      id="auto-verify-retries"
+                      data-testid="settings-autoverify-retries"
+                      value={settings.autoVerifyMaxRetries}
+                      onChange={(e) => update('autoVerifyMaxRetries', Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    >
+                      <option value={1}>1 retry</option>
+                      <option value={2}>2 retries</option>
+                      <option value={3}>3 retries</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">
+                    Presets:
+                  </span>
+                  {(
+                    [
+                      { label: 'auto', command: 'auto' },
+                      { label: 'npm test', command: 'npm test' },
+                      { label: 'npx tsc --noEmit', command: 'npx tsc --noEmit' },
+                      { label: 'npm run build', command: 'npm run build' },
+                      { label: 'pytest', command: 'pytest' },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.command}
+                      type="button"
+                      onClick={() => update('autoVerifyCommand', preset.command)}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
+                        settings.autoVerifyCommand.trim().toLowerCase() === preset.command
+                          ? 'border-blue-500/60 bg-blue-500/12 text-blue-600 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </section>
 

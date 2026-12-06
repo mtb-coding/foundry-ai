@@ -17,6 +17,7 @@ interface BackupModalProps {
   sessionCount: number;
   memoryCount: number;
   routineCount: number;
+  skillCount?: number;
   onClose: () => void;
   onExportBackup: () => void;
   onImportBackup: (bundle: FoundryBackupBundle, mode: 'merge' | 'replace') => void;
@@ -27,6 +28,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
   sessionCount,
   memoryCount,
   routineCount,
+  skillCount = 0,
   onClose,
   onExportBackup,
   onImportBackup,
@@ -62,9 +64,10 @@ export const BackupModal: React.FC<BackupModalProps> = ({
         return;
       }
       onImportBackup(parsed.bundle, importMode);
+      const restoredSkills = parsed.bundle.skills?.length || 0;
       setStatusMessage({
         kind: 'success',
-        text: `${importMode === 'merge' ? 'Merged' : 'Restored'} ${parsed.bundle.sessions.length} sessions, ${parsed.bundle.memories.length} memories, and ${parsed.bundle.routines.length} routines.`,
+        text: `${importMode === 'merge' ? 'Merged' : 'Restored'} ${parsed.bundle.sessions.length} sessions, ${parsed.bundle.memories.length} memories, ${parsed.bundle.routines.length} routines${restoredSkills > 0 ? `, and ${restoredSkills} skills` : ''}.`,
       });
     } catch {
       setStatusMessage({ kind: 'error', text: 'Failed to read backup file.' });
@@ -112,7 +115,8 @@ export const BackupModal: React.FC<BackupModalProps> = ({
                 Downloads a single JSON snapshot of your {sessionCount}{' '}
                 {sessionCount === 1 ? 'session' : 'sessions'}, {memoryCount}{' '}
                 {memoryCount === 1 ? 'memory' : 'memories'}, {routineCount}{' '}
-                {routineCount === 1 ? 'routine' : 'routines'}, run history, and engine settings.
+                {routineCount === 1 ? 'routine' : 'routines'}, {skillCount}{' '}
+                {skillCount === 1 ? 'skill' : 'skills'}, run history, and engine settings.
               </p>
             </div>
             <button

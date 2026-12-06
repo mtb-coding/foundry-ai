@@ -3,6 +3,7 @@ import type {
   MemoryEntry,
   Routine,
   RoutineRun,
+  SkillEntry,
   StudioSession,
 } from '../types/harness';
 
@@ -96,6 +97,7 @@ export interface FoundryBackupBundle {
   memories: MemoryEntry[];
   routines: Routine[];
   routineRuns: RoutineRun[];
+  skills?: SkillEntry[];
   settings?: Partial<InferenceSettings>;
 }
 
@@ -104,6 +106,7 @@ export function createFoundryBackup(params: {
   memories: MemoryEntry[];
   routines: Routine[];
   routineRuns: RoutineRun[];
+  skills?: SkillEntry[];
   settings?: Partial<InferenceSettings>;
   now?: number;
 }): FoundryBackupBundle {
@@ -115,6 +118,7 @@ export function createFoundryBackup(params: {
     memories: params.memories,
     routines: params.routines,
     routineRuns: params.routineRuns,
+    skills: params.skills,
     settings: params.settings,
   };
 }
@@ -178,6 +182,17 @@ export function parseFoundryBackup(
       ) as RoutineRun[])
     : [];
 
+  const skills = Array.isArray(obj.skills)
+    ? (obj.skills.filter(
+        (sk) =>
+          sk &&
+          typeof sk === 'object' &&
+          typeof (sk as SkillEntry).id === 'string' &&
+          typeof (sk as SkillEntry).name === 'string' &&
+          typeof (sk as SkillEntry).instructions === 'string'
+      ) as SkillEntry[])
+    : undefined;
+
   const settings =
     obj.settings && typeof obj.settings === 'object'
       ? (obj.settings as Partial<InferenceSettings>)
@@ -187,7 +202,8 @@ export function parseFoundryBackup(
     sessions.length === 0 &&
     memories.length === 0 &&
     routines.length === 0 &&
-    routineRuns.length === 0
+    routineRuns.length === 0 &&
+    (!skills || skills.length === 0)
   ) {
     return { ok: false, error: 'Backup file does not contain any restorable data.' };
   }
@@ -202,6 +218,7 @@ export function parseFoundryBackup(
       memories,
       routines,
       routineRuns,
+      ...(skills ? { skills } : {}),
       settings,
     },
   };
@@ -238,6 +255,7 @@ export function mergeFoundryBackup(
     memories: MemoryEntry[];
     routines: Routine[];
     routineRuns: RoutineRun[];
+    skills?: SkillEntry[];
   },
   bundle: FoundryBackupBundle,
   mode: 'merge' | 'replace'
@@ -246,6 +264,7 @@ export function mergeFoundryBackup(
   memories: MemoryEntry[];
   routines: Routine[];
   routineRuns: RoutineRun[];
+  skills?: SkillEntry[];
 } {
   if (mode === 'replace') {
     return {
@@ -253,6 +272,7 @@ export function mergeFoundryBackup(
       memories: bundle.memories,
       routines: bundle.routines,
       routineRuns: bundle.routineRuns.slice(0, 60),
+      skills: bundle.skills !== undefined ? bundle.skills : current.skills,
     };
   }
 
@@ -261,5 +281,9 @@ export function mergeFoundryBackup(
     memories: mergeByIdWithTimestamp(current.memories, bundle.memories),
     routines: mergeByIdWithTimestamp(current.routines, bundle.routines),
     routineRuns: mergeByIdWithTimestamp(current.routineRuns, bundle.routineRuns).slice(0, 60),
+    skills:
+      bundle.skills !== undefined
+        ? mergeByIdWithTimestamp(current.skills || [], bundle.skills)
+        : current.skills,
   };
 }

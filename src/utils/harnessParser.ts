@@ -8,11 +8,13 @@ import type {
   ParsedFileOp,
   ParsedMemoryOp,
   ParsedPatchOp,
+  SkillEntry,
   SystemPreset,
   WorkspaceFile,
 } from '../types/harness';
 import { formatArtifactsForSystemPrompt } from './artifactVersions';
 import { formatMemoriesForSystemPrompt, MEMORY_PROMPT_MAX_CHARS } from './memoryStore';
+import { formatSkillsForSystemPrompt } from './skillStore';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
 export function inferLanguageFromPath(filePath: string): string {
@@ -370,6 +372,9 @@ export interface HarnessPromptOptions {
   artifactVersions?: Record<string, ArtifactVersion[]>;
   profileName?: string;
   profileInstructions?: string;
+  skills?: SkillEntry[];
+  invokedSkillIds?: string[];
+  skillsWriteEnabled?: boolean;
 }
 
 export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer working inside Foundry, a local development workspace.
@@ -400,6 +405,9 @@ export function buildHarnessSystemPrompt(
     artifactVersions,
     profileName,
     profileInstructions,
+    skills = [],
+    invokedSkillIds = [],
+    skillsWriteEnabled = true,
   } = options;
 
   const profileBlock =
@@ -441,6 +449,8 @@ export function buildHarnessSystemPrompt(
       ? []
       : ['write_file', 'patch_file', 'delete_file', ...(runCommandEnabled ? ['run_command'] : [])];
 
+  const enabledSkills = skills.filter((s) => s.enabled);
+
   const toolNames = [
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
@@ -448,6 +458,8 @@ export function buildHarnessSystemPrompt(
     ...(compactionToolEnabled ? ['compact_context'] : []),
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
     ...(routinesToolEnabled ? ['routine_list', 'routine_create', 'routine_update', 'routine_delete'] : []),
+    ...(enabledSkills.length > 0 ? ['read_skill'] : []),
+    ...(skillsWriteEnabled ? ['write_skill', 'delete_skill'] : []),
   ];
 
   const searchGuidance = activeEmbeddingModel && !workspaceAccessDisabled
@@ -471,7 +483,7 @@ You have access to tools: ${toolNames.join(', ')}.${
             : ''
         }${
           !workspaceAccessDisabled && !workspaceReadOnly
-            ? '\n- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.'
+            ? '\n- Prefer patch_file (or <foundry_patch>) for targeted edits instead of rewriting entire files.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.\n- Finish writing all required code edits before wrapping up; when Auto-Verify is enabled, Foundry automatically verifies your changes after all code is written and feeds any failures back to you to fix.'
             : !workspaceAccessDisabled && workspaceReadOnly
             ? '\n- Workspace access is READ-ONLY in this run; do not attempt to write, patch, or delete files.'
             : ''
@@ -491,8 +503,26 @@ You have access to tools: ${toolNames.join(', ')}.${
           routinesToolEnabled
             ? '\n- Use routine_list, routine_create, routine_update, and routine_delete whenever the user asks to view, schedule, edit, pause/resume, or delete recurring hourly, daily, or weekly Routines (optionally setting workspace_scope to "none", "session", or "all_readonly").'
             : ''
+        }${
+          enabledSkills.length > 0 || skillsWriteEnabled
+            ? `\n- ${
+                enabledSkills.length > 0
+                  ? 'Use read_skill(name) to load full instructions from <available_skills> before implementing'
+                  : 'Manage reusable skills'
+              }${
+                skillsWriteEnabled
+                  ? ', and use write_skill (create new or pass target/slug to edit an existing skill in place) or delete_skill whenever the user asks you to create, edit, or remove a reusable skill.'
+                  : '.'
+              }`
+            : ''
         }`
       : '';
+
+  const formattedSkills =
+    enabledSkills.length > 0
+      ? formatSkillsForSystemPrompt(enabledSkills, { agentMode, invokedSkillIds })
+      : '';
+  const skillsBlock = formattedSkills ? `\n\n${formattedSkills}` : '';
 
   const memoryBlock =
     memoryEnabled && memories.length > 0
@@ -553,5 +583,5 @@ Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
 - Keep prose concise and focus strictly on technical changes or answers.
 - Use specific, targeted web search queries (concrete topics, entities, timeframes, or keywords rather than overly broad phrases) and write detailed, actionable routine prompts (clearly stating scope, sources/criteria, and desired output format) whenever specificity produces better results.
-- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${memoryBlock}${compactionBlock}${artifactsBlock}${workspaceSummary}`;
+- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${skillsBlock}${memoryBlock}${compactionBlock}${artifactsBlock}${workspaceSummary}`;
 }

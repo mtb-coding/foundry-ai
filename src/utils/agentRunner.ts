@@ -6,15 +6,29 @@ import type {
   InferenceSettings,
   MemoryEntry,
   Routine,
+  SkillEntry,
   StreamInterruption,
   WorkspaceFile,
 } from '../types/harness';
-import { inferLanguageFromPath, type HarnessPromptOptions } from './harnessParser';
+import {
+  inferLanguageFromPath,
+  parseAssistantResponse,
+  type HarnessPromptOptions,
+} from './harnessParser';
 import { applySurgicalPatch } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
 import type { WebFetchApiResponse, WebSearchApiResponse, WebSearchRequestOptions } from './webApi';
 import { createMaxAgentStepsInterruption } from './streamInterruption';
+import { findSkillByTarget, type UpsertSkillInput } from './skillStore';
+import {
+  alreadyRanSameVerifyAfterLastEdit,
+  buildAutoVerifyFeedbackMessage,
+  formatAutoVerifyStepOutput,
+  hasWorkspaceMutationSince,
+  resolveAutoVerifyPlan,
+  verifyWorkspaceStatic,
+} from './autoVerify';
 import {
   formatRoutineSchedule,
   formatRoutineWorkspaceScope,
@@ -434,6 +448,77 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'read_skill',
+      description:
+        'Load the full Markdown instructions for an enabled Foundry Skill by slug or name (or pass "*" / empty to list all available enabled skills).',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: {
+            type: 'string',
+            description: 'Skill slug or name from <available_skills> (e.g. "frontend-craft", "test-driven-fix"), or "*" to list all',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_skill',
+      description:
+        'Create a new reusable Foundry Skill or edit an existing skill in place (update its name, slug, description, instructions, always_active, or enabled state) so it can be invoked with /slug or loaded via read_skill.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: {
+            type: 'string',
+            description:
+              'Optional slug, name, or ID of an existing skill to edit in place (omit when creating a new skill)',
+          },
+          name: { type: 'string', description: 'Human-readable skill name (required when creating; optional when editing)' },
+          slug: {
+            type: 'string',
+            description: 'Optional kebab-case slash slug (e.g. "api-design"); derived from name if omitted',
+          },
+          description: {
+            type: 'string',
+            description: 'Concise trigger description explaining when this skill should be loaded and applied',
+          },
+          instructions: {
+            type: 'string',
+            description: 'Complete Markdown instructions, rules, checklist, or workflow for this skill (required when creating; optional when editing other fields)',
+          },
+          always_active: {
+            type: 'boolean',
+            description: 'Set true to inject full instructions into every turn; default false (loaded on demand)',
+          },
+          enabled: {
+            type: 'boolean',
+            description: 'Whether the skill is enabled (default true)',
+          },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_skill',
+      description: 'Delete an outdated Foundry Skill permanently by slug, name, or ID.',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Skill slug, name, or ID to remove' },
+        },
+        required: ['target'],
+      },
+    },
+  },
 ];
 
 export function parseXmlToolCalls(text: string): Array<{ name: string; arguments: Record<string, unknown> }> {
@@ -582,6 +667,12 @@ export interface ToolExecutionContext {
       patch: Partial<Omit<RoutineInput, 'id'>>
     ) => { updated: Routine | null; error?: string };
     remove: (target: string) => { deleted: Routine | null };
+  };
+  skills?: SkillEntry[];
+  skillActions?: {
+    list: () => SkillEntry[];
+    write: (input: UpsertSkillInput) => { saved: SkillEntry; updatedExisting?: boolean };
+    remove: (target: string) => { deleted: SkillEntry | null };
   };
 }
 
@@ -1068,6 +1159,96 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'read_skill') {
+      const allSkills = ctx.skillActions ? ctx.skillActions.list() : ctx.skills || [];
+      const enabledSkills = allSkills.filter((s) => s.enabled);
+      if (enabledSkills.length === 0) {
+        return { status: 'completed', output: 'No enabled skills are configured.' };
+      }
+      const requested = typeof args.name === 'string' ? args.name.trim() : '';
+      if (!requested || requested === '*') {
+        const list = enabledSkills
+          .map((s) => `- ${s.slug} (${s.name}): ${s.description}`)
+          .join('\n');
+        return { status: 'completed', output: `Enabled skills:\n${list}` };
+      }
+      const matched = findSkillByTarget(enabledSkills, requested);
+      if (!matched) {
+        const available = enabledSkills.map((s) => s.slug).join(', ');
+        return {
+          status: 'error',
+          output: `Skill not found: "${requested}". Available skills: ${available}`,
+        };
+      }
+      return {
+        status: 'completed',
+        output: `# Skill: ${matched.name} (${matched.slug})\n\n${matched.instructions}`,
+      };
+    }
+
+    if (name === 'write_skill') {
+      if (!ctx.skillActions) {
+        return { status: 'error', output: 'Writing skills is unavailable in this session.' };
+      }
+      const sTarget = String(args.target || args.id || '').trim();
+      const sName = typeof args.name === 'string' ? args.name.trim() : '';
+      const sSlug = typeof args.slug === 'string' ? args.slug.trim() : '';
+      const sDesc = typeof args.description === 'string' ? args.description.trim() : undefined;
+      const sInstructions =
+        typeof args.instructions === 'string' ? args.instructions.trim() : undefined;
+
+      const existingSkills = ctx.skillActions.list();
+      const matchedExisting =
+        (sTarget ? findSkillByTarget(existingSkills, sTarget) : undefined) ||
+        (sSlug ? findSkillByTarget(existingSkills, sSlug) : undefined) ||
+        (sName
+          ? existingSkills.find((s) => s.name.toLowerCase() === sName.toLowerCase())
+          : undefined);
+
+      if (!matchedExisting && (!sName || !sInstructions)) {
+        return {
+          status: 'error',
+          output:
+            'When creating a new skill, both name and instructions are required (or pass target to edit an existing skill).',
+        };
+      }
+
+      const { saved, updatedExisting } = ctx.skillActions.write({
+        id: matchedExisting?.id,
+        target: sTarget || undefined,
+        name: sName || undefined,
+        slug: sSlug || undefined,
+        description: sDesc,
+        instructions: sInstructions,
+        alwaysActive: args.always_active !== undefined ? Boolean(args.always_active) : undefined,
+        enabled: args.enabled !== undefined ? Boolean(args.enabled) : undefined,
+        source: 'model',
+      });
+      const verb = updatedExisting || Boolean(matchedExisting) ? 'Updated' : 'Created';
+      return {
+        status: 'completed',
+        output: `${verb} skill "${saved.name}" (/${saved.slug}) — ${saved.alwaysActive ? 'Always Active' : 'On-Demand (read_skill or /' + saved.slug + ')'}.`,
+      };
+    }
+
+    if (name === 'delete_skill') {
+      if (!ctx.skillActions) {
+        return { status: 'error', output: 'Deleting skills is unavailable in this session.' };
+      }
+      const target = String(args.target || args.name || args.slug || '').trim();
+      if (!target) {
+        return { status: 'error', output: 'Missing skill slug, name, or ID to delete.' };
+      }
+      const { deleted } = ctx.skillActions.remove(target);
+      if (!deleted) {
+        return { status: 'error', output: `Skill not found: "${target}".` };
+      }
+      return {
+        status: 'completed',
+        output: `Deleted skill "${deleted.name}" (/${deleted.slug}).`,
+      };
+    }
+
     return { status: 'error', output: `Unknown tool: ${name}` };
   } catch (err) {
     return {
@@ -1108,6 +1289,8 @@ export async function runLiveOllamaAgentLoop(params: {
   webActions?: ToolExecutionContext['webActions'];
   compactContext?: ToolExecutionContext['compactContext'];
   routineActions?: ToolExecutionContext['routineActions'];
+  skills?: SkillEntry[];
+  skillActions?: ToolExecutionContext['skillActions'];
   streamTurn?: typeof streamOllamaWireTurn;
 }): Promise<{
     text: string;
@@ -1142,6 +1325,8 @@ export async function runLiveOllamaAgentLoop(params: {
     webActions,
     compactContext,
     routineActions,
+    skills,
+    skillActions,
     streamTurn = streamOllamaWireTurn,
   } = params;
 
@@ -1165,7 +1350,20 @@ export async function runLiveOllamaAgentLoop(params: {
   let lastStats: GenerationStats = {};
   let interruption: StreamInterruption | undefined;
   let finishedCleanly = false;
-  const maxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
+  const baseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
+  const autoVerifyCommand = (settings.autoVerifyCommand || 'auto').trim() || 'auto';
+  const autoVerifyActive =
+    Boolean(settings.autoVerifyEnabled) &&
+    Boolean(autoVerifyCommand) &&
+    !workspaceReadOnly &&
+    !workspaceAccessDisabled &&
+    !disableRunCommand;
+  const autoVerifyMaxRetries = Math.max(1, Math.min(3, Number(settings.autoVerifyMaxRetries || 2)));
+  const maxSteps = autoVerifyActive
+    ? Math.min(14, baseMaxSteps + autoVerifyMaxRetries)
+    : baseMaxSteps;
+  let lastVerifyStepIndex = 0;
+  let verifyAttempts = 0;
 
   for (let turn = 0; turn < maxSteps; turn++) {
     if (signal.aborted) {
@@ -1217,6 +1415,15 @@ export async function runLiveOllamaAgentLoop(params: {
       ) {
         return false;
       }
+      if (
+        fnName === 'read_skill' &&
+        !(skillActions ? skillActions.list() : skills || []).some((s) => s.enabled)
+      ) {
+        return false;
+      }
+      if ((fnName === 'write_skill' || fnName === 'delete_skill') && !skillActions) {
+        return false;
+      }
       return true;
     });
 
@@ -1240,14 +1447,192 @@ export async function runLiveOllamaAgentLoop(params: {
     const calls = [...nativeCalls, ...xmlCalls];
 
     if (calls.length === 0) {
+      const parsedTurn = autoVerifyActive
+        ? parseAssistantResponse(turnResult.text, { isFinal: true })
+        : null;
+      const verifyFiles: Record<string, WorkspaceFile> = { ...localFiles };
+      const pendingTagUpserts: Array<{ path: string; content: string; previousContent?: string }> = [];
+
+      if (parsedTurn) {
+        for (const f of parsedTurn.files) {
+          const p = normalizeFilePath(f.path);
+          if (!p) continue;
+          const prev = verifyFiles[p]?.content;
+          verifyFiles[p] = {
+            path: p,
+            content: f.content,
+            language: f.language || inferLanguageFromPath(p),
+            updatedAt: Date.now(),
+            createdBy: 'model',
+            previousContent: prev !== f.content ? prev : undefined,
+          };
+          pendingTagUpserts.push({ path: p, content: f.content, previousContent: prev });
+        }
+        for (const patch of parsedTurn.patches) {
+          const p = normalizeFilePath(patch.path);
+          const existing = verifyFiles[p];
+          if (!existing) continue;
+          const patched = applySurgicalPatch(existing.content, patch.hunks);
+          if (patched.success) {
+            verifyFiles[p] = {
+              ...existing,
+              content: patched.patchedContent,
+              updatedAt: Date.now(),
+              createdBy: 'model',
+              previousContent: existing.content,
+            };
+            pendingTagUpserts.push({
+              path: p,
+              content: patched.patchedContent,
+              previousContent: existing.content,
+            });
+          }
+        }
+      }
+
+      const hasTagCodeEdits = Boolean(
+        parsedTurn &&
+          (parsedTurn.files.length > 0 ||
+            parsedTurn.patches.length > 0 ||
+            parsedTurn.artifacts.some((a) => a.type === 'react'))
+      );
+      const didMutateCode =
+        hasWorkspaceMutationSince(steps, lastVerifyStepIndex) || hasTagCodeEdits;
+      const verifyPlan =
+        autoVerifyActive && didMutateCode
+          ? resolveAutoVerifyPlan(
+              autoVerifyCommand,
+              verifyFiles,
+              diskRoot,
+              parsedTurn?.artifacts || []
+            )
+          : { mode: 'skip' as const, command: '' };
+
+      const canExecutePlan =
+        verifyPlan.mode === 'static' || (verifyPlan.mode === 'command' && Boolean(execCommand));
+
+      const shouldRunAutoVerify =
+        autoVerifyActive &&
+        !turnResult.interruption &&
+        didMutateCode &&
+        canExecutePlan &&
+        !alreadyRanSameVerifyAfterLastEdit(steps, verifyPlan.command) &&
+        verifyAttempts <= autoVerifyMaxRetries;
+
+      if (shouldRunAutoVerify) {
+        verifyAttempts += 1;
+        const maxAttempts = autoVerifyMaxRetries + 1;
+        const verifyStepId = `verify-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const verifyStep: AgentToolStep = {
+          id: verifyStepId,
+          name: 'auto_verify',
+          arguments: {
+            command: verifyPlan.command,
+            attempt: verifyAttempts,
+            maxAttempts,
+          },
+          status: 'running',
+        };
+        steps.push(verifyStep);
+        onUpdate(
+          turnResult.text,
+          [...steps],
+          lastStats,
+          { thinking: lastThinking || undefined, isThinking: false },
+          [...rounds]
+        );
+
+        const verifyStarted = performance.now();
+        let verifyExitCode = 1;
+        let verifyStdout = '';
+        let verifyStderr = '';
+        try {
+          if (verifyPlan.mode === 'static') {
+            const res = verifyWorkspaceStatic(verifyFiles, parsedTurn?.artifacts || []);
+            verifyExitCode = res.exitCode;
+            verifyStdout = res.stdout;
+            verifyStderr = res.stderr;
+          } else if (execCommand) {
+            const res = await execCommand(verifyPlan.command, verifyFiles, diskRoot);
+            verifyExitCode = res.exitCode;
+            verifyStdout = res.stdout || '';
+            verifyStderr = res.stderr || '';
+          }
+        } catch (err) {
+          verifyExitCode = 1;
+          verifyStderr = err instanceof Error ? err.message : String(err);
+        }
+
+        verifyStep.status = verifyExitCode === 0 ? 'completed' : 'error';
+        verifyStep.durationMs = Math.round(performance.now() - verifyStarted);
+        verifyStep.output = formatAutoVerifyStepOutput({
+          command: verifyPlan.command,
+          exitCode: verifyExitCode,
+          stdout: verifyStdout,
+          stderr: verifyStderr,
+          attempt: verifyAttempts,
+          maxAttempts,
+        });
+        lastVerifyStepIndex = steps.length;
+
+        const canRetryAutoFix =
+          verifyExitCode !== 0 &&
+          verifyAttempts <= autoVerifyMaxRetries &&
+          turn + 1 < maxSteps &&
+          !signal.aborted;
+
+        if (canRetryAutoFix) {
+          // Persist any XML file/patch edits into localFiles before looping so the model can patch them
+          for (const up of pendingTagUpserts) {
+            localFiles[up.path] = verifyFiles[up.path];
+            onUpsertFile(up.path, up.content, up.previousContent);
+          }
+          rounds.push({
+            thinking: turnResult.thinking || undefined,
+            text: turnResult.text,
+            stepIds: [verifyStepId],
+          });
+          onUpdate(
+            turnResult.text,
+            [...steps],
+            lastStats,
+            { thinking: lastThinking || undefined, isThinking: false },
+            [...rounds]
+          );
+          wireMessages.push({
+            role: 'assistant',
+            content: turnResult.text || '(Completed edits.)',
+            ...(turnResult.thinking ? { thinking: turnResult.thinking } : {}),
+          });
+          wireMessages.push({
+            role: 'user',
+            content: buildAutoVerifyFeedbackMessage({
+              command: verifyPlan.command,
+              exitCode: verifyExitCode,
+              stdout: verifyStdout,
+              stderr: verifyStderr,
+              attempt: verifyAttempts,
+              maxRetries: autoVerifyMaxRetries,
+            }),
+          });
+          continue;
+        }
+      }
+
       finalText = turnResult.text;
       lastThinking = turnResult.thinking;
       interruption = turnResult.interruption;
       finishedCleanly = true;
-      onUpdate(finalText, [...steps], lastStats, {
-        thinking: lastThinking || undefined,
-        isThinking: false,
-      }, [...rounds]);
+      onUpdate(
+        finalText,
+        [...steps],
+        lastStats,
+        {
+          thinking: lastThinking || undefined,
+          isThinking: false,
+        },
+        [...rounds]
+      );
       break;
     }
 
@@ -1315,6 +1700,8 @@ export async function runLiveOllamaAgentLoop(params: {
         webActions,
         compactContext: wrappedCompactContext,
         routineActions,
+        skills,
+        skillActions,
       });
 
       step.status = result.status;

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
+  BookMarked,
   Brain,
   Check,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   Quote,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   StopCircle,
   Terminal,
   Wrench,
@@ -93,6 +95,26 @@ function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): b
 
 function summarizeStepArgs(step: AgentToolStep): string {
   const args = step.arguments || {};
+  if (step.name === 'auto_verify' && typeof args.command === 'string') {
+    const attempt = typeof args.attempt === 'number' ? args.attempt : null;
+    const maxAttempts = typeof args.maxAttempts === 'number' ? args.maxAttempts : null;
+    return attempt && maxAttempts
+      ? `${args.command} (${attempt}/${maxAttempts})`
+      : args.command;
+  }
+  if (step.name === 'read_skill') {
+    const skillName = typeof args.name === 'string' ? args.name.trim() : '';
+    return skillName && skillName !== '*' ? `/${skillName}` : 'list skills';
+  }
+  if (step.name === 'write_skill') {
+    const slug = typeof args.slug === 'string' && args.slug.trim() ? `/${args.slug.trim()}` : '';
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    return slug || name;
+  }
+  if (step.name === 'delete_skill') {
+    const target = typeof args.target === 'string' ? args.target.trim() : '';
+    return target ? `/${target.replace(/^\/+/, '')}` : '';
+  }
   if (typeof args.path === 'string') return args.path;
   if (typeof args.url === 'string') return args.url;
   if (typeof args.command === 'string') return args.command;
@@ -113,6 +135,8 @@ const ToolStepsPanel: React.FC<{
   );
   const isStepsOpen = stepsExpanded || hasActiveStep;
 
+  const lastVerifyStep = [...steps].reverse().find((s) => s.name === 'auto_verify');
+
   return (
     <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
       <button
@@ -121,14 +145,26 @@ const ToolStepsPanel: React.FC<{
         aria-expanded={isStepsOpen}
         className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
       >
-        <span className="inline-flex items-center gap-2 font-medium">
+        <span className="inline-flex items-center gap-2 font-medium flex-wrap">
           <Wrench className="w-3.5 h-3.5 text-blue-500" />
           <span>Agent Tool Steps ({steps.length})</span>
-          {hasActiveStep && (
+          {hasActiveStep ? (
             <span className="text-[11px] font-mono text-blue-500">
               · {steps.some((s) => s.status === 'awaiting_approval') ? 'Awaiting Approval' : 'Running'}
             </span>
-          )}
+          ) : lastVerifyStep ? (
+            <span
+              data-testid="tool-steps-verify-badge"
+              className={`inline-flex items-center gap-1 text-[11px] font-mono ${
+                lastVerifyStep.status === 'completed'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-red-500 dark:text-red-400'
+              }`}
+            >
+              · <ShieldCheck className="w-3 h-3" />
+              {lastVerifyStep.status === 'completed' ? 'Verified' : 'Verify Failed'}
+            </span>
+          ) : null}
         </span>
         {isStepsOpen ? (
           <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
@@ -141,16 +177,44 @@ const ToolStepsPanel: React.FC<{
         <div className="px-3 pb-3 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
           {steps.map((step) => {
             const summary = summarizeStepArgs(step);
+            const isAutoVerify = step.name === 'auto_verify';
+            const isSkillTool =
+              step.name === 'read_skill' ||
+              step.name === 'write_skill' ||
+              step.name === 'delete_skill';
             return (
               <div
                 key={step.id}
-                className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] px-3 py-2 space-y-1.5"
+                data-testid={isAutoVerify ? 'agent-step-auto-verify' : undefined}
+                className={`rounded-md border px-3 py-2 space-y-1.5 ${
+                  isAutoVerify
+                    ? step.status === 'completed'
+                      ? 'border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/8'
+                      : step.status === 'error'
+                      ? 'border-red-500/30 bg-red-500/5 dark:bg-red-500/8'
+                      : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822]'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0 font-mono">
-                    <Terminal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    {isAutoVerify ? (
+                      <ShieldCheck
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          step.status === 'completed'
+                            ? 'text-emerald-500'
+                            : step.status === 'error'
+                            ? 'text-red-500'
+                            : 'text-blue-500'
+                        }`}
+                      />
+                    ) : isSkillTool ? (
+                      <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    ) : (
+                      <Terminal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
                     <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
-                      {step.name}
+                      {isAutoVerify ? 'Auto-Verify' : step.name}
                     </span>
                     {summary && (
                       <span className="text-slate-500 dark:text-slate-400 truncate">
@@ -174,7 +238,13 @@ const ToolStepsPanel: React.FC<{
                           : 'text-blue-500'
                       }
                     >
-                      {step.status === 'awaiting_approval' ? 'Confirm' : step.status}
+                      {step.status === 'awaiting_approval'
+                        ? 'Confirm'
+                        : isAutoVerify && step.status === 'completed'
+                        ? 'passed'
+                        : isAutoVerify && step.status === 'error'
+                        ? 'failed'
+                        : step.status}
                     </span>
                   </div>
                 </div>

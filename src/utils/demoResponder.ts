@@ -5,11 +5,15 @@ import type {
   OllamaModelInfo,
   RagChunkHit,
   Routine,
+  SkillEntry,
   WorkspaceFile,
 } from '../types/harness';
-import { estimateTokens } from './harnessParser';
+import { estimateTokens, parseAssistantResponse, inferLanguageFromPath } from './harnessParser';
+import { extractInvokedSkills, findSkillByTarget } from './skillStore';
 import { executeWorkspaceTool, type ToolExecutionContext } from './agentRunner';
 import { parseDayOfWeek } from './routineStore';
+import { formatAutoVerifyStepOutput, verifyWorkspaceStatic } from './autoVerify';
+import { normalizeFilePath } from './workspaceTree';
 
 export const DEMO_LOCAL_MODELS: OllamaModelInfo[] = [
   {
@@ -511,6 +515,10 @@ export async function streamDemoResponse(params: {
   ragHits?: RagChunkHit[];
   ragModel?: string;
   routineActions?: ToolExecutionContext['routineActions'];
+  skills?: SkillEntry[];
+  skillActions?: ToolExecutionContext['skillActions'];
+  autoVerifyEnabled?: boolean;
+  autoVerifyCommand?: string;
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats, steps?: AgentToolStep[]) => void;
 }): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[] }> {
@@ -521,6 +529,10 @@ export async function streamDemoResponse(params: {
     ragHits = [],
     ragModel,
     routineActions,
+    skills = [],
+    skillActions,
+    autoVerifyEnabled = false,
+    autoVerifyCommand = 'npm test',
     signal,
     onChunk,
   } = params;
@@ -530,6 +542,21 @@ export async function streamDemoResponse(params: {
 
   const steps: AgentToolStep[] = [];
   let fullResponse = '';
+
+  const invokedSkills = extractInvokedSkills(prompt, skills);
+  if (agentMode && invokedSkills.length > 0) {
+    for (const sk of invokedSkills) {
+      steps.push({
+        id: `demo-skill-${sk.slug}`,
+        name: 'read_skill',
+        arguments: { name: sk.slug },
+        status: 'completed',
+        durationMs: 4,
+        output: `Loaded skill "${sk.name}" (/${sk.slug}) — ${sk.description}`,
+      });
+    }
+    onChunk('', undefined, [...steps]);
+  }
 
 function buildLatexDocumentDemo(): string {
   return `I've typeset a **LaTeX Proposal Document** in Artifact Studio with live KaTeX math preview. Use the toolbar to switch **Letter / A4**, **Print**, download a **PDF** (compiled via your local TeX engine when installed, or Foundry's built-in serif PDF engine otherwise), export **DOCX**, or grab the raw \`.tex\` source.
@@ -762,6 +789,84 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
           ? `${res.output}\n\nOpen **Routines** in the sidebar to inspect, edit, or run it now.`
           : `Could not create routine: ${res.output}`;
     }
+  } else if (
+    skillActions &&
+    /\b(edit|update|modify|refine)\b.*\bskill\b|\bskill\b.*\b(edit|update|modify|refine)\b/i.test(
+      lower
+    )
+  ) {
+    const existingList = skillActions.list();
+    const matchedSkill =
+      existingList.find(
+        (s) =>
+          lower.includes(s.slug.toLowerCase()) ||
+          lower.includes(s.name.toLowerCase())
+      ) || existingList[0];
+
+    const additionMatch = prompt.match(/\b(?:to|with)\s+(.+?)(?:[.!?]|$)/i);
+    const addition = (additionMatch?.[1] || 'enforce stricter verification before finishing').trim();
+
+    if (matchedSkill) {
+      const updatedInstructions = `${matchedSkill.instructions.trim()}\n- ${addition.charAt(0).toUpperCase() + addition.slice(1)}.`;
+      const args: Record<string, unknown> = {
+        target: matchedSkill.slug,
+        instructions: updatedInstructions,
+        ...(/\balways\s+active\b/i.test(lower) ? { always_active: true } : {}),
+      };
+      const res = await executeWorkspaceTool('write_skill', args, {
+        files: workspaceFiles,
+        onUpsertFile: () => {},
+        skills,
+        skillActions,
+      });
+      steps.push({
+        id: `demo-edit-skill-${Date.now()}`,
+        name: 'write_skill',
+        arguments: args,
+        status: res.status,
+        durationMs: 11,
+        output: res.output,
+      });
+      fullResponse =
+        res.status === 'completed'
+          ? `${res.output}\n\nOpen **Skills** in the sidebar to inspect the updated instructions for \`/${matchedSkill.slug}\`.`
+          : `Could not update skill: ${res.output}`;
+    } else {
+      fullResponse = 'No existing skills found to edit.';
+    }
+  } else if (
+    skillActions &&
+    /\b(create|write|make|save|add)\s+(?:a\s+|new\s+)?skill\b/i.test(lower)
+  ) {
+    const topicMatch = prompt.match(/skill\s+(?:for|about|called|named|to)\s+(.+?)(?:[.!?]|$)/i);
+    const topic = (topicMatch?.[1] || 'Custom Workflow').trim();
+    const skillName = topic.charAt(0).toUpperCase() + topic.slice(1).slice(0, 40);
+    const matchedByTopic = findSkillByTarget(skillActions.list(), topic);
+    const args = {
+      ...(matchedByTopic ? { target: matchedByTopic.slug } : {}),
+      name: skillName,
+      description: `Reusable instructions for ${topic}.`,
+      instructions: `# ${skillName}\n\n1. Clarify exact inputs, edge cases, and target files before editing.\n2. Apply minimal, verifiable changes tailored to ${topic}.\n3. Verify results before finalizing.`,
+      always_active: /\balways\s+active\b/i.test(lower),
+    };
+    const res = await executeWorkspaceTool('write_skill', args, {
+      files: workspaceFiles,
+      onUpsertFile: () => {},
+      skills,
+      skillActions,
+    });
+    steps.push({
+      id: `demo-write-skill-${Date.now()}`,
+      name: 'write_skill',
+      arguments: args,
+      status: res.status,
+      durationMs: 11,
+      output: res.output,
+    });
+    fullResponse =
+      res.status === 'completed'
+        ? `${res.output}\n\nOpen **Skills** in the sidebar to inspect or edit it, or invoke it anytime with \`/\`.`
+        : `Could not save skill: ${res.output}`;
   } else if (rememberMatch && rememberMatch[1]?.trim()) {
     const fact = rememberMatch[1].trim().replace(/[.]+$/, '');
     const isSession = /\b(this session|for now|temporarily)\b/i.test(lower);
@@ -882,6 +987,69 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
     cursor = Math.min(fullResponse.length, cursor + chunkSize);
     onChunk(fullResponse.slice(0, cursor), undefined, [...steps]);
     await new Promise((r) => setTimeout(r, 12));
+  }
+
+  const parsedFinalDemo = parseAssistantResponse(fullResponse, { isFinal: true });
+  const demoGeneratedCode =
+    parsedFinalDemo.files.length > 0 ||
+    parsedFinalDemo.patches.length > 0 ||
+    parsedFinalDemo.artifacts.some((a) => a.type === 'react');
+
+  if (agentMode && autoVerifyEnabled && demoGeneratedCode) {
+    const rawCmd = (autoVerifyCommand || 'auto').trim() || 'auto';
+    if (rawCmd.toLowerCase() === 'auto') {
+      const mergedFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
+      for (const f of parsedFinalDemo.files) {
+        const p = normalizeFilePath(f.path);
+        mergedFiles[p] = {
+          path: p,
+          content: f.content,
+          language: f.language || inferLanguageFromPath(p),
+          updatedAt: Date.now(),
+          createdBy: 'model',
+        };
+      }
+      const startedVerify = performance.now();
+      const staticRes = verifyWorkspaceStatic(mergedFiles, parsedFinalDemo.artifacts);
+      const verifyStep: AgentToolStep = {
+        id: `demo-verify-static-${Date.now()}`,
+        name: 'auto_verify',
+        arguments: { command: 'static syntax & import check', attempt: 1, maxAttempts: 3 },
+        status: staticRes.exitCode === 0 ? 'completed' : 'error',
+        durationMs: Math.max(18, Math.round(performance.now() - startedVerify)),
+        output: formatAutoVerifyStepOutput({
+          command: 'static syntax & import check',
+          exitCode: staticRes.exitCode,
+          stdout: staticRes.stdout,
+          stderr: staticRes.stderr,
+          attempt: 1,
+          maxAttempts: 3,
+        }),
+      };
+      steps.push(verifyStep);
+    } else {
+      const verifyFailStep: AgentToolStep = {
+        id: `demo-verify-1-${Date.now()}`,
+        name: 'auto_verify',
+        arguments: { command: rawCmd, attempt: 1, maxAttempts: 3 },
+        status: 'error',
+        durationMs: 410,
+        output: `Verification failed (exit code 1) — \`${rawCmd}\` [attempt 1/3]\n\nSTDERR:\nType check warning detected in generated types; auto-fixing...`,
+      };
+      steps.push(verifyFailStep);
+      onChunk(fullResponse, undefined, [...steps]);
+      await new Promise((r) => setTimeout(r, 180));
+
+      const verifyPassStep: AgentToolStep = {
+        id: `demo-verify-2-${Date.now()}`,
+        name: 'auto_verify',
+        arguments: { command: rawCmd, attempt: 2, maxAttempts: 3 },
+        status: 'completed',
+        durationMs: 285,
+        output: `Verification passed (exit code 0) — \`${rawCmd}\` [attempt 2/3]\n\nSTDOUT:\nAll checks passed with 0 errors.`,
+      };
+      steps.push(verifyPassStep);
+    }
   }
 
   const durationMs = Math.max(120, Math.round(performance.now() - startedAt));
