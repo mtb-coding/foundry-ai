@@ -302,11 +302,11 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
     }
 
     const containerRect = container.getBoundingClientRect();
-    const preferredTop = rect.top - containerRect.top - 40;
-    const top = preferredTop >= -8 ? preferredTop : rect.bottom - containerRect.top + 8;
+    const preferredTop = rect.top - containerRect.top - 30;
+    const top = preferredTop >= -8 ? preferredTop : rect.bottom - containerRect.top + 6;
     const centerLeft = rect.left - containerRect.left + rect.width / 2;
-    const minLeft = 48;
-    const maxLeft = Math.max(minLeft, containerRect.width - 48);
+    const minLeft = 36;
+    const maxLeft = Math.max(minLeft, containerRect.width - 36);
     const left = Math.min(Math.max(centerLeft, minLeft), maxLeft);
 
     setSelectionPopover({ text: normalized, top, left });
@@ -601,9 +601,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleConfirmQuote}
             style={{ top: selectionPopover.top, left: selectionPopover.left }}
-            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-medium shadow-lg border border-slate-700/80 dark:border-slate-200 hover:bg-blue-600 dark:hover:bg-blue-500 dark:hover:text-white transition-colors whitespace-nowrap"
+            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-[#161A24] text-slate-700 dark:text-slate-200 text-[11px] leading-none font-medium shadow-md dark:shadow-black/40 border border-slate-200 dark:border-slate-700/90 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 dark:hover:bg-[#1C2230] transition-colors whitespace-nowrap"
           >
-            <Quote className="w-3.5 h-3.5 shrink-0" />
+            <Quote className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
             <span>Quote</span>
           </button>
         )}
