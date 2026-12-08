@@ -91,7 +91,7 @@ import {
   execWorkspaceCommand,
   writeDiskFile,
 } from './utils/workspaceApi';
-import { fetchUrlAsMarkdown, searchWeb } from './utils/webApi';
+import { fetchUrlAsMarkdown, searchWeb, searchWebImages } from './utils/webApi';
 import { appendUniqueQuote } from './utils/messageQuotes';
 import { isHtmlDocumentContent } from './utils/documentExport';
 import { classifyStreamError } from './utils/streamInterruption';
@@ -1262,6 +1262,8 @@ export default function App() {
                     search: (q, maxResults, options) =>
                       searchWeb(q, maxResults, controller.signal, options),
                     fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
+                    searchImages: (q, maxResults) =>
+                      searchWebImages(q, maxResults, controller.signal),
                   }
                 : undefined,
             });
@@ -2639,6 +2641,8 @@ export default function App() {
                   search: (q, maxResults, options) =>
                     searchWeb(q, maxResults, controller.signal, options),
                   fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
+                  searchImages: (q, maxResults) =>
+                    searchWebImages(q, maxResults, controller.signal),
                 }
               : undefined,
             compactContext: async (opts) => {

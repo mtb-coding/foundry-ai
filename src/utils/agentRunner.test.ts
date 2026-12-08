@@ -1421,5 +1421,125 @@ test('runLiveOllamaAgentLoop strips <tool_call> payloads containing <artifact> s
   assert.equal(result.steps[0].status, 'completed');
 });
 
+test('executeWorkspaceTool handles search_images formatting, empty results, and disabled error', async () => {
+  const webActions = {
+    search: async (query: string) => ({ ok: true, query, results: [] }),
+    fetchUrl: async (url: string) => ({ ok: true, url, finalUrl: url, title: '', markdown: '', truncated: false }),
+    searchImages: async (query: string) => ({
+      ok: true,
+      query,
+      provider: 'wikipedia-images+wikimedia-commons',
+      images: [
+        {
+          title: 'Saturn during Equinox',
+          imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/c/c7/Saturn_during_Equinox.jpg',
+          thumbnailUrl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/Saturn.jpg',
+          sourceUrl: 'https://en.wikipedia.org/wiki/Saturn',
+          width: 1200,
+          height: 600,
+          attribution: 'NASA / JPL',
+          provider: 'wikipedia-images',
+        },
+      ],
+    }),
+  };
+
+  const okRes = await executeWorkspaceTool(
+    'search_images',
+    { query: 'Saturn rings', max_results: 4 },
+    { files: {}, onUpsertFile: () => {}, webActions }
+  );
+  assert.equal(okRes.status, 'completed');
+  assert.match(okRes.output, /\*\*Saturn during Equinox\*\* \(1200x600\)/);
+  assert.match(okRes.output, /!\[Saturn during Equinox\]\(https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/c\/c7\/Saturn_during_Equinox\.jpg\)/);
+  assert.match(okRes.output, /Attribution: NASA \/ JPL/);
+
+  const emptyRes = await executeWorkspaceTool(
+    'search_images',
+    { query: 'nonexistent-xyz' },
+    {
+      files: {},
+      onUpsertFile: () => {},
+      webActions: {
+        ...webActions,
+        searchImages: async (query: string) => ({ ok: true, query, provider: 'web-images', images: [] }),
+      },
+    }
+  );
+  assert.equal(emptyRes.status, 'completed');
+  assert.match(emptyRes.output, /No public raster images found/);
+
+  const disabledRes = await executeWorkspaceTool(
+    'search_images',
+    { query: 'Saturn' },
+    { files: {}, onUpsertFile: () => {} }
+  );
+  assert.equal(disabledRes.status, 'error');
+  assert.match(disabledRes.output, /disabled/i);
+});
+
+test('runLiveOllamaAgentLoop exposes search_images only when wired and lets the model embed fetched images', async () => {
+  const toolSets: string[][] = [];
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-img', role: 'user', content: 'Show me a photo of Saturn', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, webToolsEnabled: true },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    webActions: {
+      search: async (query) => ({ ok: true, query, results: [] }),
+      fetchUrl: async (url) => ({ ok: true, url, finalUrl: url, title: '', markdown: '', truncated: false }),
+      searchImages: async (query) => ({
+        ok: true,
+        query,
+        provider: 'wikipedia-images',
+        images: [
+          {
+            title: 'Saturn Equinox',
+            imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/c/c7/Saturn_during_Equinox.jpg',
+            thumbnailUrl: 'https://upload.wikimedia.org/wikipedia/commons/c/c7/Saturn_during_Equinox.jpg',
+            sourceUrl: 'https://en.wikipedia.org/wiki/Saturn',
+            width: 1200,
+            height: 600,
+            attribution: 'Wikipedia',
+            provider: 'wikipedia-images',
+          },
+        ],
+      }),
+    },
+    streamTurn: async ({ wireMessages, tools }) => {
+      toolSets.push((tools || []).map((t) => (t as { function: { name: string } }).function.name));
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'search_images', arguments: { query: 'Saturn planet rings' } } }],
+          stats: {},
+        };
+      }
+      const lastTool = [...wireMessages].reverse().find((m) => m.role === 'tool');
+      assert.match(lastTool?.content || '', /Saturn_during_Equinox\.jpg/);
+      return {
+        text: 'Here is Saturn during equinox:\n\n![Saturn Equinox](https://upload.wikimedia.org/wikipedia/commons/c/c7/Saturn_during_Equinox.jpg)',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+
+  assert.equal(toolSets[0].includes('search_images'), true);
+  assert.equal(result.steps.length, 1);
+  assert.equal(result.steps[0].name, 'search_images');
+  assert.equal(result.steps[0].status, 'completed');
+  assert.match(result.text, /!\[Saturn Equinox\]\(https:\/\/upload\.wikimedia\.org/);
+});
+
 
 

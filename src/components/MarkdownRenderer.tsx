@@ -12,6 +12,12 @@ import {
   renderMarkdownMathToHtml,
   splitDisplayMathBlocks,
 } from '../utils/markdownMath';
+import {
+  parseMarkdownImagesAndLinks,
+  parseStandaloneMarkdownImages,
+  type ParsedMarkdownImage,
+} from '../utils/markdownImages';
+import { ProxiedWebImage } from './ProxiedWebImage';
 
 interface MarkdownRendererProps {
   text: string;
@@ -57,6 +63,29 @@ function renderMathSegments(text: string, keyPrefix: string): React.ReactNode[] 
   });
 }
 
+function renderRichSegments(text: string, keyPrefix: string): React.ReactNode[] {
+  return parseMarkdownImagesAndLinks(text).map((tok, i) => {
+    const key = `${keyPrefix}-r${i}`;
+    if (tok.kind === 'image') {
+      return <ProxiedWebImage key={key} image={tok.image} compact />;
+    }
+    if (tok.kind === 'link') {
+      return (
+        <a
+          key={key}
+          href={tok.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-blue-600 dark:text-blue-400 underline underline-offset-2 hover:text-blue-500 break-words"
+        >
+          {tok.label}
+        </a>
+      );
+    }
+    return <React.Fragment key={key}>{renderMathSegments(tok.text, key)}</React.Fragment>;
+  });
+}
+
 function renderInline(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
@@ -66,7 +95,7 @@ function renderInline(text: string): React.ReactNode[] {
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > last) {
-      parts.push(...renderMathSegments(text.slice(last, match.index), `t${key}`));
+      parts.push(...renderRichSegments(text.slice(last, match.index), `t${key}`));
     }
     const token = match[0];
     if (token.startsWith('`') && token.endsWith('`')) {
@@ -81,13 +110,13 @@ function renderInline(text: string): React.ReactNode[] {
     } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
         <strong key={key++} className="font-semibold text-slate-900 dark:text-white">
-          {renderMathSegments(token.slice(2, -2), `b${key}`)}
+          {renderRichSegments(token.slice(2, -2), `b${key}`)}
         </strong>
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       parts.push(
         <em key={key++} className="italic">
-          {renderMathSegments(token.slice(1, -1), `i${key}`)}
+          {renderRichSegments(token.slice(1, -1), `i${key}`)}
         </em>
       );
     }
@@ -95,7 +124,7 @@ function renderInline(text: string): React.ReactNode[] {
   }
 
   if (last < text.length) {
-    parts.push(...renderMathSegments(text.slice(last), `t${key}`));
+    parts.push(...renderRichSegments(text.slice(last), `t${key}`));
   }
   return parts;
 }
@@ -345,6 +374,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
               const lines = region.text.split('\n');
               const elements: React.ReactNode[] = [];
               let listBuffer: string[] = [];
+              let imageBuffer: ParsedMarkdownImage[] = [];
               let lIdx = 0;
               const prefix = `${idx}-${rIdx}`;
 
@@ -360,13 +390,46 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                 listBuffer = [];
               };
 
+              const flushImages = (keyPrefix: string) => {
+                if (imageBuffer.length === 0) return;
+                if (imageBuffer.length === 1) {
+                  elements.push(
+                    <ProxiedWebImage key={`${keyPrefix}-img-0`} image={imageBuffer[0]} />
+                  );
+                } else {
+                  elements.push(
+                    <div
+                      key={`${keyPrefix}-gallery`}
+                      data-testid="web-image-gallery"
+                      className="my-2.5 grid grid-cols-1 sm:grid-cols-2 gap-3"
+                    >
+                      {imageBuffer.map((img, imgIdx) => (
+                        <ProxiedWebImage key={`${keyPrefix}-img-${imgIdx}`} image={img} compact />
+                      ))}
+                    </div>
+                  );
+                }
+                imageBuffer = [];
+              };
+
               while (lIdx < lines.length) {
                 const trimmed = lines[lIdx].trim();
                 if (!trimmed) {
                   flushList(`${prefix}-${lIdx}`);
+                  flushImages(`${prefix}-${lIdx}`);
                   lIdx += 1;
                   continue;
                 }
+
+                const standaloneImgs = parseStandaloneMarkdownImages(trimmed);
+                if (standaloneImgs) {
+                  flushList(`${prefix}-${lIdx}`);
+                  imageBuffer.push(...standaloneImgs);
+                  lIdx += 1;
+                  continue;
+                }
+
+                flushImages(`${prefix}-${lIdx}`);
 
                 if (!/^#{1,3}\s/.test(trimmed)) {
                   const table = tryParseMarkdownTable(lines, lIdx);
@@ -415,6 +478,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                 lIdx += 1;
               }
               flushList(`${prefix}-end`);
+              flushImages(`${prefix}-end`);
               return <React.Fragment key={`t-${rIdx}`}>{elements}</React.Fragment>;
             })}
           </React.Fragment>

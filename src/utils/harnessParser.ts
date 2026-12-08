@@ -624,7 +624,7 @@ export function buildHarnessSystemPrompt(
   const toolNames = [
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
-    ...(webToolsEnabled ? ['web_search', 'fetch_url'] : []),
+    ...(webToolsEnabled ? ['web_search', 'fetch_url', 'search_images'] : []),
     ...(compactionToolEnabled ? ['compact_context'] : []),
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
     ...(routinesToolEnabled ? ['routine_list', 'routine_create', 'routine_update', 'routine_delete'] : []),
@@ -659,7 +659,7 @@ You have access to tools: ${toolNames.join(', ')}.${
             : ''
         }${
           webToolsEnabled
-            ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.'
+            ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.\n- Use search_images when the user asks to see, find, or illustrate something with real photos, diagrams, or visual references (or reuse image URLs extracted by fetch_url). Display fetched images directly inline in your chat reply using standard Markdown `![descriptive alt](exact_image_url)` — Foundry proxies and renders them cleanly inline. Never fabricate or guess image URLs.'
             : ''
         }${
           compactionToolEnabled

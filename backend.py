@@ -658,7 +658,8 @@ def html_to_clean_markdown_with_images(
         inner = match.group(2)
         img_tokens = re.findall(r"__FOUNDRY_IMG_BLOCK_\d+__", inner)
         label = _strip_html_tags(re.sub(r"__FOUNDRY_IMG_BLOCK_\d+__", "", inner))
-        img_part = f"\n\n{'\n\n'.join(img_tokens)}\n\n" if img_tokens else ""
+        joined_imgs = "\n\n".join(img_tokens)
+        img_part = f"\n\n{joined_imgs}\n\n" if img_tokens else ""
         if not label:
             return img_part
         resolved = _resolve_safe_http_url(match.group(1), source_url)

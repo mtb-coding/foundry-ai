@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fetchPublicUrlAsMarkdown,
+  fetchPublicWebImage,
   htmlToCleanMarkdown,
   interleaveSearchResults,
   isBlockedIpAddress,
@@ -9,6 +10,7 @@ import {
   parseDuckDuckGoHtmlResults,
   parseGoogleNewsRss,
   searchWebFree,
+  searchWebImagesFree,
   validatePublicFetchUrl,
 } from './webTools';
 
@@ -398,4 +400,149 @@ test('searchWebFree routes news queries to Google News RSS and recency-filtered 
   assert.equal(res.results[0].title, 'World Summit Opens - AP');
   assert.match(res.results[0].snippet, /Sat, 05 Dec 2026/);
 });
+
+test('searchWebImagesFree aggregates Wikipedia, Wikimedia Commons, and Openverse raster images', async () => {
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('en.wikipedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              '1': {
+                index: 1,
+                title: 'Saturn',
+                fullurl: 'https://en.wikipedia.org/wiki/Saturn',
+                thumbnail: {
+                  source: 'https://upload.wikimedia.org/wikipedia/commons/thumb/saturn.jpg',
+                  width: 800,
+                  height: 450,
+                },
+              },
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('commons.wikimedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              '2': {
+                index: 1,
+                title: 'File:Saturn_Rings_Closeup.jpg',
+                imageinfo: [
+                  {
+                    url: 'https://upload.wikimedia.org/wikipedia/commons/Saturn_Rings_Closeup.jpg',
+                    thumburl: 'https://upload.wikimedia.org/wikipedia/commons/thumb/Saturn_Rings_Closeup.jpg',
+                    descriptionurl: 'https://commons.wikimedia.org/wiki/File:Saturn_Rings_Closeup.jpg',
+                    width: 1024,
+                    height: 768,
+                    mime: 'image/jpeg',
+                    extmetadata: {
+                      Artist: { value: 'NASA' },
+                      LicenseShortName: { value: 'Public domain' },
+                    },
+                  },
+                ],
+              },
+              '3': {
+                index: 2,
+                title: 'File:Vector_Icon.svg',
+                imageinfo: [
+                  {
+                    url: 'https://upload.wikimedia.org/wikipedia/commons/Vector_Icon.svg',
+                    width: 600,
+                    height: 600,
+                    mime: 'image/svg+xml',
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('api.openverse.org/v1/images')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: 'Night Sky Over Desert',
+              url: 'https://images.example.org/night-sky.webp',
+              thumbnail: 'https://images.example.org/night-sky-thumb.webp',
+              foreign_landing_url: 'https://example.org/photos/night-sky',
+              width: 1200,
+              height: 800,
+              creator: 'Jane Doe',
+              license: 'cc0',
+              source: 'flickr',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('', { status: 404 });
+  }) as typeof fetch;
+
+  const res = await searchWebImagesFree('saturn rings', 6, mockFetch);
+  assert.equal(res.ok, true);
+  assert.equal(res.images.length, 3);
+  assert.equal(res.provider, 'wikipedia-images+wikimedia-commons+openverse');
+  assert.equal(res.images.some((img) => img.imageUrl.endsWith('.svg')), false);
+  assert.equal(res.images[0].title, 'Saturn');
+  assert.equal(res.images[1].title, 'Saturn Rings Closeup');
+  assert.equal(res.images[2].title, 'Night Sky Over Desert');
+});
+
+test('fetchPublicWebImage proxies valid raster images and blocks private IPs, SVG MIME, and HTML payloads', async () => {
+  const publicLookup = async () => [{ address: '93.184.216.34' }];
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+
+  const okRes = await fetchPublicWebImage('https://images.example.org/photo.png', {
+    lookupFn: publicLookup,
+    fetchFn: (async () =>
+      new Response(pngBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      })) as typeof fetch,
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.contentType, 'image/png');
+  assert.equal(okRes.buffer?.byteLength, pngBytes.byteLength);
+
+  const svgRes = await fetchPublicWebImage('https://images.example.org/evil.svg', {
+    lookupFn: publicLookup,
+    fetchFn: (async () =>
+      new Response('<svg onload="alert(1)"></svg>', {
+        status: 200,
+        headers: { 'content-type': 'image/svg+xml' },
+      })) as typeof fetch,
+  });
+  assert.equal(svgRes.ok, false);
+  assert.equal(svgRes.status, 415);
+
+  const disguisedHtml = await fetchPublicWebImage('https://images.example.org/fake.png', {
+    lookupFn: publicLookup,
+    fetchFn: (async () =>
+      new Response('<!DOCTYPE html><html><body>Not an image</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      })) as typeof fetch,
+  });
+  assert.equal(disguisedHtml.ok, false);
+  assert.equal(disguisedHtml.status, 415);
+
+  const ssrfBlocked = await fetchPublicWebImage('http://127.0.0.1:11434/secret.png', {
+    lookupFn: publicLookup,
+    fetchFn: (async () => new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })) as typeof fetch,
+  });
+  assert.equal(ssrfBlocked.ok, false);
+  assert.equal(ssrfBlocked.status, 400);
+});
+
 

@@ -1038,6 +1038,15 @@ async function fetchJsonWithTimeout(
   }
 }
 
+async function fetchApiJson<T>(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs = 5500
+): Promise<T | null> {
+  const res = await fetchJsonWithTimeout(url, fetchFn, timeoutMs);
+  return res.ok ? (res.data as T) : null;
+}
+
 async function searchDuckDuckGoInstant(
   encodedQuery: string,
   query: string,

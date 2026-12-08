@@ -22,7 +22,12 @@ import { createPatchedVersion } from './artifactVersions';
 import { applySurgicalPatch, parseSearchReplaceHunks } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
-import type { WebFetchApiResponse, WebSearchApiResponse, WebSearchRequestOptions } from './webApi';
+import type {
+  WebFetchApiResponse,
+  WebImageSearchApiResponse,
+  WebSearchApiResponse,
+  WebSearchRequestOptions,
+} from './webApi';
 import { createMaxAgentStepsInterruption } from './streamInterruption';
 import { findSkillByTarget, type UpsertSkillInput } from './skillStore';
 import {
@@ -327,7 +332,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'fetch_url',
       description:
-        'Browse and read a public http(s) webpage or documentation URL (including links returned by web_search or links found inside fetched pages) as clean Markdown.',
+        'Browse and read a public http(s) webpage or documentation URL (including links returned by web_search or links found inside fetched pages) as clean Markdown. Also extracts key images on the page as `![alt](url)` Markdown.',
       parameters: {
         type: 'object',
         properties: {
@@ -338,6 +343,28 @@ export const AGENT_TOOL_DEFINITIONS = [
           },
         },
         required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_images',
+      description:
+        'Search the public web for real photos, illustrations, diagrams, or visual references (free, no API key; queries Wikipedia, Wikimedia Commons, and Openverse). Returns verified image URLs, dimensions, source links, and attribution; include `![descriptive alt](image_url)` in your reply to display any returned image inline in chat.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Descriptive image search query (e.g. "Saturn rings Cassini photo", "Golden Gate Bridge fog")',
+          },
+          max_results: {
+            type: 'number',
+            description: 'Maximum number of images to return (1-10, default 6)',
+          },
+        },
+        required: ['query'],
       },
     },
   },
@@ -931,6 +958,7 @@ export interface ToolExecutionContext {
       options?: WebSearchRequestOptions
     ) => Promise<WebSearchApiResponse>;
     fetchUrl: (url: string, maxChars?: number) => Promise<WebFetchApiResponse>;
+    searchImages?: (query: string, maxResults?: number) => Promise<WebImageSearchApiResponse>;
   };
   compactContext?: (opts?: {
     keepRecent?: number;
@@ -1425,6 +1453,40 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'search_images') {
+      if (!ctx.webActions?.searchImages) {
+        return { status: 'error', output: 'Web image search is disabled in Engine Settings.' };
+      }
+      const query = String(args.query || '').trim();
+      if (!query) return { status: 'error', output: 'Empty image search query.' };
+      const maxResults = Math.max(1, Math.min(10, Number(args.max_results || 6)));
+      const res = await ctx.webActions.searchImages(query, maxResults);
+      if (!res.ok) {
+        return {
+          status: 'error',
+          output: res.error || `Image search failed for "${query}".`,
+        };
+      }
+      if (res.images.length === 0) {
+        return {
+          status: 'completed',
+          output: `No public raster images found for "${query}". Try a broader or more concrete visual search query.`,
+        };
+      }
+      const formatted = res.images
+        .map((img, i) => {
+          const safeAlt = (img.title || 'Web image').replace(/[\[\]\r\n]/g, ' ').trim();
+          const dims = img.width && img.height ? ` (${img.width}x${img.height})` : '';
+          const credit = img.attribution ? `\n   Attribution: ${img.attribution}` : '';
+          return `${i + 1}. **${safeAlt}**${dims}\n   Image URL: ${img.imageUrl}\n   Markdown: ![${safeAlt}](${img.imageUrl})\n   Source: ${img.sourceUrl}${credit}`;
+        })
+        .join('\n\n');
+      return {
+        status: 'completed',
+        output: `Image search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}\n\nTo display any of these images inline to the user, include its exact Markdown syntax \`![alt](image_url)\` in your reply (Foundry fetches and displays it through its secure image proxy). Only use exact URLs returned above—never invent image URLs.`,
+      };
+    }
+
     if (name === 'compact_context') {
       if (!ctx.compactContext) {
         return { status: 'error', output: 'Context compaction is unavailable in this session.' };
@@ -1820,7 +1882,10 @@ export async function runLiveOllamaAgentLoop(params: {
       if (disableRunCommand && fnName === 'run_command') return false;
       if (!enableFindFiles && fnName === 'find_files') return false;
       if (!semanticSearch && fnName === 'semantic_search') return false;
-      if (!webActions && (fnName === 'web_search' || fnName === 'fetch_url')) return false;
+      if (!webActions && (fnName === 'web_search' || fnName === 'fetch_url' || fnName === 'search_images')) {
+        return false;
+      }
+      if (fnName === 'search_images' && !webActions?.searchImages) return false;
       if (!compactContext && fnName === 'compact_context') return false;
       if (
         !memoryActions &&

@@ -347,14 +347,17 @@ test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_conte
     compactionToolEnabled: true,
   });
   assert.match(agentWithWeb, /web_search/);
+  assert.match(agentWithWeb, /search_images/);
   assert.match(agentWithWeb, /fetch_url/);
   assert.match(agentWithWeb, /compact_context/);
+  assert.match(agentWithWeb, /!\[descriptive alt\]\(exact_image_url\)/);
 
   const agentWithoutWeb = buildHarnessSystemPrompt('standard', '', {}, true, {
     webToolsEnabled: false,
     compactionToolEnabled: true,
   });
   assert.doesNotMatch(agentWithoutWeb, /\bweb_search\b/);
+  assert.doesNotMatch(agentWithoutWeb, /\bsearch_images\b/);
   assert.doesNotMatch(agentWithoutWeb, /\bfetch_url\b/);
   assert.match(agentWithoutWeb, /\bcompact_context\b/);
   assert.match(
