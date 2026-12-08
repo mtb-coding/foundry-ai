@@ -159,3 +159,21 @@ Intro with **bold** and *italic* and \`code\`.
   assert.match(documentXml, /<w:tbl>/);
   assert.match(documentXml, /11906/); // A4 page width in twips
 });
+
+test('buildPrintableHtmlDocument sanitizes HTML scripts and injects script-blocking CSP', () => {
+  const html = buildPrintableHtmlDocument({
+    title: 'Report',
+    format: 'html',
+    content:
+      '<!doctype html><html><head><style>body{color:#111;}</style><script>alert(1)</script></head><body><h1 onclick="steal()">Safe Heading</h1><a href="javascript:alert(2)">Link</a><iframe src="https://evil.test"></iframe></body></html>',
+  });
+  assert.match(html, /Content-Security-Policy/i);
+  assert.match(html, /script-src 'none'/i);
+  assert.doesNotMatch(html, /<script/i);
+  assert.doesNotMatch(html, /onclick=/i);
+  assert.doesNotMatch(html, /javascript:/i);
+  assert.doesNotMatch(html, /<iframe/i);
+  assert.match(html, /Safe Heading/);
+  assert.match(html, /color:#111/);
+});
+

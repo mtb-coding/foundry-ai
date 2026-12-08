@@ -279,6 +279,8 @@ export interface StudioSession {
   title: string;
   updatedAt: number;
   pinned?: boolean;
+  autoTitled?: boolean;
+  manuallyRenamed?: boolean;
   model: string;
   diskRoot?: string;
   parentSessionId?: string;

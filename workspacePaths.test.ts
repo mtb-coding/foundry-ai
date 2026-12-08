@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { deleteWorkspaceFile, isUnsafeRelativePath, resolveSafeWritePath } from './workspacePaths';
+import {
+  deleteWorkspaceFile,
+  isSensitiveSystemDirectory,
+  isSensitiveWorkspaceFile,
+  isUnsafeRelativePath,
+  resolveSafeWritePath,
+} from './workspacePaths';
 
 function makeWorkspace(): { root: string; cleanup: () => void } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-del-'));
@@ -12,6 +18,20 @@ function makeWorkspace(): { root: string; cleanup: () => void } {
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+test('isSensitiveSystemDirectory blocks OS and credential folders while allowing project folders', () => {
+  assert.equal(isSensitiveSystemDirectory('/', '/home/alice'), true);
+  assert.equal(isSensitiveSystemDirectory('/etc', '/home/alice'), true);
+  assert.equal(isSensitiveSystemDirectory('/etc/nginx', '/home/alice'), true);
+  assert.equal(isSensitiveSystemDirectory('/home/alice/.ssh', '/home/alice'), true);
+  assert.equal(isSensitiveSystemDirectory('/home/alice/.aws/sso', '/home/alice'), true);
+  assert.equal(isSensitiveSystemDirectory('C:\\Windows\\System32', 'C:\\Users\\Alice'), true);
+  assert.equal(isSensitiveSystemDirectory('C:\\Users\\Alice\\.ssh', 'C:\\Users\\Alice'), true);
+
+  assert.equal(isSensitiveSystemDirectory('/home/alice/projects/foundry', '/home/alice'), false);
+  assert.equal(isSensitiveSystemDirectory('/tmp/foundry-workspace', '/home/alice'), false);
+  assert.equal(isSensitiveSystemDirectory('C:\\Users\\Alice\\Documents\\app', 'C:\\Users\\Alice'), false);
+});
 
 test('isUnsafeRelativePath rejects traversal and absolute paths', () => {
   assert.equal(isUnsafeRelativePath('src/app.ts'), false);
@@ -147,4 +167,23 @@ test('resolveSafeWritePath allows contained writes and blocks symlink escapes', 
     fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('isSensitiveWorkspaceFile skips .env, private keys, and credential files while allowing templates and code', () => {
+  assert.equal(isSensitiveWorkspaceFile('.env'), true);
+  assert.equal(isSensitiveWorkspaceFile('config/.env.local'), true);
+  assert.equal(isSensitiveWorkspaceFile('.env.production'), true);
+  assert.equal(isSensitiveWorkspaceFile('certs/server.pem'), true);
+  assert.equal(isSensitiveWorkspaceFile('keys/private.key'), true);
+  assert.equal(isSensitiveWorkspaceFile('.npmrc'), true);
+  assert.equal(isSensitiveWorkspaceFile('credentials.json'), true);
+  assert.equal(isSensitiveWorkspaceFile('deploy/service-account-prod.json'), true);
+  assert.equal(isSensitiveWorkspaceFile('infra/terraform.tfstate'), true);
+  assert.equal(isSensitiveWorkspaceFile('infra/terraform.tfstate.backup'), true);
+
+  assert.equal(isSensitiveWorkspaceFile('.env.example'), false);
+  assert.equal(isSensitiveWorkspaceFile('api/.env.sample'), false);
+  assert.equal(isSensitiveWorkspaceFile('src/App.tsx'), false);
+  assert.equal(isSensitiveWorkspaceFile('package.json'), false);
+});
+
 

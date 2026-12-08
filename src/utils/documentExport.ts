@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
 import { tryParseMarkdownTable, type TableAlignment } from './markdownTables';
@@ -530,6 +531,45 @@ function collectActiveKatexCss(): string {
   return rules.join('\n');
 }
 
+const PRINT_CSP_META =
+  '<meta http-equiv="Content-Security-Policy" content="script-src \'none\'; object-src \'none\'; base-uri \'none\';">';
+
+/**
+ * Strips scripts, active embeds, inline event handlers, and javascript:/vbscript: URLs
+ * from arbitrary HTML documents before printing inside a same-origin hidden iframe,
+ * while preserving CSS stylesheets, typography, tables, and layout markup.
+ */
+export function sanitizeHtmlForPrint(rawHtml: string): string {
+  let cleaned = rawHtml
+    .replace(/<(script|iframe|object|embed|base|applet)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|iframe|object|embed|base|applet)\b[^>]*\/?>/gi, '')
+    .replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s(href|src|xlink:href|action|formaction)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
+      ''
+    );
+
+  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    const isFullDoc = /<html[\s>]|<head[\s>]|<!doctype/i.test(cleaned);
+    cleaned = String(
+      DOMPurify.sanitize(cleaned, {
+        WHOLE_DOCUMENT: isFullDoc,
+        ADD_TAGS: ['style', 'link'],
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'base', 'applet'],
+      })
+    );
+  }
+  return cleaned;
+}
+
+export function injectPrintCspMeta(html: string): string {
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head([^>]*)>/i, `<head$1>\n${PRINT_CSP_META}`);
+  }
+  return `<!doctype html><html><head>${PRINT_CSP_META}</head><body>${html}</body></html>`;
+}
+
 /**
  * Generates a self-contained, print-ready HTML document with @page rules and clean editorial CSS.
  */
@@ -547,18 +587,20 @@ export function buildPrintableHtmlDocument(input: DocumentExportInput): string {
   }
 
   if (format === 'html') {
+    const safeHtml = sanitizeHtmlForPrint(input.content);
     const printCss = `<style data-foundry-print="1">@page{size:${pageSize};margin:0.65in;}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}</style>`;
-    if (/<\/head>/i.test(input.content)) {
-      return input.content.replace(/<\/head>/i, `${printCss}</head>`);
+    if (/<\/head>/i.test(safeHtml)) {
+      return injectPrintCspMeta(safeHtml.replace(/<\/head>/i, `${printCss}</head>`));
     }
     return `<!doctype html>
 <html lang="en">
 <head>
+${PRINT_CSP_META}
 <meta charset="utf-8" />
 <title>${escapeHtml(input.title || 'Document')}</title>
 ${printCss}
 </head>
-<body>${input.content}</body>
+<body>${safeHtml}</body>
 </html>`;
   }
 
@@ -1632,7 +1674,7 @@ export function downloadHtmlDocument(input: DocumentExportInput): void {
  * Prints a document cleanly using a hidden iframe (avoids window.open popup blocks in iframes).
  */
 export function printDocument(input: DocumentExportInput): void {
-  const html = buildPrintableHtmlDocument(input);
+  const html = injectPrintCspMeta(buildPrintableHtmlDocument(input));
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.style.position = 'fixed';

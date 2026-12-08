@@ -8,12 +8,17 @@ import {
   Brain,
   Check,
   ChevronDown,
+  ChevronUp,
   Command,
   FileText,
   FolderUp,
   Globe,
   Image as ImageIcon,
+  ListPlus,
   Paperclip,
+  Pause,
+  Pencil,
+  Play,
   Quote,
   ShieldCheck,
   Sliders,
@@ -28,6 +33,7 @@ import type {
   UploadedAttachment,
   WorkspaceFile,
 } from '../types/harness';
+import type { QueuedPrompt } from '../utils/promptQueue';
 import { estimateTokens } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 
@@ -70,6 +76,16 @@ interface VibeComposerProps {
   autoVerifyEnabled?: boolean;
   autoVerifyCommand?: string;
   onToggleAutoVerify?: () => void;
+  queuedPrompts?: QueuedPrompt[];
+  queuePaused?: boolean;
+  onQueuePrompt?: () => void;
+  onRemoveQueuedPrompt?: (id: string) => void;
+  onEditQueuedPrompt?: (id: string) => void;
+  onMoveQueuedPromptUp?: (id: string) => void;
+  onMoveQueuedPromptDown?: (id: string) => void;
+  onToggleQueuePause?: () => void;
+  onClearQueue?: () => void;
+  onRunNextQueued?: () => void;
 }
 
 const VIBE_REFINEMENTS = [
@@ -118,6 +134,16 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   autoVerifyEnabled = false,
   autoVerifyCommand = '',
   onToggleAutoVerify,
+  queuedPrompts = [],
+  queuePaused = false,
+  onQueuePrompt,
+  onRemoveQueuedPrompt,
+  onEditQueuedPrompt,
+  onMoveQueuedPromptUp,
+  onMoveQueuedPromptDown,
+  onToggleQueuePause,
+  onClearQueue,
+  onRunNextQueued,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -253,10 +279,15 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     }
   };
 
+  const hasDraftInput = Boolean(prompt.trim() || attachments.length > 0 || quotes.length > 0);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!isStreaming && (prompt.trim() || attachments.length > 0 || quotes.length > 0)) {
+      if (!hasDraftInput) return;
+      if (isStreaming) {
+        onQueuePrompt?.();
+      } else {
         onSubmit();
       }
     }
@@ -275,6 +306,157 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
 
   return (
     <div className="space-y-2">
+      {queuedPrompts.length > 0 && (
+        <div
+          data-testid="prompt-queue-tray"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#111520] overflow-hidden"
+        >
+          <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800/80">
+            <div className="flex items-center gap-2 min-w-0">
+              <ListPlus className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                Queued ({queuedPrompts.length})
+              </span>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                {queuePaused
+                  ? 'Paused'
+                  : isStreaming
+                  ? 'Runs automatically next'
+                  : 'Ready to run'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onToggleQueuePause && (
+                <button
+                  type="button"
+                  data-testid="queue-toggle-pause-btn"
+                  onClick={onToggleQueuePause}
+                  aria-label={queuePaused ? 'Resume queued prompts' : 'Pause queued prompts'}
+                  title={queuePaused ? 'Resume auto-drain' : 'Pause auto-drain'}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    queuePaused
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {queuePaused ? (
+                    <>
+                      <Play className="w-2.5 h-2.5 fill-current" />
+                      Resume
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-2.5 h-2.5" />
+                      Pause
+                    </>
+                  )}
+                </button>
+              )}
+              {!isStreaming && onRunNextQueued && (
+                <button
+                  type="button"
+                  data-testid="queue-run-next-btn"
+                  onClick={onRunNextQueued}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  Run next
+                </button>
+              )}
+              {onClearQueue && (
+                <button
+                  type="button"
+                  data-testid="queue-clear-btn"
+                  onClick={onClearQueue}
+                  className="px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="max-h-36 overflow-y-auto divide-y divide-slate-200/60 dark:divide-slate-800/60">
+            {queuedPrompts.map((item, idx) => {
+              const label =
+                item.text ||
+                (item.quotes.length > 0
+                  ? `Quoted excerpt (${item.quotes.length})`
+                  : `${item.attachments.length} attachment${item.attachments.length === 1 ? '' : 's'}`);
+              return (
+                <div
+                  key={item.id}
+                  data-testid="queued-prompt-item"
+                  className="px-3 py-1.5 flex items-center gap-2 text-xs hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors"
+                >
+                  <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums w-4 shrink-0">
+                    {idx + 1}.
+                  </span>
+                  <span className="flex-1 min-w-0 truncate text-slate-700 dark:text-slate-200">
+                    {label}
+                  </span>
+                  {(item.attachments.length > 0 || item.quotes.length > 0) && (
+                    <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                      {[
+                        item.attachments.length > 0 ? `${item.attachments.length}f` : '',
+                        item.quotes.length > 0 ? `${item.quotes.length}q` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {idx > 0 && onMoveQueuedPromptUp && (
+                      <button
+                        type="button"
+                        onClick={() => onMoveQueuedPromptUp(item.id)}
+                        aria-label="Move queued prompt up"
+                        title="Move up"
+                        className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors"
+                      >
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                    )}
+                    {idx < queuedPrompts.length - 1 && onMoveQueuedPromptDown && (
+                      <button
+                        type="button"
+                        onClick={() => onMoveQueuedPromptDown(item.id)}
+                        aria-label="Move queued prompt down"
+                        title="Move down"
+                        className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors"
+                      >
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onEditQueuedPrompt && (
+                      <button
+                        type="button"
+                        onClick={() => onEditQueuedPrompt(item.id)}
+                        aria-label="Edit queued prompt"
+                        title="Move back to input to edit"
+                        className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                    {onRemoveQueuedPrompt && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveQueuedPrompt(item.id)}
+                        aria-label="Remove queued prompt"
+                        title="Remove from queue"
+                        className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {(showRefinements || showCompactBtn) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {showRefinements &&
@@ -602,7 +784,11 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           onChange={(e) => onPromptChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          placeholder="Describe what to build, drop images/PDFs/DOCX, type @ for files or / for skills..."
+          placeholder={
+            isStreaming
+              ? 'Type a follow-up to queue it while Foundry responds...'
+              : 'Describe what to build, drop images/PDFs/DOCX, type @ for files or / for skills...'
+          }
           className="w-full px-3.5 pt-3 pb-2 bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
         />
 
@@ -842,20 +1028,36 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             </span>
 
             {isStreaming ? (
-              <button
-                type="button"
-                onClick={onStop}
-                aria-label="Stop generation"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
-              >
-                <Square className="w-3 h-3 fill-current" />
-                Stop
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onQueuePrompt && (
+                  <button
+                    type="button"
+                    data-testid="composer-queue-btn"
+                    onClick={onQueuePrompt}
+                    disabled={!hasDraftInput}
+                    aria-label="Queue follow-up prompt"
+                    title="Queue follow-up prompt (Enter)"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ListPlus className="w-3.5 h-3.5" />
+                    Queue
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onStop}
+                  aria-label="Stop generation"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  Stop
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
                 onClick={() => onSubmit()}
-                disabled={!prompt.trim() && attachments.length === 0 && quotes.length === 0}
+                disabled={!hasDraftInput}
                 aria-label="Send prompt"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
               >

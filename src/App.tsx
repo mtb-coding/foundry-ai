@@ -4,6 +4,7 @@ import {
   BookMarked,
   Brain,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -11,15 +12,18 @@ import {
   GitBranch,
   HardDriveDownload,
   Layers,
+  Loader2,
   MessageSquare,
   Moon,
   PanelLeft,
+  Pencil,
   Pin,
   PinOff,
   Plus,
   Search,
   Server,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   X,
@@ -50,6 +54,7 @@ import { getExtensionForArtifact, inferLanguageFromPath, parseAssistantResponse 
 import { normalizeFilePath } from './utils/workspaceTree';
 import {
   checkOllamaHealth,
+  generateChatTitleWithOllama,
   generateOllamaEmbeddings,
   resolveModelThinkingSupport,
   streamOllamaChat,
@@ -143,9 +148,22 @@ import {
 import {
   createFoundryBackup,
   mergeFoundryBackup,
+  sanitizeImportedSettings,
   sortAndFilterSessions,
   type FoundryBackupBundle,
 } from './utils/sessionBackup';
+import {
+  clearSessionQueue,
+  dequeuePrompt,
+  enqueuePrompt,
+  getSessionQueue,
+  loadPromptQueues,
+  moveQueuedPromptDown,
+  moveQueuedPromptUp,
+  removeQueuedPrompt,
+  savePromptQueues,
+  type SessionPromptQueues,
+} from './utils/promptQueue';
 import {
   extractInvokedSkills,
   findSkillByTarget,
@@ -408,6 +426,21 @@ export default function App() {
   );
 
   const [prompt, setPrompt] = useState('');
+  const [promptQueues, setPromptQueues] = useState<SessionPromptQueues>(() => loadPromptQueues());
+  const promptQueuesRef = useRef<SessionPromptQueues>(promptQueues);
+  promptQueuesRef.current = promptQueues;
+  const [queuePausedSessions, setQueuePausedSessions] = useState<Record<string, boolean>>({});
+  const queuePausedSessionsRef = useRef<Record<string, boolean>>(queuePausedSessions);
+  queuePausedSessionsRef.current = queuePausedSessions;
+  const autoDrainSessionRef = useRef<string | null>(null);
+  const activeQueuedPrompts = useMemo(
+    () => getSessionQueue(promptQueues, activeSession.id),
+    [promptQueues, activeSession.id]
+  );
+  const [editingTitleSessionId, setEditingTitleSessionId] = useState<string | null>(null);
+  const [editingTitleTarget, setEditingTitleTarget] = useState<'header' | 'sidebar' | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [regeneratingTitleSessionId, setRegeneratingTitleSessionId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
   const [uploadFeedback, setUploadFeedback] = useState<{
     status: 'extracting' | 'error';
@@ -501,6 +534,10 @@ export default function App() {
   useEffect(() => {
     saveCustomProfiles(customProfiles);
   }, [customProfiles]);
+
+  useEffect(() => {
+    savePromptQueues(promptQueues);
+  }, [promptQueues]);
 
   useEffect(() => {
     saveRoutines(routines);
@@ -1567,7 +1604,7 @@ export default function App() {
         setSkills(next.skills);
       }
       if (bundle.settings && mode === 'replace') {
-        setSettings((prev) => ({ ...prev, ...bundle.settings }));
+        setSettings((prev) => sanitizeImportedSettings(bundle.settings, prev));
       }
       if (next.sessions.length > 0 && !next.sessions.some((s) => s.id === activeSessionRef.current.id)) {
         setActiveSessionId(next.sessions[0].id);
@@ -2530,6 +2567,10 @@ export default function App() {
         invokedSkillIds: invokedSkills.map((s) => s.id),
       };
 
+      const turnSessionId = activeSessionRef.current.id;
+      let finalAssistantText = '';
+      let turnSucceeded = false;
+
       try {
         if (settings.demoMode) {
           const result = await streamDemoResponse({
@@ -2567,6 +2608,8 @@ export default function App() {
             ),
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
+          finalAssistantText = result.text;
+          turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else if (settings.agentMode) {
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
@@ -2724,6 +2767,8 @@ export default function App() {
             ),
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
+          finalAssistantText = result.text;
+          turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else {
           const result = await streamOllamaChat({
             model: turnModel,
@@ -2769,6 +2814,43 @@ export default function App() {
             ),
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
+          finalAssistantText = result.text;
+          turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
+        }
+
+        // Automatically name the session after its first completed conversation turn
+        const isFirstConversationTurn =
+          historyForModel.filter((m) => m.role === 'user').length === 1;
+        const targetSess = sessionsRef.current.find((s) => s.id === turnSessionId);
+        if (
+          turnSucceeded &&
+          isFirstConversationTurn &&
+          targetSess &&
+          !targetSess.autoTitled &&
+          !targetSess.manuallyRenamed &&
+          !targetSess.parentSessionId &&
+          (finalAssistantText.trim().length > 0 ||
+            Object.keys(targetSess.files || {}).length > 0 ||
+            Object.keys(targetSess.artifactVersions || {}).length > 0)
+        ) {
+          setSessions((prev) =>
+            prev.map((s) => (s.id === turnSessionId ? { ...s, autoTitled: true } : s))
+          );
+          void generateChatTitleWithOllama({
+            model: turnModel,
+            userPrompt: latestUserText,
+            assistantReply: finalAssistantText,
+            settings,
+          }).then((generatedTitle) => {
+            if (!generatedTitle) return;
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === turnSessionId && !s.manuallyRenamed
+                  ? { ...s, title: generatedTitle, autoTitled: true }
+                  : s
+              )
+            );
+          });
         }
       } catch (err) {
         const currentMsg = activeSessionRef.current.messages.find((m) => m.id === assistantMsgId);
@@ -2835,6 +2917,15 @@ export default function App() {
             ),
           };
         });
+        const wasUserStopped = userStoppedRef.current;
+        if (
+          turnSucceeded &&
+          !wasUserStopped &&
+          getSessionQueue(promptQueuesRef.current, turnSessionId).length > 0 &&
+          !queuePausedSessionsRef.current[turnSessionId]
+        ) {
+          autoDrainSessionRef.current = turnSessionId;
+        }
         setIsStreaming(false);
         abortRef.current = null;
         userStoppedRef.current = false;
@@ -2919,11 +3010,27 @@ export default function App() {
   );
 
   const handleSubmit = useCallback(
-    async (overridePrompt?: string) => {
+    async (
+      overridePrompt?: string,
+      queuedPayload?: { attachments?: UploadedAttachment[]; quotes?: QuotedExcerpt[] }
+    ) => {
+      const isFromComposer = overridePrompt === undefined && !queuedPayload;
       const text = (overridePrompt ?? prompt).trim();
-      const pendingQuotes = !overridePrompt && quotes.length > 0 ? [...quotes] : [];
-      if ((!text && attachments.length === 0 && pendingQuotes.length === 0) || isStreaming) return;
+      const pendingAttachments = queuedPayload
+        ? [...(queuedPayload.attachments || [])]
+        : isFromComposer
+        ? [...attachments]
+        : [];
+      const pendingQuotes = queuedPayload
+        ? [...(queuedPayload.quotes || [])]
+        : isFromComposer && quotes.length > 0
+        ? [...quotes]
+        : [];
+      if ((!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isStreaming) {
+        return;
+      }
 
+      const currentSess = activeSessionRef.current;
       const userMsg: ChatMessage = {
         id: `msg-u-${Date.now()}`,
         role: 'user',
@@ -2932,7 +3039,7 @@ export default function App() {
           (pendingQuotes.length > 0
             ? 'Please explain or expand on the quoted excerpt above.'
             : 'Please review the attached files.'),
-        attachments: attachments.length > 0 ? [...attachments] : undefined,
+        attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
         quotes: pendingQuotes.length > 0 ? pendingQuotes : undefined,
         createdAt: Date.now(),
       };
@@ -2947,14 +3054,14 @@ export default function App() {
       };
 
       const nextTitle =
-        activeSession.messages.length === 0
+        currentSess.messages.length === 0
           ? text.slice(0, 36) ||
             pendingQuotes[0]?.text.slice(0, 36) ||
-            attachments[0]?.name ||
+            pendingAttachments[0]?.name ||
             'New Session'
-          : activeSession.title;
+          : currentSess.title;
 
-      const historyForModel = [...activeSession.messages, userMsg];
+      const historyForModel = [...currentSess.messages, userMsg];
 
       updateActiveSession((sess) => ({
         ...sess,
@@ -2963,17 +3070,17 @@ export default function App() {
         messages: [...sess.messages, userMsg, assistantPlaceholder],
       }));
 
-      if (!overridePrompt) {
+      if (isFromComposer) {
         setPrompt('');
         setQuotes([]);
+        setAttachments([]);
       }
-      setAttachments([]);
 
       await executeAssistantTurn(
         historyForModel,
         assistantMsgId,
-        activeSession.files,
-        activeSession.diskRoot
+        currentSess.files,
+        currentSess.diskRoot
       );
     },
     [
@@ -2982,14 +3089,124 @@ export default function App() {
       quotes,
       isStreaming,
       activeModel,
-      activeSession.messages,
-      activeSession.title,
-      activeSession.files,
-      activeSession.diskRoot,
       updateActiveSession,
       executeAssistantTurn,
     ]
   );
+
+  const handleQueuePrompt = useCallback(() => {
+    const sid = activeSessionRef.current.id;
+    const { queues: nextQueues, item } = enqueuePrompt(promptQueuesRef.current, sid, {
+      text: prompt,
+      attachments,
+      quotes,
+    });
+    if (!item) return;
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+    if (queuePausedSessionsRef.current[sid]) {
+      queuePausedSessionsRef.current = { ...queuePausedSessionsRef.current, [sid]: false };
+      setQueuePausedSessions(queuePausedSessionsRef.current);
+    }
+    setPrompt('');
+    setAttachments([]);
+    setQuotes([]);
+  }, [prompt, attachments, quotes]);
+
+  const handleRemoveQueuedPrompt = useCallback((itemId: string) => {
+    const sid = activeSessionRef.current.id;
+    const { queues: nextQueues } = removeQueuedPrompt(promptQueuesRef.current, sid, itemId);
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+  }, []);
+
+  const handleEditQueuedPrompt = useCallback((itemId: string) => {
+    const sid = activeSessionRef.current.id;
+    const { queues: nextQueues, removed } = removeQueuedPrompt(promptQueuesRef.current, sid, itemId);
+    if (!removed) return;
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+    setPrompt((prev) => (prev.trim() ? `${removed.text}\n${prev}` : removed.text));
+    if (removed.attachments.length > 0) {
+      setAttachments((prev) => [...prev, ...removed.attachments]);
+    }
+    if (removed.quotes.length > 0) {
+      setQuotes((prev) => [...prev, ...removed.quotes]);
+    }
+    setQuoteFocusNonce((n) => n + 1);
+  }, []);
+
+  const handleMoveQueuedPromptUp = useCallback((itemId: string) => {
+    const sid = activeSessionRef.current.id;
+    const nextQueues = moveQueuedPromptUp(promptQueuesRef.current, sid, itemId);
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+  }, []);
+
+  const handleMoveQueuedPromptDown = useCallback((itemId: string) => {
+    const sid = activeSessionRef.current.id;
+    const nextQueues = moveQueuedPromptDown(promptQueuesRef.current, sid, itemId);
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+  }, []);
+
+  const handleToggleQueuePause = useCallback(() => {
+    const sid = activeSessionRef.current.id;
+    const nextPaused = !queuePausedSessionsRef.current[sid];
+    const nextMap = { ...queuePausedSessionsRef.current, [sid]: nextPaused };
+    queuePausedSessionsRef.current = nextMap;
+    setQueuePausedSessions(nextMap);
+    if (nextPaused && autoDrainSessionRef.current === sid) {
+      autoDrainSessionRef.current = null;
+    }
+  }, []);
+
+  const handleClearQueue = useCallback(() => {
+    const sid = activeSessionRef.current.id;
+    const nextQueues = clearSessionQueue(promptQueuesRef.current, sid);
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+    if (queuePausedSessionsRef.current[sid]) {
+      const copy = { ...queuePausedSessionsRef.current };
+      delete copy[sid];
+      queuePausedSessionsRef.current = copy;
+      setQueuePausedSessions(copy);
+    }
+  }, []);
+
+  const handleRunNextQueued = useCallback(() => {
+    if (isStreaming) return;
+    const sid = activeSessionRef.current.id;
+    const { queues: nextQueues, item } = dequeuePrompt(promptQueuesRef.current, sid);
+    if (!item) return;
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+    if (queuePausedSessionsRef.current[sid]) {
+      queuePausedSessionsRef.current = { ...queuePausedSessionsRef.current, [sid]: false };
+      setQueuePausedSessions(queuePausedSessionsRef.current);
+    }
+    void handleSubmit(item.text, {
+      attachments: item.attachments,
+      quotes: item.quotes,
+    });
+  }, [isStreaming, handleSubmit]);
+
+  useEffect(() => {
+    if (isStreaming) return;
+    const sid = autoDrainSessionRef.current;
+    if (!sid) return;
+    autoDrainSessionRef.current = null;
+    if (sid !== activeSessionRef.current.id) return;
+    if (queuePausedSessionsRef.current[sid]) return;
+    const { queues: nextQueues, item } = dequeuePrompt(promptQueuesRef.current, sid);
+    if (!item) return;
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+    void handleSubmit(item.text, {
+      attachments: item.attachments,
+      quotes: item.quotes,
+    });
+  }, [isStreaming, handleSubmit]);
 
   const handleEditAndRegenerate = useCallback(
     async (messageId: string, newContent: string) => {
@@ -3137,6 +3354,12 @@ export default function App() {
 
   const handleStop = () => {
     userStoppedRef.current = true;
+    autoDrainSessionRef.current = null;
+    const sid = activeSessionRef.current.id;
+    if (getSessionQueue(promptQueuesRef.current, sid).length > 0) {
+      queuePausedSessionsRef.current = { ...queuePausedSessionsRef.current, [sid]: true };
+      setQueuePausedSessions(queuePausedSessionsRef.current);
+    }
     for (const [id, resolver] of Object.entries(pendingCommandApprovalsRef.current)) {
       delete pendingCommandApprovalsRef.current[id];
       resolver(false);
@@ -3157,7 +3380,91 @@ export default function App() {
     setActiveView('chat');
   };
 
+  const handleStartRenameSession = useCallback(
+    (sessionId: string, currentTitle: string, target: 'header' | 'sidebar') => {
+      setEditingTitleSessionId(sessionId);
+      setEditingTitleTarget(target);
+      setTitleDraft(currentTitle);
+    },
+    []
+  );
+
+  const handleCancelRenameSession = useCallback(() => {
+    setEditingTitleSessionId(null);
+    setEditingTitleTarget(null);
+    setTitleDraft('');
+  }, []);
+
+  const handleCommitRenameSession = useCallback(() => {
+    const targetId = editingTitleSessionId;
+    if (!targetId) return;
+    const cleaned = titleDraft.replace(/\s+/g, ' ').trim().slice(0, 64);
+    setEditingTitleSessionId(null);
+    setEditingTitleTarget(null);
+    setTitleDraft('');
+    if (!cleaned) return;
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === targetId
+          ? { ...s, title: cleaned, manuallyRenamed: true, updatedAt: Date.now() }
+          : s
+      )
+    );
+  }, [editingTitleSessionId, titleDraft]);
+
+  const handleRegenerateSessionTitle = useCallback(
+    async (sessionId: string) => {
+      if (regeneratingTitleSessionId) return;
+      const target = sessions.find((s) => s.id === sessionId);
+      if (!target) return;
+      const firstUser = target.messages.find((m) => m.role === 'user');
+      const firstAssistant = target.messages.find((m) => m.role === 'assistant');
+      if (!firstUser) return;
+      setRegeneratingTitleSessionId(sessionId);
+      try {
+        const nextTitle = await generateChatTitleWithOllama({
+          model: target.model || activeModel,
+          userPrompt: firstUser.content,
+          assistantReply: firstAssistant?.content || '',
+          settings,
+        });
+        if (nextTitle) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === sessionId
+                ? {
+                    ...s,
+                    title: nextTitle,
+                    autoTitled: true,
+                    manuallyRenamed: false,
+                    updatedAt: Date.now(),
+                  }
+                : s
+            )
+          );
+        }
+      } finally {
+        setRegeneratingTitleSessionId((cur) => (cur === sessionId ? null : cur));
+      }
+    },
+    [regeneratingTitleSessionId, sessions, activeModel, settings]
+  );
+
   const handleDeleteSession = (id: string) => {
+    const nextQueues = clearSessionQueue(promptQueuesRef.current, id);
+    if (nextQueues !== promptQueuesRef.current) {
+      promptQueuesRef.current = nextQueues;
+      setPromptQueues(nextQueues);
+    }
+    if (queuePausedSessionsRef.current[id]) {
+      const copy = { ...queuePausedSessionsRef.current };
+      delete copy[id];
+      queuePausedSessionsRef.current = copy;
+      setQueuePausedSessions(copy);
+    }
+    if (editingTitleSessionId === id) {
+      handleCancelRenameSession();
+    }
     setSessions((prev) => {
       const remaining = prev.filter((s) => s.id !== id);
       if (remaining.length === 0) {
@@ -3382,6 +3689,9 @@ export default function App() {
               filteredSessions.map(({ session: sess, matchLabel }) => {
                 const isSelected = activeView === 'chat' && sess.id === activeSession.id;
                 const fCount = Object.keys(sess.files).length;
+                const queuedCount = getSessionQueue(promptQueues, sess.id).length;
+                const isEditingSidebar =
+                  editingTitleSessionId === sess.id && editingTitleTarget === 'sidebar';
                 return (
                   <div
                     key={sess.id}
@@ -3392,61 +3702,111 @@ export default function App() {
                         : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveSessionId(sess.id);
-                        setActiveArtifactId(null);
-                        setSelectedFilePath(null);
-                        setQuotes([]);
-                        setActiveView('chat');
-                      }}
-                      className="flex-1 min-w-0 text-left"
-                    >
-                      <div className="text-xs font-medium truncate flex items-center gap-1.5">
-                        {sess.pinned && (
-                          <Pin
-                            data-testid="session-pinned-icon"
-                            className="w-3 h-3 text-blue-500 shrink-0"
-                          />
-                        )}
-                        {sess.parentSessionId && (
-                          <GitBranch className="w-3 h-3 text-blue-500 shrink-0" />
-                        )}
-                        <span className="truncate">{sess.title}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums mt-0.5 truncate">
-                        {matchLabel ? matchLabel : `${sess.messages.length} msgs · ${fCount} files`}
-                      </div>
-                    </button>
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    {isEditingSidebar ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleCommitRenameSession();
+                        }}
+                        className="flex-1 min-w-0 flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={titleDraft}
+                          onChange={(e) => setTitleDraft(e.target.value)}
+                          onBlur={handleCommitRenameSession}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCancelRenameSession();
+                            }
+                          }}
+                          aria-label="Rename session"
+                          data-testid="sidebar-rename-input"
+                          className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-white dark:bg-[#0D1016] text-xs font-medium text-slate-900 dark:text-white focus:outline-none"
+                        />
+                      </form>
+                    ) : (
                       <button
                         type="button"
-                        data-testid="session-pin-btn"
-                        onClick={() => handleTogglePinSession(sess.id)}
-                        aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
-                        title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
-                        className={`p-1 rounded transition-opacity ${
-                          sess.pinned
-                            ? 'text-blue-500 hover:text-slate-500 opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-blue-500'
-                        }`}
+                        onClick={() => {
+                          setActiveSessionId(sess.id);
+                          setActiveArtifactId(null);
+                          setSelectedFilePath(null);
+                          setQuotes([]);
+                          setActiveView('chat');
+                        }}
+                        onDoubleClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
+                        className="flex-1 min-w-0 text-left"
                       >
-                        {sess.pinned ? (
-                          <PinOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Pin className="w-3.5 h-3.5" />
-                        )}
+                        <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                          {sess.pinned && (
+                            <Pin
+                              data-testid="session-pinned-icon"
+                              className="w-3 h-3 text-blue-500 shrink-0"
+                            />
+                          )}
+                          {sess.parentSessionId && (
+                            <GitBranch className="w-3 h-3 text-blue-500 shrink-0" />
+                          )}
+                          <span className="truncate">{sess.title}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums mt-0.5 truncate flex items-center gap-1.5">
+                          <span className="truncate">
+                            {matchLabel ? matchLabel : `${sess.messages.length} msgs · ${fCount} files`}
+                          </span>
+                          {queuedCount > 0 && (
+                            <span
+                              data-testid="sidebar-session-queued-badge"
+                              className="px-1 py-0 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-medium shrink-0"
+                            >
+                              {queuedCount} queued
+                            </span>
+                          )}
+                        </div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSession(sess.id)}
-                        aria-label={`Delete ${sess.title}`}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-red-500 rounded transition-opacity"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    )}
+                    {!isEditingSidebar && (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="session-rename-btn"
+                          onClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
+                          aria-label={`Rename ${sess.title}`}
+                          title="Rename session"
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 rounded transition-opacity"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="session-pin-btn"
+                          onClick={() => handleTogglePinSession(sess.id)}
+                          aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
+                          title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
+                          className={`p-1 rounded transition-opacity ${
+                            sess.pinned
+                              ? 'text-blue-500 hover:text-slate-500 opacity-100'
+                              : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-blue-500'
+                          }`}
+                        >
+                          {sess.pinned ? (
+                            <PinOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Pin className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSession(sess.id)}
+                          aria-label={`Delete ${sess.title}`}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-red-500 rounded transition-opacity"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -3577,9 +3937,98 @@ export default function App() {
                 Foundry
               </span>
             )}
-            <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate max-w-[140px] sm:max-w-[260px]">
-              {activeView === 'routines' ? 'Scheduled Routines' : activeSession.title}
-            </span>
+            {activeView === 'routines' ? (
+              <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate max-w-[140px] sm:max-w-[260px]">
+                Scheduled Routines
+              </span>
+            ) : editingTitleSessionId === activeSession.id && editingTitleTarget === 'header' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleCommitRenameSession();
+                }}
+                className="flex items-center gap-1 min-w-0"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      handleCancelRenameSession();
+                    }
+                  }}
+                  aria-label="Edit session title"
+                  data-testid="header-rename-input"
+                  className="w-44 sm:w-64 px-2 py-0.5 rounded-md border border-blue-500 bg-white dark:bg-[#141822] text-sm font-medium text-slate-900 dark:text-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  aria-label="Save session title"
+                  data-testid="header-rename-save"
+                  className="p-1 rounded-md text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelRenameSession}
+                  aria-label="Cancel renaming"
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            ) : (
+              <div className="group flex items-center gap-1 min-w-0">
+                <button
+                  type="button"
+                  data-testid="header-session-title"
+                  onClick={() =>
+                    handleStartRenameSession(activeSession.id, activeSession.title, 'header')
+                  }
+                  title="Click to rename session"
+                  className="text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white truncate max-w-[140px] sm:max-w-[260px] text-left transition-colors"
+                >
+                  {activeSession.title}
+                </button>
+                <button
+                  type="button"
+                  data-testid="header-rename-btn"
+                  onClick={() =>
+                    handleStartRenameSession(activeSession.id, activeSession.title, 'header')
+                  }
+                  aria-label="Rename active session"
+                  title="Rename session"
+                  className="p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all shrink-0"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                {activeSession.messages.some((m) => m.role === 'user') && (
+                  <button
+                    type="button"
+                    data-testid="regenerate-title-btn"
+                    disabled={regeneratingTitleSessionId === activeSession.id}
+                    onClick={() => void handleRegenerateSessionTitle(activeSession.id)}
+                    aria-label="Regenerate session title"
+                    title="Auto-generate title from conversation"
+                    className={`p-1 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all shrink-0 ${
+                      regeneratingTitleSessionId === activeSession.id
+                        ? 'opacity-100 text-blue-500'
+                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                    }`}
+                  >
+                    {regeneratingTitleSessionId === activeSession.id ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Center: Layout Mode Switcher (Desktop) & Mobile View Switcher (Chat view only) */}
@@ -3939,6 +4388,16 @@ export default function App() {
                       autoVerifyEnabled: !prev.autoVerifyEnabled,
                     }));
                   }}
+                  queuedPrompts={activeQueuedPrompts}
+                  queuePaused={Boolean(queuePausedSessions[activeSession.id])}
+                  onQueuePrompt={handleQueuePrompt}
+                  onRemoveQueuedPrompt={handleRemoveQueuedPrompt}
+                  onEditQueuedPrompt={handleEditQueuedPrompt}
+                  onMoveQueuedPromptUp={handleMoveQueuedPromptUp}
+                  onMoveQueuedPromptDown={handleMoveQueuedPromptDown}
+                  onToggleQueuePause={handleToggleQueuePause}
+                  onClearQueue={handleClearQueue}
+                  onRunNextQueued={handleRunNextQueued}
                 />
               </div>
             </div>

@@ -1123,10 +1123,13 @@ export async function executeWorkspaceTool(
       const matches: string[] = [];
       const queryComp = caseSensitive ? query : query.toLowerCase();
       let regex: RegExp | null = null;
-      try {
-        regex = new RegExp(query, caseSensitive ? '' : 'i');
-      } catch {
-        regex = null;
+      const hasNestedQuantifier = /\([^)]*[+*?][^)]*\)[+*{]|\([^)]*\|[^)]*\)[+*{]/.test(query);
+      if (query.length <= 256 && !hasNestedQuantifier) {
+        try {
+          regex = new RegExp(query, caseSensitive ? '' : 'i');
+        } catch {
+          regex = null;
+        }
       }
 
       for (const path of Object.keys(ctx.files).sort()) {
@@ -2074,6 +2077,10 @@ export async function runLiveOllamaAgentLoop(params: {
         verifyAttempts += 1;
         const maxAttempts = autoVerifyMaxRetries + 1;
         const verifyStepId = `verify-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const needsShellApproval =
+          verifyPlan.mode === 'command' &&
+          Boolean(settings.requireCommandApproval) &&
+          typeof requestCommandApproval === 'function';
         const verifyStep: AgentToolStep = {
           id: verifyStepId,
           name: 'auto_verify',
@@ -2082,7 +2089,7 @@ export async function runLiveOllamaAgentLoop(params: {
             attempt: verifyAttempts,
             maxAttempts,
           },
-          status: 'running',
+          status: needsShellApproval ? 'awaiting_approval' : 'running',
         };
         steps.push(verifyStep);
         onUpdate(
@@ -2093,76 +2100,103 @@ export async function runLiveOllamaAgentLoop(params: {
           [...rounds]
         );
 
-        const verifyStarted = performance.now();
-        let executedCommand = verifyPlan.command;
-        let verifyExitCode = 1;
-        let verifyStdout = '';
-        let verifyStderr = '';
-        let flushedPendingUpserts = false;
-        try {
-          if (verifyPlan.mode === 'static') {
-            const res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
-            verifyExitCode = res.exitCode;
-            verifyStdout = res.stdout;
-            verifyStderr = res.stderr;
-          } else if (execCommand) {
-            // Ensure tag-emitted files exist on disk before running shell verification in a bound folder
-            if (diskRoot && pendingTagUpserts.length > 0) {
-              for (const up of pendingTagUpserts) {
-                localFiles[up.path] = verifyFiles[up.path];
-                onUpsertFile(up.path, up.content, up.previousContent);
-              }
-              flushedPendingUpserts = true;
-            }
-            let res = await execCommand(executedCommand, verifyFiles, diskRoot);
-            if (
-              autoVerifyCommand.toLowerCase() === 'auto' &&
-              isMissingCommandError(res.exitCode, res.stdout || '', res.stderr || '')
-            ) {
-              const fallbacks = getAutoVerifyFallbackCommands(executedCommand, verifyFiles);
-              let resolvedByFallback = false;
-              for (const fallbackCmd of fallbacks) {
-                const fbRes = await execCommand(fallbackCmd, verifyFiles, diskRoot);
-                if (!isMissingCommandError(fbRes.exitCode, fbRes.stdout || '', fbRes.stderr || '')) {
-                  executedCommand = fallbackCmd;
-                  verifyStep.arguments = { ...verifyStep.arguments, command: executedCommand };
-                  res = fbRes;
-                  resolvedByFallback = true;
-                  break;
-                }
-              }
-              if (!resolvedByFallback) {
-                // Host shell lacks python3/pytest; fall back cleanly to built-in static checker
-                executedCommand = 'static syntax & import check';
-                verifyStep.arguments = { ...verifyStep.arguments, command: executedCommand };
-                res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
-              }
-            }
-            verifyExitCode = res.exitCode;
-            verifyStdout = res.stdout || '';
-            verifyStderr = res.stderr || '';
+        let verifyRejected = false;
+        if (needsShellApproval && requestCommandApproval) {
+          const approved = await requestCommandApproval(verifyPlan.command, verifyStepId);
+          if (!approved) {
+            verifyRejected = true;
+            verifyStep.status = 'rejected';
+            verifyStep.output = 'Auto-verify command rejected by user.';
+            onUpdate(
+              turnResult.text,
+              [...steps],
+              lastStats,
+              { thinking: lastThinking || undefined, isThinking: false },
+              [...rounds]
+            );
+          } else {
+            verifyStep.status = 'running';
+            onUpdate(
+              turnResult.text,
+              [...steps],
+              lastStats,
+              { thinking: lastThinking || undefined, isThinking: false },
+              [...rounds]
+            );
           }
-        } catch (err) {
-          verifyExitCode = 1;
-          verifyStderr = err instanceof Error ? err.message : String(err);
         }
 
-        verifyStep.status = verifyExitCode === 0 ? 'completed' : 'error';
-        verifyStep.durationMs = Math.round(performance.now() - verifyStarted);
-        verifyStep.output = formatAutoVerifyStepOutput({
-          command: executedCommand,
-          exitCode: verifyExitCode,
-          stdout: verifyStdout,
-          stderr: verifyStderr,
-          attempt: verifyAttempts,
-          maxAttempts,
-        });
-        lastVerifyStepIndex = steps.length;
+        if (!verifyRejected) {
+          const verifyStarted = performance.now();
+          let executedCommand = verifyPlan.command;
+          let verifyExitCode = 1;
+          let verifyStdout = '';
+          let verifyStderr = '';
+          let flushedPendingUpserts = false;
+          try {
+            if (verifyPlan.mode === 'static') {
+              const res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
+              verifyExitCode = res.exitCode;
+              verifyStdout = res.stdout;
+              verifyStderr = res.stderr;
+            } else if (execCommand) {
+              // Ensure tag-emitted files exist on disk before running shell verification in a bound folder
+              if (diskRoot && pendingTagUpserts.length > 0) {
+                for (const up of pendingTagUpserts) {
+                  localFiles[up.path] = verifyFiles[up.path];
+                  onUpsertFile(up.path, up.content, up.previousContent);
+                }
+                flushedPendingUpserts = true;
+              }
+              let res = await execCommand(executedCommand, verifyFiles, diskRoot);
+              if (
+                autoVerifyCommand.toLowerCase() === 'auto' &&
+                isMissingCommandError(res.exitCode, res.stdout || '', res.stderr || '')
+              ) {
+                const fallbacks = getAutoVerifyFallbackCommands(executedCommand, verifyFiles);
+                let resolvedByFallback = false;
+                for (const fallbackCmd of fallbacks) {
+                  const fbRes = await execCommand(fallbackCmd, verifyFiles, diskRoot);
+                  if (!isMissingCommandError(fbRes.exitCode, fbRes.stdout || '', fbRes.stderr || '')) {
+                    executedCommand = fallbackCmd;
+                    verifyStep.arguments = { ...verifyStep.arguments, command: executedCommand };
+                    res = fbRes;
+                    resolvedByFallback = true;
+                    break;
+                  }
+                }
+                if (!resolvedByFallback) {
+                  // Host shell lacks python3/pytest; fall back cleanly to built-in static checker
+                  executedCommand = 'static syntax & import check';
+                  verifyStep.arguments = { ...verifyStep.arguments, command: executedCommand };
+                  res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
+                }
+              }
+              verifyExitCode = res.exitCode;
+              verifyStdout = res.stdout || '';
+              verifyStderr = res.stderr || '';
+            }
+          } catch (err) {
+            verifyExitCode = 1;
+            verifyStderr = err instanceof Error ? err.message : String(err);
+          }
 
-        const canRetryAutoFix =
-          verifyExitCode !== 0 &&
-          verifyAttempts <= autoVerifyMaxRetries &&
-          turn + 1 < maxSteps &&
+          verifyStep.status = verifyExitCode === 0 ? 'completed' : 'error';
+          verifyStep.durationMs = Math.round(performance.now() - verifyStarted);
+          verifyStep.output = formatAutoVerifyStepOutput({
+            command: executedCommand,
+            exitCode: verifyExitCode,
+            stdout: verifyStdout,
+            stderr: verifyStderr,
+            attempt: verifyAttempts,
+            maxAttempts,
+          });
+          lastVerifyStepIndex = steps.length;
+
+          const canRetryAutoFix =
+            verifyExitCode !== 0 &&
+            verifyAttempts <= autoVerifyMaxRetries &&
+            turn + 1 < maxSteps &&
           !signal.aborted;
 
         if (canRetryAutoFix) {
@@ -2216,6 +2250,7 @@ export async function runLiveOllamaAgentLoop(params: {
             }),
           });
           continue;
+        }
         }
       }
 

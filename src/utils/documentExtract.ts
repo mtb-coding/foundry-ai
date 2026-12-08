@@ -90,8 +90,11 @@ export function extractTextFromDocxXml(xml: string): string {
   return paragraphs.join('\n\n').trim();
 }
 
+export const MAX_DOCX_XML_BYTES = 20 * 1024 * 1024;
+
 export async function extractTextFromDocxBytes(
-  bytes: Uint8Array | ArrayBuffer
+  bytes: Uint8Array | ArrayBuffer,
+  maxXmlBytes = MAX_DOCX_XML_BYTES
 ): Promise<ExtractedDocumentResult> {
   try {
     const zip = await JSZip.loadAsync(bytes);
@@ -106,7 +109,18 @@ export async function extractTextFromDocxBytes(
       };
     }
 
-    const xml = await docFile.async('string');
+    const xmlBytes = await docFile.async('uint8array');
+    if (xmlBytes.byteLength > maxXmlBytes) {
+      return {
+        ok: false,
+        documentType: 'docx',
+        text: '',
+        wordCount: 0,
+        error: `DOCX document XML exceeds the ${Math.round(maxXmlBytes / (1024 * 1024))} MB safety limit.`,
+      };
+    }
+
+    const xml = new TextDecoder('utf-8').decode(xmlBytes);
     const text = extractTextFromDocxXml(xml);
     return {
       ok: true,

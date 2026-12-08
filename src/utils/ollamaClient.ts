@@ -17,6 +17,12 @@ import { isLikelyEmbeddingModel } from './embeddings';
 import { foundryAuthHeaders } from './foundryAuth';
 import { formatUserMessageWithQuotes } from './messageQuotes';
 import { classifyOllamaDoneReason } from './streamInterruption';
+import {
+  buildChatTitlePrompt,
+  buildFallbackChatTitle,
+  CHAT_TITLE_SYSTEM_PROMPT,
+  sanitizeGeneratedChatTitle,
+} from './chatTitle';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -792,6 +798,75 @@ export async function summarizeCompactionWithOllama(params: {
     return summary || buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
   } catch {
     return buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+  }
+}
+
+export async function generateChatTitleWithOllama(params: {
+  model: string;
+  userPrompt: string;
+  assistantReply: string;
+  settings: InferenceSettings;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const { model, userPrompt, assistantReply, settings, signal } = params;
+  const fallback = buildFallbackChatTitle(userPrompt, assistantReply);
+  if (settings.demoMode || !model) {
+    return fallback;
+  }
+
+  const cleanEndpoint = getCleanEndpoint(settings.endpoint);
+  const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (settings.transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
+  }
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), 12_000);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: timeoutController.signal,
+      body: JSON.stringify({
+        model,
+        stream: false,
+        think: false,
+        messages: [
+          {
+            role: 'system',
+            content: CHAT_TITLE_SYSTEM_PROMPT,
+          },
+          {
+            role: 'user',
+            content: buildChatTitlePrompt(userPrompt, assistantReply),
+          },
+        ],
+        options: {
+          temperature: 0.25,
+          num_ctx: Math.min(settings.numCtx || 4096, 4096),
+          num_predict: 36,
+        },
+      }),
+    });
+    if (!res.ok) {
+      return fallback;
+    }
+    const text = await res.text();
+    const lines = text.trim().split('\n').filter(Boolean);
+    if (lines.length === 0) return fallback;
+    const last = JSON.parse(lines[lines.length - 1]);
+    const rawTitle = String(last?.message?.content || '').trim();
+    return sanitizeGeneratedChatTitle(rawTitle) || fallback;
+  } catch {
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
   }
 }
 

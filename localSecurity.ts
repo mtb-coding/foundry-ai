@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 export const TOKEN_PROTECTED_PATHS = new Set([
@@ -27,6 +27,101 @@ export function requiresFoundryToken(pathname: string): boolean {
   return pathname.startsWith('/api/');
 }
 
+const STATIC_ASSET_PREFIXES = [
+  '/assets/',
+  '/src/',
+  '/@vite/',
+  '/@fs/',
+  '/@id/',
+  '/@react-refresh',
+  '/node_modules/',
+];
+
+const STATIC_ASSET_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.tsx',
+  '.jsx',
+  '.css',
+  '.map',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.eot',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.ico',
+  '.svg',
+  '.wasm',
+  '.json',
+]);
+
+/**
+ * Returns true only for static module/asset requests that opaque-origin (sandbox="allow-scripts")
+ * preview iframes legitimately need to load. Never returns true for HTML documents, /api/*,
+ * or extensionless SPA fallback routes (which serve index.html containing FOUNDRY_TOKEN).
+ */
+export function isNullOriginStaticAssetPath(pathname: string): boolean {
+  const clean = (pathname || '').split('?')[0].split('#')[0];
+  if (!clean || clean === '/' || clean === '/index.html' || clean === '/preview.html') {
+    return false;
+  }
+  if (clean.startsWith('/api/') || clean === '/api') {
+    return false;
+  }
+  const lower = clean.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+    return false;
+  }
+  if (STATIC_ASSET_PREFIXES.some((prefix) => clean.startsWith(prefix))) {
+    return true;
+  }
+  const lastDot = lower.lastIndexOf('.');
+  const lastSlash = lower.lastIndexOf('/');
+  if (lastDot > lastSlash && lastDot !== -1) {
+    return STATIC_ASSET_EXTENSIONS.has(lower.slice(lastDot));
+  }
+  return false;
+}
+
+function isBlockedOllamaHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (
+    host === '0.0.0.0' ||
+    host === '::' ||
+    host === '::0' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    host === 'instance-data' ||
+    host === 'instance-data.ec2.internal'
+  ) {
+    return true;
+  }
+  if (host.startsWith('169.254.')) return true;
+  // IPv6 link-local fe80::/10 covers fe80..febf
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+  // IPv4-mapped IPv6 forms (dotted or hex, e.g., ::ffff:169.254.169.254, ::ffff:a9fe:a9fe, ::ffff:0.0.0.0, ::ffff:0:0)
+  const v4MappedDotted = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4MappedDotted) {
+    const mapped = v4MappedDotted[1];
+    if (mapped === '0.0.0.0' || mapped.startsWith('169.254.')) return true;
+  }
+  const v4MappedHex = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (v4MappedHex) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    const lo = parseInt(v4MappedHex[2], 16);
+    if ((hi === 0 && lo === 0) || hi === 0xa9fe) return true;
+  }
+  return false;
+}
+
 export function normalizeSafeOllamaBase(rawUrl: string | undefined, defaultUrl = 'http://127.0.0.1:11434'): string | null {
   const candidate = (rawUrl || defaultUrl).trim().replace(/\/+$/, '');
   try {
@@ -37,15 +132,7 @@ export function normalizeSafeOllamaBase(rawUrl: string | undefined, defaultUrl =
     if (parsed.username || parsed.password) {
       return null;
     }
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-      !host ||
-      host === '0.0.0.0' ||
-      host === '::' ||
-      host === 'metadata.google.internal' ||
-      host.startsWith('169.254.') ||
-      host.startsWith('fe80:')
-    ) {
+    if (isBlockedOllamaHost(parsed.hostname)) {
       return null;
     }
     return parsed.origin;
@@ -91,7 +178,8 @@ export function isAllowedApiOrigin(origin: string | undefined, port: number): bo
   try {
     const url = new URL(origin);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-    if (!LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!LOOPBACK_HOSTS.has(host)) return false;
     const actualPort = url.port || (url.protocol === 'https:' ? '443' : '80');
     return actualPort === String(port);
   } catch {
@@ -123,3 +211,41 @@ export function injectFoundryToken(html: string, token: string): string {
   }
   return `${meta}\n${html}`;
 }
+
+const SENSITIVE_ENV_KEY_RE =
+  /(?:^|_)(?:API_KEY|APIKEY|SECRET|SECRET_KEY|ACCESS_KEY|PRIVATE_KEY|TOKEN|AUTH_TOKEN|SESSION_TOKEN|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|DATABASE_URL|CONNECTION_STRING|SIGNING_KEY|WEBHOOK_SECRET|ENCRYPTION_KEY)$/i;
+
+const SENSITIVE_ENV_PREFIXES = [
+  'AWS_SECRET',
+  'AWS_SESSION_TOKEN',
+  'AWS_ACCESS_KEY',
+  'OPENAI_',
+  'ANTHROPIC_',
+  'GEMINI_',
+  'GOOGLE_API_KEY',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'STRIPE_',
+  'TWILIO_',
+  'SENDGRID_',
+  'FOUNDRY_TOKEN',
+];
+
+/**
+ * Returns a copy of the host environment with credential/secret variables stripped
+ * so workspace shell commands inherit standard toolchains (PATH, HOME, LANG, etc.)
+ * without leaking host API keys or cloud credentials.
+ */
+export function buildSafeSubprocessEnv(
+  sourceEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const safe: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (SENSITIVE_ENV_KEY_RE.test(upper)) continue;
+    if (SENSITIVE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) continue;
+    safe[key] = value;
+  }
+  return safe;
+}
+

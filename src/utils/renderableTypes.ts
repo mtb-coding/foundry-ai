@@ -1,3 +1,5 @@
+import DOMPurify from 'dompurify';
+
 export type RenderableKind = 'svg' | 'mermaid' | 'html' | 'markdown' | 'csv';
 
 export function getRenderableKindFromPath(filePath: string): RenderableKind | null {
@@ -25,8 +27,25 @@ export function looksLikeCompleteSvg(raw: string): boolean {
   return /<svg[\s>]/i.test(trimmed) && /<\/svg>/i.test(trimmed);
 }
 
+function stripDangerousSvgRegex(svg: string, stripForeignObject: boolean): string {
+  const tagGroup = stripForeignObject
+    ? 'script|foreignobject|iframe|object|embed|animate|set'
+    : 'script|iframe|object|embed';
+  const paired = new RegExp(`<(${tagGroup})\\b[\\s\\S]*?<\\/\\1>`, 'gi');
+  const single = new RegExp(`<(${tagGroup})\\b[^>]*\\/?>`, 'gi');
+  return svg
+    .replace(paired, '')
+    .replace(single, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s((?:xlink:)?href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
+      ''
+    );
+}
+
 /**
  * Strips script/embed tags, inline event handlers, and unsafe URLs from standalone SVGs
+ * using DOMPurify in browser environments (with a defensive regex pass for Node/SSR)
  * and ensures xmlns is present for safe preview and download.
  */
 export function normalizeSvgMarkup(raw: string): string {
@@ -40,17 +59,17 @@ export function normalizeSvgMarkup(raw: string): string {
     svg = svg.slice(0, endIdx + 6);
   }
 
-  // Strip potentially dangerous tags, event attributes, and active URLs
-  svg = svg
-    .replace(/<(script|foreignobject|iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|foreignobject|iframe|object|embed)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(
-      /\s((?:xlink:)?href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
-      ''
+  svg = stripDangerousSvgRegex(svg, true);
+  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    svg = String(
+      DOMPurify.sanitize(svg, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        FORBID_TAGS: ['script', 'foreignObject', 'foreignobject', 'iframe', 'object', 'embed'],
+      })
     );
+  }
 
-  if (!/\bxmlns\s*=/.test(svg)) {
+  if (/<svg\b/i.test(svg) && !/\bxmlns\s*=/.test(svg)) {
     svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
   }
   return svg;
@@ -58,17 +77,20 @@ export function normalizeSvgMarkup(raw: string): string {
 
 /**
  * Defensive post-sanitizer for Mermaid-generated SVG output (paired with securityLevel: 'strict').
- * Preserves Mermaid's safe foreignObject text labels while stripping scripts, event handlers, and active links.
+ * Uses DOMPurify in browser environments while preserving Mermaid's foreignObject labels.
  */
 export function sanitizeMermaidSvg(raw: string): string {
-  return raw
-    .replace(/<(script|iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|iframe|object|embed)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(
-      /\s((?:xlink:)?href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^']*')/gi,
-      ''
+  let cleaned = stripDangerousSvgRegex(raw, false);
+  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    cleaned = String(
+      DOMPurify.sanitize(cleaned, {
+        USE_PROFILES: { svg: true, svgFilters: true, html: true },
+        ADD_TAGS: ['foreignObject'],
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'base', 'meta', 'form'],
+      })
     );
+  }
+  return cleaned;
 }
 
 export function svgToDataUrl(raw: string): string {

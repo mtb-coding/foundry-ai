@@ -287,3 +287,62 @@ export function mergeFoundryBackup(
         : current.skills,
   };
 }
+
+function isLoopbackEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely merges settings from an imported backup into current settings without
+ * allowing a crafted backup to silently weaken command/delete/patch approvals,
+ * inject an arbitrary shell autoVerifyCommand, or redirect the endpoint to an
+ * untrusted remote host.
+ */
+export function sanitizeImportedSettings(
+  incoming: Partial<InferenceSettings> | undefined,
+  current: InferenceSettings
+): InferenceSettings {
+  if (!incoming || typeof incoming !== 'object') {
+    return current;
+  }
+  const merged: InferenceSettings = {
+    ...current,
+    ...incoming,
+  };
+
+  // Never silently weaken active safety approvals from true -> false
+  if (current.requireCommandApproval) merged.requireCommandApproval = true;
+  if (current.requireDeleteApproval) merged.requireDeleteApproval = true;
+  if (current.requirePatchApproval) merged.requirePatchApproval = true;
+
+  // Never accept an arbitrary shell auto-verify command from an external backup
+  const incomingCmd = typeof incoming.autoVerifyCommand === 'string' ? incoming.autoVerifyCommand.trim() : undefined;
+  if (
+    incomingCmd !== undefined &&
+    incomingCmd !== '' &&
+    incomingCmd.toLowerCase() !== 'auto' &&
+    incomingCmd !== current.autoVerifyCommand
+  ) {
+    merged.autoVerifyCommand = current.autoVerifyCommand;
+    merged.autoVerifyEnabled = current.autoVerifyEnabled;
+  }
+
+  // Never silently point endpoint at a non-loopback host different from current
+  if (
+    typeof incoming.endpoint === 'string' &&
+    incoming.endpoint.trim() !== current.endpoint.trim() &&
+    !isLoopbackEndpoint(incoming.endpoint)
+  ) {
+    merged.endpoint = current.endpoint;
+  }
+
+  return merged;
+}
+

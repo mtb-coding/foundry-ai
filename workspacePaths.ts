@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 export type DeleteWorkspaceResult = {
@@ -9,6 +10,132 @@ export type DeleteWorkspaceResult = {
 export type SafeWritePathResult =
   | { ok: true; target: string; resolvedRoot: string }
   | { ok: false; status: number; error: string };
+
+const SENSITIVE_HOME_SUBDIRS = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.docker',
+  '.azure',
+  '.pki',
+  '.config/gcloud',
+  '.config/gh',
+];
+
+const SENSITIVE_POSIX_PREFIXES = [
+  '/etc',
+  '/private/etc',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/boot',
+  '/root',
+  '/var/run',
+  '/private/var/run',
+];
+
+const SENSITIVE_WIN_PREFIXES = [
+  'c:/windows',
+  'c:/program files',
+  'c:/program files (x86)',
+  'c:/programdata',
+];
+
+function normalizeForCompare(p: string): string {
+  const unified = p.replace(/\\/g, '/').replace(/\/+$/, '');
+  return unified || '/';
+}
+
+function isSameOrInsidePrefix(candidate: string, prefix: string, caseInsensitive = false): boolean {
+  const c = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const p = caseInsensitive ? prefix.toLowerCase() : prefix;
+  return c === p || c.startsWith(`${p}/`);
+}
+
+/**
+ * Blocks binding, writing, deleting, or running commands inside OS system roots
+ * or well-known credential directories (e.g. ~/.ssh, ~/.aws, /etc, C:\Windows),
+ * while preserving normal user project folders and persisted diskRoot sessions.
+ */
+export function isSensitiveSystemDirectory(rawDir: string, homeDir = os.homedir()): boolean {
+  const norm = normalizeForCompare(rawDir);
+  if (norm === '/' || /^[a-zA-Z]:$/.test(norm)) {
+    return true;
+  }
+  for (const prefix of SENSITIVE_POSIX_PREFIXES) {
+    if (isSameOrInsidePrefix(norm, prefix, false)) return true;
+  }
+  for (const prefix of SENSITIVE_WIN_PREFIXES) {
+    if (isSameOrInsidePrefix(norm, prefix, true)) return true;
+  }
+  if (homeDir) {
+    const normHome = normalizeForCompare(homeDir);
+    const ci = /^[a-zA-Z]:/.test(normHome) || process.platform === 'win32';
+    for (const sub of SENSITIVE_HOME_SUBDIRS) {
+      if (isSameOrInsidePrefix(norm, `${normHome}/${sub}`, ci)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const SAFE_ENV_TEMPLATE_NAMES = new Set([
+  '.env.example',
+  '.env.sample',
+  '.env.template',
+  '.env.dist',
+]);
+
+const SENSITIVE_EXACT_FILENAMES = new Set([
+  '.env',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.git-credentials',
+  '.htpasswd',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+  'credentials.json',
+  'secrets.json',
+  'secrets.yaml',
+  'secrets.yml',
+]);
+
+const SENSITIVE_FILE_EXTS = new Set([
+  '.pem',
+  '.key',
+  '.p12',
+  '.pfx',
+  '.jks',
+  '.keystore',
+  '.tfstate',
+]);
+
+/**
+ * Returns true for common secret/credential files (such as .env, private keys,
+ * cloud service-account JSONs, and token rc files) that should be excluded from
+ * automatic workspace directory scans while still permitting safe templates like .env.example.
+ */
+export function isSensitiveWorkspaceFile(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, '/').trim();
+  if (!normalized) return false;
+  const base = normalized.split('/').pop()?.toLowerCase() || '';
+  if (!base) return false;
+  if (SAFE_ENV_TEMPLATE_NAMES.has(base)) return false;
+  if (SENSITIVE_EXACT_FILENAMES.has(base)) return true;
+  if (base.startsWith('.env.')) return true;
+  if (base.endsWith('.tfstate.backup')) return true;
+  if (/^service[-_]?account.*\.json$/i.test(base)) return true;
+  const dot = base.lastIndexOf('.');
+  if (dot > 0 && SENSITIVE_FILE_EXTS.has(base.slice(dot))) {
+    return true;
+  }
+  return false;
+}
 
 export function isUnsafeRelativePath(relPath: string): boolean {
   const raw = relPath.trim();
@@ -46,6 +173,10 @@ export function resolveSafeWritePath(directory: string, relPath: string): SafeWr
     }
   } catch {
     return { ok: false, status: 404, error: 'Directory not found.' };
+  }
+
+  if (isSensitiveSystemDirectory(resolvedRoot)) {
+    return { ok: false, status: 403, error: 'Access to sensitive system or credential directories is blocked.' };
   }
 
   const cleanRel = rel.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -107,6 +238,13 @@ export function deleteWorkspaceFile(directory: string, relPath: string): DeleteW
     resolvedRoot = fs.realpathSync(path.resolve(dir));
   } catch {
     return { status: 404, body: { ok: false, error: 'Directory not found.' } };
+  }
+
+  if (isSensitiveSystemDirectory(resolvedRoot)) {
+    return {
+      status: 403,
+      body: { ok: false, error: 'Access to sensitive system or credential directories is blocked.' },
+    };
   }
 
   const cleanRel = rel.replace(/\\/g, '/').replace(/^\/+/, '');

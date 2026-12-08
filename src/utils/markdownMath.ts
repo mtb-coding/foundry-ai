@@ -182,6 +182,8 @@ export function renderMarkdownMathToHtml(tex: string, displayMode: boolean): str
       throwOnError: true,
       strict: false,
       trust: false,
+      maxExpand: 1000,
+      maxSize: 10,
       output: 'html',
     });
   } catch {

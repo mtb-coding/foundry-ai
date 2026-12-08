@@ -7,15 +7,22 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import {
+  buildSafeSubprocessEnv,
   generateFoundryToken,
   injectFoundryToken,
   isAllowedApiHost,
   isAllowedApiOrigin,
   isLoopbackBindHost,
+  isNullOriginStaticAssetPath,
   normalizeSafeOllamaBase,
   tokensMatch,
 } from './localSecurity';
-import { deleteWorkspaceFile, resolveSafeWritePath } from './workspacePaths';
+import {
+  deleteWorkspaceFile,
+  isSensitiveSystemDirectory,
+  isSensitiveWorkspaceFile,
+  resolveSafeWritePath,
+} from './workspacePaths';
 import {
   fetchPublicUrlAsMarkdown,
   fetchPublicWebImage,
@@ -41,6 +48,7 @@ async function runWorkspaceCommand(
   return new Promise((resolve) => {
     const child = spawn(effectiveCommand, {
       cwd,
+      env: buildSafeSubprocessEnv(),
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -145,6 +153,7 @@ function scanDirectoryFiles(rootDir: string, maxFiles = 400): Record<string, str
           const stat = fs.statSync(full);
           if (stat.size > 512 * 1024) continue;
           const rel = path.relative(resolvedRoot, full).replace(/\\/g, '/');
+          if (isSensitiveWorkspaceFile(rel)) continue;
           out[rel] = fs.readFileSync(full, 'utf-8');
         } catch {
           // skip unreadable files
@@ -170,14 +179,12 @@ async function startServer() {
   app.use(express.json({ limit: '50mb' }));
 
   app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     if (!req.path.startsWith('/api')) {
       // Allow opaque-origin (sandbox="allow-scripts") preview iframe to load static JS/CSS/font assets,
-      // while never setting CORS headers on index.html or /api/* (which hold or check FOUNDRY_TOKEN).
-      const isHtmlDoc =
-        req.path === '/' ||
-        req.path === '/index.html' ||
-        req.path === '/preview.html';
-      if (!isHtmlDoc && req.headers.origin === 'null') {
+      // while never setting CORS headers on HTML documents, SPA fallback routes, or /api/*.
+      if (req.headers.origin === 'null' && isNullOriginStaticAssetPath(req.path)) {
         res.setHeader('Access-Control-Allow-Origin', '*');
       }
       next();
@@ -210,8 +217,8 @@ async function startServer() {
     const timer = setTimeout(() => controller.abort(), 3500);
     try {
       const [versionRes, tagsRes] = await Promise.all([
-        fetch(`${base}/api/version`, { signal: controller.signal }).catch(() => null),
-        fetch(`${base}/api/tags`, { signal: controller.signal }),
+        fetch(`${base}/api/version`, { signal: controller.signal, redirect: 'error' }).catch(() => null),
+        fetch(`${base}/api/tags`, { signal: controller.signal, redirect: 'error' }),
       ]);
       clearTimeout(timer);
 
@@ -246,7 +253,7 @@ async function startServer() {
       return;
     }
     try {
-      const upstream = await fetch(`${base}/api/ps`);
+      const upstream = await fetch(`${base}/api/ps`, { redirect: 'error' });
       const text = await upstream.text();
       res.status(upstream.status).type('application/json').send(text);
     } catch {
@@ -265,6 +272,7 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: req.body?.model, keep_alive: 0 }),
+        redirect: 'error',
       });
       const text = await upstream.text();
       res.status(upstream.status).type('application/json').send(text);
@@ -284,6 +292,7 @@ async function startServer() {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: req.body?.name }),
+        redirect: 'error',
       });
       const text = await upstream.text();
       res.status(upstream.status).send(text || '{}');
@@ -303,6 +312,7 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
+        redirect: 'error',
       });
       const data = await upstream.text();
       res.status(upstream.status).type('application/json').send(data);
@@ -322,6 +332,7 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
+        redirect: 'error',
       });
       const data = await upstream.text();
       res.status(upstream.status).type('application/json').send(data);
@@ -341,6 +352,7 @@ async function startServer() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
+        redirect: 'error',
       });
       const data = await upstream.text();
       res.status(upstream.status).type('application/json').send(data);
@@ -365,6 +377,7 @@ async function startServer() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
         signal: controller.signal,
+        redirect: 'error',
       });
 
       if (!upstream.ok || !upstream.body) {
@@ -419,6 +432,7 @@ async function startServer() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(req.body),
         signal: controller.signal,
+        redirect: 'error',
       });
 
       if (!upstream.ok || !upstream.body) {
@@ -458,8 +472,16 @@ async function startServer() {
       res.status(404).json({ ok: false, error: `Directory not found: ${resolved}` });
       return;
     }
-    const files = scanDirectoryFiles(resolved);
-    res.json({ ok: true, directory: resolved, files });
+    const realDir = fs.realpathSync(resolved);
+    if (isSensitiveSystemDirectory(realDir)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Binding sensitive system or credential directories is blocked.',
+      });
+      return;
+    }
+    const files = scanDirectoryFiles(realDir);
+    res.json({ ok: true, directory: realDir, files });
   });
 
   app.post('/api/workspace/write', requireFoundryToken, (req, res) => {
@@ -501,7 +523,18 @@ async function startServer() {
     let tempDir = '';
 
     try {
-      if (!cwd || !fs.existsSync(cwd)) {
+      if (cwd && fs.existsSync(cwd)) {
+        const realCwd = fs.realpathSync(cwd);
+        if (isSensitiveSystemDirectory(realCwd)) {
+          res.status(403).json({
+            exitCode: 1,
+            stdout: '',
+            stderr: 'Running commands inside sensitive system or credential directories is blocked.',
+          });
+          return;
+        }
+        cwd = realCwd;
+      } else {
         tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-exec-'));
         for (const [rel, content] of Object.entries(files)) {
           const safe = resolveSafeWritePath(tempDir, rel);
@@ -613,7 +646,11 @@ async function startServer() {
       plugins: [
         {
           name: 'inject-foundry-token',
-          transformIndexHtml(html: string) {
+          transformIndexHtml(html: string, ctx?: { path?: string; originalUrl?: string }) {
+            const reqPath = (ctx?.path || ctx?.originalUrl || '/').split('?')[0].toLowerCase();
+            if (reqPath.endsWith('/preview.html') || reqPath === 'preview.html') {
+              return html;
+            }
             return injectFoundryToken(html, FOUNDRY_TOKEN);
           },
         },

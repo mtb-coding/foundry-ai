@@ -57,9 +57,70 @@ function summarizeLatexLog(stdout: string, stderr: string): string {
   return lines.slice(-16).join('\n').slice(0, 2000);
 }
 
+const ALLOWED_LATEX_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'XDG_CACHE_HOME',
+  'XDG_CONFIG_HOME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'SYSTEMROOT',
+  'WINDIR',
+]);
+
 /**
- * Compiles LaTeX source to PDF inside an isolated temporary directory with shell-escape disabled
- * and paranoid TeX file-access boundaries (openin_any=p, openout_any=p).
+ * Builds a minimal environment for TeX engines so secrets in the parent process
+ * environment cannot be read via LuaTeX or engine extensions, while keeping
+ * TeX font/package lookup working.
+ */
+export function buildSafeLatexEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const safeEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (
+      ALLOWED_LATEX_ENV_KEYS.has(upper) ||
+      upper.startsWith('TEX') ||
+      upper.startsWith('KPSE')
+    ) {
+      safeEnv[key] = value;
+    }
+  }
+  safeEnv.openin_any = 'p';
+  safeEnv.openout_any = 'p';
+  return safeEnv;
+}
+
+export function buildLatexEngineArgs(
+  engineName: LatexEngineName,
+  tmpDir: string,
+  texPath: string
+): string[] {
+  if (engineName === 'tectonic') {
+    return ['--untrusted', '-o', tmpDir, texPath];
+  }
+  return [
+    '-no-shell-escape',
+    '-interaction=nonstopmode',
+    '-halt-on-error',
+    '-output-directory',
+    tmpDir,
+    texPath,
+  ];
+}
+
+/**
+ * Compiles LaTeX source to PDF inside an isolated temporary directory with shell-escape disabled,
+ * a minimal allowlisted environment, and paranoid TeX file-access boundaries (openin_any=p, openout_any=p).
  */
 export async function compileLatexLocal(rawSource: string): Promise<LocalLatexCompileResponse> {
   const source = typeof rawSource === 'string' ? rawSource.trim() : '';
@@ -91,28 +152,17 @@ export async function compileLatexLocal(rawSource: string): Promise<LocalLatexCo
   try {
     fs.writeFileSync(texPath, source, 'utf-8');
 
-    const safeEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      openin_any: 'p',
-      openout_any: 'p',
-    };
+    const safeEnv = buildSafeLatexEnv(process.env);
+    const args = buildLatexEngineArgs(detected.name, tmpDir, texPath);
 
     if (detected.name === 'tectonic') {
-      await execFileAsync(detected.binPath, ['-o', tmpDir, texPath], {
+      await execFileAsync(detected.binPath, args, {
         cwd: tmpDir,
         env: safeEnv,
         timeout: COMPILE_TIMEOUT_MS,
         maxBuffer: 2 * 1024 * 1024,
       });
     } else {
-      const args = [
-        '-no-shell-escape',
-        '-interaction=nonstopmode',
-        '-halt-on-error',
-        '-output-directory',
-        tmpDir,
-        texPath,
-      ];
       await execFileAsync(detected.binPath, args, {
         cwd: tmpDir,
         env: safeEnv,

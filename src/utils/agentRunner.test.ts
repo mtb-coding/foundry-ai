@@ -1541,5 +1541,62 @@ test('runLiveOllamaAgentLoop exposes search_images only when wired and lets the 
   assert.match(result.text, /!\[Saturn Equinox\]\(https:\/\/upload\.wikimedia\.org/);
 });
 
+test('runLiveOllamaAgentLoop gates shell auto_verify commands when requireCommandApproval is enabled', async () => {
+  let execCalls = 0;
+  let promptedCmd = '';
+  let turn = 0;
+  const files: Record<string, WorkspaceFile> = {};
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u1', role: 'user', content: 'Write a python script', createdAt: 1 }],
+    settings: {
+      ...BASE_SETTINGS,
+      requireCommandApproval: true,
+      autoVerifyEnabled: true,
+      autoVerifyCommand: 'python3 -m py_compile app.py',
+    },
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => {
+      execCalls += 1;
+      return { exitCode: 0, stdout: '', stderr: '' };
+    },
+    requestCommandApproval: async (cmd) => {
+      promptedCmd = cmd;
+      return false;
+    },
+    streamTurn: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'write_file', arguments: { path: 'app.py', content: 'print(1)\n' } } }],
+          stats: {},
+        };
+      }
+      return { text: 'Wrote app.py.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
 
+  assert.equal(promptedCmd, 'python3 -m py_compile app.py');
+  assert.equal(execCalls, 0);
+  const verifyStep = result.steps.find((s) => s.name === 'auto_verify');
+  assert.equal(verifyStep?.status, 'rejected');
+});
 
+test('executeWorkspaceTool search_code safely handles nested-quantifier ReDoS patterns without hanging', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'sample.txt': makeFile('sample.txt', 'a'.repeat(5000) + '!'),
+  };
+  const started = Date.now();
+  const res = await executeWorkspaceTool(
+    'search_code',
+    { query: '(a+)+$' },
+    { files, onUpsertFile: () => {} }
+  );
+  assert.equal(res.status, 'completed');
+  assert.ok(Date.now() - started < 500, 'ReDoS guard should prevent catastrophic backtracking');
+});

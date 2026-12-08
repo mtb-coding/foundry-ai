@@ -228,6 +228,8 @@ export function renderLatexMathToHtml(tex: string, displayMode: boolean): string
       throwOnError: false,
       strict: false,
       trust: false,
+      maxExpand: 1000,
+      maxSize: 10,
       output: 'html',
     });
   } catch {

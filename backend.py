@@ -42,7 +42,7 @@ DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 PORT = int(os.environ.get("PORT", "3000"))
 HOST = os.environ.get("HOST", "127.0.0.1")
 FOUNDRY_TOKEN = secrets.token_hex(32)
-LOOPBACK_HOSTS = {"localhost", "127.0.0.1"}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 LOOPBACK_BIND_HOSTS = {"127.0.0.1", "localhost", "::1"}
 TOKEN_PROTECTED_PATHS = {
     "/api/ollama/health",
@@ -169,6 +169,38 @@ class FoundryHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _is_blocked_ollama_host(raw_host: str) -> bool:
+    host = raw_host.strip().lower().strip("[]").rstrip(".")
+    if not host:
+        return True
+    if host in (
+        "0.0.0.0",
+        "::",
+        "::0",
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data",
+        "instance-data.ec2.internal",
+    ):
+        return True
+    if host.startswith("169.254."):
+        return True
+    if re.match(r"^fe[89ab][0-9a-f]:", host):
+        return True
+    v4_dotted = re.match(r"^(?:::ffff:|0:0:0:0:0:ffff:)(\d+\.\d+\.\d+\.\d+)$", host)
+    if v4_dotted:
+        mapped = v4_dotted.group(1)
+        if mapped == "0.0.0.0" or mapped.startswith("169.254."):
+            return True
+    v4_hex = re.match(r"^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$", host)
+    if v4_hex:
+        hi = int(v4_hex.group(1), 16)
+        lo = int(v4_hex.group(2), 16)
+        if (hi == 0 and lo == 0) or hi == 0xA9FE:
+            return True
+    return False
+
+
 def normalize_ollama_base(raw_url: str | None) -> str | None:
     candidate = (raw_url or DEFAULT_OLLAMA_URL).strip().rstrip("/")
     try:
@@ -177,17 +209,167 @@ def normalize_ollama_base(raw_url: str | None) -> str | None:
             return None
         if parsed.username or parsed.password:
             return None
-        host = (parsed.hostname or "").strip().lower().strip("[]")
-        if (
-            not host
-            or host in ("0.0.0.0", "::", "metadata.google.internal")
-            or host.startswith("169.254.")
-            or host.startswith("fe80:")
-        ):
+        if _is_blocked_ollama_host(parsed.hostname or ""):
             return None
         return f"{parsed.scheme}://{parsed.netloc}"
     except Exception:
         return None
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "Upstream redirects are blocked on the Ollama proxy.",
+            headers,
+            fp,
+        )
+
+
+_OLLAMA_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+_SAFE_ENV_TEMPLATE_NAMES = {
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    ".env.dist",
+}
+
+_SENSITIVE_EXACT_FILENAMES = {
+    ".env",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".git-credentials",
+    ".htpasswd",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "credentials.json",
+    "secrets.json",
+    "secrets.yaml",
+    "secrets.yml",
+}
+
+_SENSITIVE_FILE_EXTS = {
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    ".tfstate",
+}
+
+
+def is_sensitive_workspace_file(rel_path: str) -> bool:
+    normalized = rel_path.replace("\\", "/").strip()
+    if not normalized:
+        return False
+    base = normalized.split("/")[-1].lower()
+    if not base or base in _SAFE_ENV_TEMPLATE_NAMES:
+        return False
+    if base in _SENSITIVE_EXACT_FILENAMES:
+        return True
+    if base.startswith(".env.") or base.endswith(".tfstate.backup"):
+        return True
+    if re.match(r"^service[-_]?account.*\.json$", base, re.IGNORECASE):
+        return True
+    suffix = Path(base).suffix.lower()
+    if suffix in _SENSITIVE_FILE_EXTS:
+        return True
+    return False
+
+
+_SENSITIVE_ENV_KEY_RE = re.compile(
+    r"(?:^|_)(?:API_KEY|APIKEY|SECRET|SECRET_KEY|ACCESS_KEY|PRIVATE_KEY|TOKEN|AUTH_TOKEN|SESSION_TOKEN|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|DATABASE_URL|CONNECTION_STRING|SIGNING_KEY|WEBHOOK_SECRET|ENCRYPTION_KEY)$",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_ENV_PREFIXES = (
+    "AWS_SECRET",
+    "AWS_SESSION_TOKEN",
+    "AWS_ACCESS_KEY",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "GEMINI_",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "STRIPE_",
+    "TWILIO_",
+    "SENDGRID_",
+    "FOUNDRY_TOKEN",
+)
+
+
+def build_safe_subprocess_env(source_env: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if source_env is None else source_env)
+    safe: dict[str, str] = {}
+    for key, value in env.items():
+        upper = key.upper()
+        if _SENSITIVE_ENV_KEY_RE.search(upper):
+            continue
+        if any(upper.startswith(prefix) for prefix in _SENSITIVE_ENV_PREFIXES):
+            continue
+        safe[key] = value
+    return safe
+
+
+_SENSITIVE_HOME_SUBDIRS = (
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".pki",
+    ".config/gcloud",
+    ".config/gh",
+)
+_SENSITIVE_POSIX_PREFIXES = (
+    "/etc",
+    "/private/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/root",
+    "/var/run",
+    "/private/var/run",
+)
+_SENSITIVE_WIN_PREFIXES = (
+    "c:/windows",
+    "c:/program files",
+    "c:/program files (x86)",
+    "c:/programdata",
+)
+
+
+def is_sensitive_system_directory(raw_dir: str, home_dir: str | None = None) -> bool:
+    norm = raw_dir.replace("\\", "/").rstrip("/") or "/"
+    if norm == "/" or re.match(r"^[a-zA-Z]:$", norm):
+        return True
+    for prefix in _SENSITIVE_POSIX_PREFIXES:
+        if norm == prefix or norm.startswith(f"{prefix}/"):
+            return True
+    lower = norm.lower()
+    for prefix in _SENSITIVE_WIN_PREFIXES:
+        if lower == prefix or lower.startswith(f"{prefix}/"):
+            return True
+    effective_home = home_dir if home_dir is not None else str(Path.home())
+    if effective_home:
+        norm_home = effective_home.replace("\\", "/").rstrip("/")
+        ci = bool(re.match(r"^[a-zA-Z]:", norm_home)) or os.name == "nt"
+        cand = lower if ci else norm
+        for sub in _SENSITIVE_HOME_SUBDIRS:
+            target = f"{norm_home}/{sub}"
+            if ci:
+                target = target.lower()
+            if cand == target or cand.startswith(f"{target}/"):
+                return True
+    return False
 
 
 def resolve_contained_path(root_dir: str, rel_path: str) -> Path | None:
@@ -215,6 +397,8 @@ def resolve_safe_write_path(directory: str, rel_path: str) -> tuple[int, Path | 
         return HTTPStatus.NOT_FOUND, None, "Directory not found."
     if not resolved_root.is_dir():
         return HTTPStatus.NOT_FOUND, None, "Directory not found."
+    if is_sensitive_system_directory(str(resolved_root)):
+        return HTTPStatus.FORBIDDEN, None, "Access to sensitive system or credential directories is blocked."
 
     clean_rel = rel.replace("\\", "/").lstrip("/")
     segments = [s for s in clean_rel.split("/") if s and s != "."]
@@ -280,6 +464,11 @@ def delete_workspace_file(directory: str, rel_path: str) -> tuple[int, dict]:
         return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Directory not found."}
     if not resolved_root.is_dir():
         return HTTPStatus.NOT_FOUND, {"ok": False, "error": "Directory not found."}
+    if is_sensitive_system_directory(str(resolved_root)):
+        return HTTPStatus.FORBIDDEN, {
+            "ok": False,
+            "error": "Access to sensitive system or credential directories is blocked.",
+        }
 
     clean_rel = rel.replace("\\", "/").lstrip("/")
     joined = Path(os.path.abspath(str(resolved_root / clean_rel)))
@@ -343,6 +532,8 @@ def scan_directory_files(root_dir: str, max_files: int = 400) -> dict[str, str]:
                 if fpath.stat().st_size > 512 * 1024:
                     continue
                 rel = fpath.relative_to(root).as_posix()
+                if is_sensitive_workspace_file(rel):
+                    continue
                 files[rel] = fpath.read_text(encoding="utf-8")
             except Exception:
                 continue
@@ -1750,6 +1941,43 @@ def _summarize_latex_log(stdout: str, stderr: str) -> str:
     return "\n".join(lines[-16:])[:2000]
 
 
+_ALLOWED_LATEX_ENV_KEYS = {
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SYSTEMROOT",
+    "WINDIR",
+}
+
+
+def build_safe_latex_env(source_env: dict[str, str] | None = None) -> dict[str, str]:
+    src = os.environ if source_env is None else source_env
+    safe_env: dict[str, str] = {}
+    for key, value in src.items():
+        upper = key.upper()
+        if (
+            upper in _ALLOWED_LATEX_ENV_KEYS
+            or upper.startswith("TEX")
+            or upper.startswith("KPSE")
+        ):
+            safe_env[key] = value
+    safe_env["openin_any"] = "p"
+    safe_env["openout_any"] = "p"
+    return safe_env
+
+
 def compile_latex_local(raw_source: str) -> dict:
     source = raw_source.strip() if isinstance(raw_source, str) else ""
     if not source:
@@ -1773,9 +2001,7 @@ def compile_latex_local(raw_source: str) -> dict:
             "error": "No local TeX compiler installed (tectonic, xelatex, pdflatex, or lualatex). Using built-in PDF engine.",
         }
 
-    safe_env = os.environ.copy()
-    safe_env["openin_any"] = "p"
-    safe_env["openout_any"] = "p"
+    safe_env = build_safe_latex_env()
 
     with tempfile.TemporaryDirectory(prefix="foundry-tex-") as tmp_dir:
         tex_path = Path(tmp_dir) / "document.tex"
@@ -1785,7 +2011,7 @@ def compile_latex_local(raw_source: str) -> dict:
         try:
             if engine_name == "tectonic":
                 proc = subprocess.run(
-                    [engine_bin, "-o", tmp_dir, str(tex_path)],
+                    [engine_bin, "--untrusted", "-o", tmp_dir, str(tex_path)],
                     cwd=tmp_dir,
                     env=safe_env,
                     shell=False,
@@ -1877,6 +2103,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1995,14 +2223,14 @@ class FoundryHandler(BaseHTTPRequestHandler):
 
         version: str | None = None
         try:
-            with urllib.request.urlopen(f"{base}/api/version", timeout=3.0) as v_res:
+            with _OLLAMA_OPENER.open(f"{base}/api/version", timeout=3.0) as v_res:
                 v_data = json.loads(v_res.read().decode("utf-8"))
                 version = v_data.get("version")
         except Exception:
             version = None
 
         try:
-            with urllib.request.urlopen(f"{base}/api/tags", timeout=3.5) as t_res:
+            with _OLLAMA_OPENER.open(f"{base}/api/tags", timeout=3.5) as t_res:
                 t_data = json.loads(t_res.read().decode("utf-8"))
                 self._send_json(
                     HTTPStatus.OK,
@@ -2030,7 +2258,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"models": []})
             return
         try:
-            with urllib.request.urlopen(f"{base}/api/ps", timeout=4.0) as res:
+            with _OLLAMA_OPENER.open(f"{base}/api/ps", timeout=4.0) as res:
                 raw = res.read()
                 self.send_response(res.status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2055,7 +2283,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=10.0) as res:
+            with _OLLAMA_OPENER.open(req, timeout=10.0) as res:
                 raw = res.read()
                 self.send_response(res.status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2081,7 +2309,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
             method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as res:
+            with _OLLAMA_OPENER.open(req, timeout=timeout) as res:
                 raw = res.read() or b"{}"
                 self.send_response(res.status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2115,7 +2343,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
         )
 
         try:
-            upstream = urllib.request.urlopen(req, timeout=300.0)
+            upstream = _OLLAMA_OPENER.open(req, timeout=300.0)
         except urllib.error.HTTPError as err:
             text = err.read().decode("utf-8", errors="replace")
             self._send_json(err.code, {"error": text or f"Ollama HTTP {err.code}"})
@@ -2155,9 +2383,15 @@ class FoundryHandler(BaseHTTPRequestHandler):
         if not raw_dir:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Directory path is required."})
             return
-        resolved = Path(raw_dir).resolve()
+        resolved = Path(os.path.realpath(raw_dir))
         if not resolved.is_dir():
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Directory not found: {resolved}"})
+            return
+        if is_sensitive_system_directory(str(resolved)):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Binding sensitive system or credential directories is blocked."},
+            )
             return
         files = scan_directory_files(str(resolved))
         self._send_json(HTTPStatus.OK, {"ok": True, "directory": str(resolved), "files": files})
@@ -2202,7 +2436,17 @@ class FoundryHandler(BaseHTTPRequestHandler):
             return
 
         if directory and Path(directory).is_dir():
-            cwd = str(Path(directory).resolve())
+            cwd = str(Path(os.path.realpath(directory)))
+            if is_sensitive_system_directory(cwd):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {
+                        "exitCode": 1,
+                        "stdout": "",
+                        "stderr": "Running commands inside sensitive system or credential directories is blocked.",
+                    },
+                )
+                return
             self._run_subprocess(command, cwd)
             return
 
@@ -2240,6 +2484,7 @@ class FoundryHandler(BaseHTTPRequestHandler):
             proc = subprocess.run(
                 resolved_command,
                 cwd=cwd,
+                env=build_safe_subprocess_env(),
                 shell=True,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -2351,7 +2596,9 @@ class FoundryHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(content)))
-        if not is_index and target.name != "preview.html" and self.headers.get("Origin") == "null":
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if not is_index and target.name != "preview.html" and ext not in (".html", ".htm") and self.headers.get("Origin") == "null":
             self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(content)

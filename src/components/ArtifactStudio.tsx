@@ -836,7 +836,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
+      if (!iframeRef.current?.contentWindow || event.source !== iframeRef.current.contentWindow) {
         return;
       }
       const data = event.data;
@@ -1635,6 +1635,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   src="/preview.html"
                   title={artifact.title}
                   sandbox="allow-scripts allow-forms"
+                  referrerPolicy="no-referrer"
                   className="w-full h-full flex-1 border-0"
                 />
               </div>
@@ -1664,6 +1665,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   srcDoc={effectiveContent}
                   title={artifact.title}
                   sandbox="allow-scripts allow-forms"
+                  referrerPolicy="no-referrer"
                   className="w-full h-full flex-1 border-0"
                 />
               </div>
