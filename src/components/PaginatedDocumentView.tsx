@@ -271,7 +271,7 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
                     }
                   : {}),
               }}
-              className={`max-w-none shrink-0 bg-white rounded-[2px] shadow-md dark:shadow-black/45 border border-slate-300/85 dark:border-slate-800 flex flex-col justify-between ${
+              className={`max-w-none shrink-0 bg-white rounded-[2px] shadow-md dark:shadow-black/45 border border-zinc-300/85 dark:border-white/[0.08] flex flex-col justify-between ${
                 zoomScale === 1 ? 'mx-auto' : ''
               } ${textBaseClass}`}
             >

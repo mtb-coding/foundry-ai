@@ -287,4 +287,46 @@ test('countUnreadRoutineRuns ignores running and already-seen runs', async () =>
   assert.equal(countUnreadRoutineRuns(runs, 3000), 0);
 });
 
+test('computeLatestSeenTimestamp advances watermark past completed runs and ignores running runs', async () => {
+  const { computeLatestSeenTimestamp, countUnreadRoutineRuns } = await import('./routineStore');
+  const runs = [
+    {
+      id: 'r1',
+      routineId: 'rt-1',
+      routineName: 'Digest',
+      model: 'gemma4:12b',
+      prompt: 'p',
+      trigger: 'scheduled' as const,
+      status: 'completed' as const,
+      startedAt: 4000,
+      completedAt: 5500,
+      output: 'done',
+    },
+    {
+      id: 'r2',
+      routineId: 'rt-1',
+      routineName: 'Digest',
+      model: 'gemma4:12b',
+      prompt: 'p',
+      trigger: 'manual' as const,
+      status: 'running' as const,
+      startedAt: 9999,
+    },
+  ];
 
+  // Even if `now` is behind a completed run's timestamp, watermark covers the completed run
+  const watermark = computeLatestSeenTimestamp(runs, 5000);
+  assert.equal(watermark, 5500);
+  assert.equal(countUnreadRoutineRuns(runs, watermark), 0);
+
+  // If the running run finishes later at 10500, it becomes unread until viewed
+  const afterFinish = [
+    runs[0],
+    { ...runs[1], status: 'completed' as const, completedAt: 10500, output: 'finished' },
+  ];
+  assert.equal(countUnreadRoutineRuns(afterFinish, watermark), 1);
+  assert.equal(
+    countUnreadRoutineRuns(afterFinish, computeLatestSeenTimestamp(afterFinish, 6000)),
+    0
+  );
+});

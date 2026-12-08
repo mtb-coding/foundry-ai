@@ -686,7 +686,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                           ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                           : line.type === 'remove'
                           ? 'bg-red-500/12 text-red-700 dark:text-red-300'
-                          : 'text-slate-600 dark:text-slate-400'
+                          : 'text-zinc-600 dark:text-zinc-400'
                       }`}
                     >
                       <span className="w-5 shrink-0 select-none opacity-60">
@@ -710,7 +710,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               )}
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-zinc-500 dark:text-zinc-400">
               <FileCode2 className="w-8 h-8 mb-2 opacity-40" />
               <p className="text-sm">Select a file to inspect, edit, or attach to your prompt.</p>
             </div>

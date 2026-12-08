@@ -133,6 +133,7 @@ import {
 } from './utils/modelProfiles';
 import {
   appendRoutineRun,
+  computeLatestSeenTimestamp,
   computeNextRunAt,
   countUnreadRoutineRuns,
   deleteRoutineEntry,
@@ -432,6 +433,8 @@ export default function App() {
   const routinesRef = useRef<Routine[]>(routines);
   routinesRef.current = routines;
   const [routineRuns, setRoutineRuns] = useState<RoutineRun[]>(() => loadRoutineRuns());
+  const routineRunsRef = useRef<RoutineRun[]>(routineRuns);
+  routineRunsRef.current = routineRuns;
   const [runningRoutineIds, setRunningRoutineIds] = useState<string[]>([]);
   const runningRoutineIdsRef = useRef<Set<string>>(new Set());
   const [routineLastSeenAt, setRoutineLastSeenAt] = useState<number>(() =>
@@ -1622,8 +1625,16 @@ export default function App() {
   }, [routineNotificationsEnabled]);
 
   const handleMarkRoutinesRead = useCallback(() => {
-    setRoutineLastSeenAt(Date.now());
+    const watermark = computeLatestSeenTimestamp(routineRunsRef.current, Date.now());
+    setRoutineLastSeenAt((prev) => Math.max(prev, watermark));
   }, []);
+
+  // Automatically clear unread routine notifications while the user is viewing Routines
+  useEffect(() => {
+    if (activeView === 'routines' && unreadRoutineCount > 0) {
+      handleMarkRoutinesRead();
+    }
+  }, [activeView, unreadRoutineCount, handleMarkRoutinesRead]);
 
   const handleContinueRoutineInChat = useCallback(
     (run: RoutineRun) => {
@@ -1656,7 +1667,8 @@ export default function App() {
         files: linkedSession ? cloneWorkspaceSnapshot(linkedSession.files) : {},
         artifactVersions: {},
       };
-      setRoutineLastSeenAt(now);
+      const watermark = computeLatestSeenTimestamp(routineRunsRef.current, now);
+      setRoutineLastSeenAt((prev) => Math.max(prev, watermark));
       setSessions((prev) => [fresh, ...prev]);
       setActiveSessionId(fresh.id);
       setActiveArtifactId(null);
@@ -4318,7 +4330,12 @@ export default function App() {
               type="button"
               data-testid="sidebar-routines-btn"
               onClick={() => {
-                setActiveView((v) => (v === 'routines' ? 'chat' : 'routines'));
+                if (activeView !== 'routines') {
+                  handleMarkRoutinesRead();
+                  setActiveView('routines');
+                } else {
+                  setActiveView('chat');
+                }
                 if (window.innerWidth < 1024) setSidebarOpen(false);
               }}
               className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
@@ -4334,8 +4351,9 @@ export default function App() {
               {unreadRoutineCount > 0 ? (
                 <span
                   data-testid="sidebar-routines-unread"
-                  className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-mono font-semibold tabular-nums"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400 tabular-nums"
                 >
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
                   {unreadRoutineCount} new
                 </span>
               ) : (

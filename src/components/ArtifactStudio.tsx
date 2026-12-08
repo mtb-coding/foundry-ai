@@ -1071,9 +1071,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
   const viewportWidthClass =
     viewport === 'mobile'
-      ? 'w-[390px] max-w-full border-x border-slate-200 dark:border-slate-800 shadow-sm'
+      ? 'w-[390px] max-w-full border-x border-zinc-200 dark:border-white/[0.08] shadow-sm'
       : viewport === 'tablet'
-      ? 'w-[768px] max-w-full border-x border-slate-200 dark:border-slate-800 shadow-sm'
+      ? 'w-[768px] max-w-full border-x border-zinc-200 dark:border-white/[0.08] shadow-sm'
       : 'w-full';
 
   const currentVersionObj = versions[selectedVersionIndex] || versions[versions.length - 1];
@@ -1992,7 +1992,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   type="button"
                   aria-label="Dismiss LaTeX diagnostics"
                   onClick={() => setDismissedLatexError(true)}
-                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded"
+                  className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-white rounded transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -2040,7 +2040,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             </div>
 
             {(consoleOpen || runtimeError) && (
-              <div className="px-4 pb-3 max-h-36 overflow-y-auto font-mono text-xs space-y-1 border-t border-slate-200/70 dark:border-slate-800/70 pt-2">
+              <div className="px-4 pb-3 max-h-36 overflow-y-auto font-mono text-xs space-y-1 border-t border-zinc-200/70 dark:border-white/[0.06] pt-2">
                 {runtimeError && (
                   <div className="text-red-600 dark:text-red-400 whitespace-pre-wrap">
                     {runtimeError}
@@ -2054,7 +2054,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                         ? 'text-red-500'
                         : entry.level === 'warn'
                         ? 'text-amber-500'
-                        : 'text-slate-500 dark:text-slate-400'
+                        : 'text-zinc-500 dark:text-zinc-400'
                     }
                   >
                     {entry.message}

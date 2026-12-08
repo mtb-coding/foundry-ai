@@ -129,7 +129,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
                   text: 'Backup JSON downloaded.',
                 });
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
               Export Backup (.json)
@@ -137,12 +137,12 @@ export const BackupModal: React.FC<BackupModalProps> = ({
           </div>
 
           {/* Import section */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#131823] p-4 space-y-3">
+          <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113] p-4 space-y-3">
             <div>
-              <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 Restore From Backup
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
                 Import a previously exported Foundry backup file. Choose whether to merge newer items or replace local data.
               </p>
             </div>
@@ -152,14 +152,14 @@ export const BackupModal: React.FC<BackupModalProps> = ({
                 type="button"
                 data-testid="backup-mode-merge"
                 onClick={() => setImportMode('merge')}
-                className={`p-2.5 rounded-lg border text-left ${
+                className={`p-2.5 rounded-xl border text-left transition-colors ${
                   importMode === 'merge'
-                    ? 'border-blue-500 bg-blue-500/10 text-slate-900 dark:text-white'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                    ? 'border-zinc-400 dark:border-white/[0.22] bg-zinc-900/[0.04] dark:bg-white/[0.06] text-zinc-900 dark:text-zinc-100'
+                    : 'border-zinc-200 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-400 hover:border-zinc-300 dark:hover:border-white/[0.14]'
                 }`}
               >
-                <div className="text-xs font-semibold">Merge</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="text-xs font-medium">Merge</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Keep existing data & add imported items
                 </div>
               </button>
@@ -167,14 +167,14 @@ export const BackupModal: React.FC<BackupModalProps> = ({
                 type="button"
                 data-testid="backup-mode-replace"
                 onClick={() => setImportMode('replace')}
-                className={`p-2.5 rounded-lg border text-left ${
+                className={`p-2.5 rounded-xl border text-left transition-colors ${
                   importMode === 'replace'
-                    ? 'border-amber-500 bg-amber-500/10 text-slate-900 dark:text-white'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                    ? 'border-amber-500/50 bg-amber-500/[0.08] text-zinc-900 dark:text-zinc-100'
+                    : 'border-zinc-200 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-400 hover:border-zinc-300 dark:hover:border-white/[0.14]'
                 }`}
               >
-                <div className="text-xs font-semibold">Replace All</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="text-xs font-medium">Replace All</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Overwrite current sessions & routines
                 </div>
               </button>
@@ -192,7 +192,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
               type="button"
               data-testid="backup-import-btn"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#192030] hover:border-blue-500 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-zinc-800 dark:text-zinc-200 text-xs font-medium transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
               Import Backup File...

@@ -7,6 +7,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
   X,
   Zap,
@@ -173,9 +174,12 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
 
   const enabledCount = skills.filter((s) => s.enabled).length;
 
+  const fieldClass =
+    'w-full px-3 py-2 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -185,17 +189,19 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
         aria-modal="true"
         aria-label="Agent Skills"
         data-testid="skills-modal"
-        className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="flex items-center gap-2.5 min-w-0">
-            <BookMarked className="w-4 h-4 text-blue-500 shrink-0" />
+            <BookMarked className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate">
-                Agent Skills
+              <h2 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 truncate">
+                Skills
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Reusable SKILL.md playbooks loaded on demand via <code className="font-mono">read_skill</code>, invoked with <code className="font-mono">/slug</code>, or pinned Always Active.
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                Reusable playbooks invoked with <code className="font-mono">/slug</code>, loaded via{' '}
+                <code className="font-mono">read_skill</code>, or pinned always active.
               </p>
             </div>
           </div>
@@ -203,21 +209,22 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close skills manager"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {/* Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 data-testid="skills-new-btn"
                 onClick={openNewForm}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 New Skill
@@ -226,7 +233,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                 type="button"
                 data-testid="skills-import-btn"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B26] hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-transparent hover:bg-zinc-100 dark:hover:bg-white/[0.05] text-zinc-700 dark:text-zinc-300 text-xs font-medium transition-colors"
               >
                 <FileUp className="w-3.5 h-3.5" />
                 Import SKILL.md
@@ -247,19 +254,22 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <input
-                type="search"
-                aria-label="Filter skills"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search skills..."
-                className="w-44 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-[#0D1017] border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
-              />
+              <div className="relative flex items-center">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="Filter skills"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search skills..."
+                  className="w-48 pl-8 pr-2.5 py-1.5 text-xs bg-zinc-50 dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.09] rounded-lg text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.22] transition-colors"
+                />
+              </div>
               <button
                 type="button"
                 onClick={onResetBuiltInSkills}
                 title="Restore missing or edited built-in starter skills"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
               >
                 <RotateCcw className="w-3 h-3" />
                 Defaults
@@ -268,7 +278,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
           </div>
 
           {importFeedback && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300">
+            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/20 text-xs text-emerald-700 dark:text-emerald-400">
               <Check className="w-3.5 h-3.5 shrink-0" />
               {importFeedback}
             </div>
@@ -279,26 +289,26 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
             <form
               onSubmit={handleSubmit}
               data-testid="skill-editor-form"
-              className="p-4 rounded-xl border border-blue-500/30 bg-slate-50/80 dark:bg-[#0C0F15] space-y-3"
+              className="p-4 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/80 dark:bg-[#111113] space-y-3.5"
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                   {editingId ? 'Edit Skill' : 'Create Skill'}
                 </span>
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
                 >
                   Cancel
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
                     htmlFor="skill-name-input"
-                    className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                   >
                     Skill Name
                   </label>
@@ -311,18 +321,18 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                       if (!slugTouched) setSlug(normalizeSkillSlug(next));
                     }}
                     placeholder="e.g. Performance Audit"
-                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    className={fieldClass}
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="skill-slug-input"
-                    className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                   >
                     Slash Command Slug
                   </label>
                   <div className="relative flex items-center">
-                    <span className="absolute left-3 text-xs font-mono text-slate-400">/</span>
+                    <span className="absolute left-3 text-xs font-mono text-zinc-400">/</span>
                     <input
                       id="skill-slug-input"
                       value={slug}
@@ -331,7 +341,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                         setSlug(e.target.value);
                       }}
                       placeholder="perf-audit"
-                      className="w-full pl-6 pr-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                      className={`${fieldClass} pl-6 font-mono`}
                     />
                   </div>
                 </div>
@@ -340,23 +350,23 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
               <div>
                 <label
                   htmlFor="skill-desc-input"
-                  className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                 >
-                  Trigger Description (shown in the model&apos;s skill catalog)
+                  Trigger Description
                 </label>
                 <input
                   id="skill-desc-input"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="When should the model load and apply this skill?"
-                  className="w-full px-3 py-2 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  className={fieldClass}
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="skill-instructions-input"
-                  className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                 >
                   Markdown Instructions (SKILL.md body)
                 </label>
@@ -366,26 +376,26 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                   value={instructions}
                   onChange={(e) => setInstructions(e.target.value)}
                   placeholder="# Checklist&#10;1. Inspect hot paths before changing code.&#10;2. Measure render counts and bundle impact."
-                  className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 resize-y"
+                  className={`${fieldClass} font-mono resize-y leading-relaxed`}
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={alwaysActive}
                     onChange={(e) => setAlwaysActive(e.target.checked)}
-                    className="w-4 h-4 accent-blue-600 rounded"
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                   />
-                  <span>Always Active (inject full instructions into every turn)</span>
+                  <span>Always active (inject into every turn)</span>
                 </label>
 
                 <button
                   type="submit"
                   data-testid="skill-save-btn"
                   disabled={!name.trim() || !instructions.trim()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 text-xs font-medium transition-colors"
                 >
                   <Check className="w-3.5 h-3.5" />
                   {editingId ? 'Save Changes' : 'Create Skill'}
@@ -396,7 +406,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
 
           {/* Filter Tabs */}
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#181C26]">
+            <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06]">
               {(
                 [
                   ['all', 'All'],
@@ -411,61 +421,66 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                   onClick={() => setFilterTab(tab)}
                   className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
                     filterTab === tab
-                      ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+            <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
               {enabledCount}/{skills.length} enabled
             </span>
           </div>
 
           {/* Skills List */}
           {filteredSkills.length === 0 ? (
-            <div className="py-10 text-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-              No matching skills. Create one above or import a <code className="font-mono">SKILL.md</code> file.
+            <div className="py-12 text-center rounded-xl border border-dashed border-zinc-200 dark:border-white/[0.08] text-xs text-zinc-500 dark:text-zinc-400">
+              No matching skills. Create one above or import a{' '}
+              <code className="font-mono">SKILL.md</code> file.
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {filteredSkills.map((skill) => (
                 <div
                   key={skill.id}
                   data-testid={`skill-card-${skill.slug}`}
-                  className={`p-3.5 rounded-xl border transition-colors ${
+                  className={`px-4 py-3.5 rounded-xl border transition-colors ${
                     skill.enabled
-                      ? 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141821]'
-                      : 'border-slate-200/70 dark:border-slate-800/60 bg-slate-50/60 dark:bg-[#0D1017] opacity-70'
+                      ? 'border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#111113]'
+                      : 'border-zinc-200/50 dark:border-white/[0.04] bg-zinc-50/30 dark:bg-[#111113]/50 opacity-60'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
                           {skill.name}
                         </span>
-                        <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1C222E] text-[11px] font-mono text-blue-600 dark:text-blue-400">
+                        <code className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
                           /{skill.slug}
                         </code>
-                        {skill.alwaysActive && skill.enabled && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
-                            <Zap className="w-2.5 h-2.5" />
-                            Always Active
-                          </span>
-                        )}
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1C222E] text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        <span className="text-zinc-300 dark:text-zinc-700">·</span>
+                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
                           {skill.source}
                         </span>
+                        {skill.alwaysActive && skill.enabled && (
+                          <>
+                            <span className="text-zinc-300 dark:text-zinc-700">·</span>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                              <Zap className="w-3 h-3" />
+                              Always active
+                            </span>
+                          </>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                         {skill.description}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
                       {onInvokeSkillInComposer && skill.enabled && (
                         <button
                           type="button"
@@ -473,7 +488,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                             onInvokeSkillInComposer(skill.slug);
                             onClose();
                           }}
-                          className="px-2 py-1 rounded-md text-[11px] font-mono font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors"
+                          className="px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
                           title={`Insert /${skill.slug} in composer`}
                         >
                           Use
@@ -485,13 +500,13 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                         aria-label={`Toggle always active for ${skill.name}`}
                         title={
                           skill.alwaysActive
-                            ? 'Pinned Always Active — click to switch to On-Demand (read_skill)'
+                            ? 'Pinned Always Active — click to switch to On-Demand'
                             : 'Loaded on demand — click to pin Always Active'
                         }
-                        className={`p-1.5 rounded-md transition-colors ${
+                        className={`p-1.5 rounded-lg transition-colors ${
                           skill.alwaysActive
                             ? 'text-amber-500 bg-amber-500/10 hover:bg-amber-500/20'
-                            : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
                         }`}
                       >
                         <Zap className="w-3.5 h-3.5" />
@@ -501,7 +516,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                         onClick={() => handleExportSkill(skill)}
                         aria-label={`Export ${skill.name} as SKILL.md`}
                         title="Export SKILL.md"
-                        className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
                       </button>
@@ -509,7 +524,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                         type="button"
                         onClick={() => startEdit(skill)}
                         aria-label={`Edit ${skill.name}`}
-                        className="p-1.5 rounded-md text-slate-400 hover:text-blue-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -517,17 +532,17 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                         type="button"
                         onClick={() => onDeleteSkill(skill.id)}
                         aria-label={`Delete ${skill.name}`}
-                        className="p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/[0.08] transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                      <label className="inline-flex items-center pl-1 cursor-pointer">
+                      <label className="inline-flex items-center pl-1.5 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={skill.enabled}
                           onChange={(e) => onToggleSkill(skill.id, e.target.checked)}
                           aria-label={`Enable ${skill.name}`}
-                          className="w-4 h-4 accent-blue-600 rounded"
+                          className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                         />
                       </label>
                     </div>
@@ -538,14 +553,16 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1016] flex items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            Tip: Type <code className="font-mono text-slate-700 dark:text-slate-200">/</code> in the chat box to invoke any enabled skill for a turn.
+        {/* Footer */}
+        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]/80 flex items-center justify-between gap-2">
+          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+            Type <code className="font-mono text-zinc-700 dark:text-zinc-200">/</code> in the chat
+            box to invoke any enabled skill.
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0"
+            className="px-4 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium shrink-0 transition-colors"
           >
             Done
           </button>

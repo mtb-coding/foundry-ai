@@ -239,18 +239,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (item.id === 'act-memory') return <Brain className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-skills') return <BookMarked className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;
-    if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />;
+    if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-theme') {
       return theme === 'dark' ? (
         <Sun className="w-3.5 h-3.5 text-amber-400" />
       ) : (
-        <Moon className="w-3.5 h-3.5 text-slate-500" />
+        <Moon className="w-3.5 h-3.5 text-zinc-500" />
       );
     }
     if (item.category === 'Models') return <Cpu className="w-3.5 h-3.5 text-indigo-400" />;
     if (item.category === 'Artifacts') return <Layers className="w-3.5 h-3.5 text-blue-500" />;
-    if (item.category === 'Files') return <FileCode2 className="w-3.5 h-3.5 text-slate-400" />;
-    return <MessageSquare className="w-3.5 h-3.5 text-slate-400" />;
+    if (item.category === 'Files') return <FileCode2 className="w-3.5 h-3.5 text-zinc-400" />;
+    return <MessageSquare className="w-3.5 h-3.5 text-zinc-400" />;
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

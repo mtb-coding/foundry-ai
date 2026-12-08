@@ -232,19 +232,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const cardClass =
+    'p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]';
+  const inputClass =
+    'w-full px-3 py-2 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Ollama & Harness Settings"
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="flex items-center gap-2.5">
-            <Server className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
-            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Ollama Engine & Harness Settings
+            <Server className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
+            <h2 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
+              Engine &amp; Harness Settings
             </h2>
           </div>
           <button
@@ -257,26 +267,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
           {/* Runtime Mode Switch */}
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                   Runtime Backend
                 </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Connect to your local Ollama daemon or use Demo Mode to explore the harness offline.
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Connect to your local Ollama daemon or use Demo Mode offline.
                 </p>
               </div>
-              <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-white/[0.05] shrink-0">
+              <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
                 <button
                   type="button"
                   onClick={() => update('demoMode', false)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     !settings.demoMode
-                      ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
-                      : 'text-zinc-500 dark:text-zinc-400'
+                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   Local Ollama
@@ -286,8 +296,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => update('demoMode', true)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     settings.demoMode
-                      ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
-                      : 'text-zinc-500 dark:text-zinc-400'
+                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   Demo Mode
@@ -296,12 +306,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             {!settings.demoMode && (
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-4">
+              <div className={`${cardClass} space-y-4`}>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="ollama-endpoint"
-                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                     >
                       Ollama Endpoint URL
                     </label>
@@ -310,13 +320,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={settings.endpoint}
                       onChange={(e) => update('endpoint', e.target.value)}
                       placeholder="http://127.0.0.1:11434"
-                      className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                      className={`${inputClass} font-mono`}
                     />
                   </div>
                   <div>
                     <label
                       htmlFor="ollama-transport"
-                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                     >
                       Transport
                     </label>
@@ -324,7 +334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       id="ollama-transport"
                       value={settings.transport}
                       onChange={(e) => update('transport', e.target.value as 'proxy' | 'direct')}
-                      className="w-full px-3 py-2 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                      className={inputClass}
                     >
                       <option value="proxy">Server Proxy (/api/ollama)</option>
                       <option value="direct">Direct Browser Fetch</option>
@@ -335,7 +345,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="text-xs">
                     {connectionStatus.checking ? (
-                      <span className="text-slate-500">Checking Ollama daemon...</span>
+                      <span className="text-zinc-500 dark:text-zinc-400">Checking Ollama daemon...</span>
                     ) : connectionStatus.ok ? (
                       <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
                         <Check className="w-3.5 h-3.5" />
@@ -354,42 +364,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onTestConnection();
                       refreshRunning();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171B24] text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`} />
-                    Test & Refresh Models
+                    Test &amp; Refresh Models
                   </button>
                 </div>
 
                 {!connectionStatus.ok && (
-                  <div className="text-[11.5px] text-slate-500 dark:text-slate-400 bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1">
+                  <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] rounded-xl p-3 space-y-1">
                     <div>
                       Run Ollama locally with CORS enabled when connecting directly from a browser:
                     </div>
-                    <code className="block font-mono text-slate-800 dark:text-slate-200">
+                    <code className="block font-mono text-zinc-800 dark:text-zinc-200">
                       OLLAMA_ORIGINS=&quot;*&quot; ollama serve
                     </code>
                   </div>
                 )}
 
                 {/* VRAM & Loaded Models (/api/ps) */}
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="pt-3 border-t border-zinc-200/80 dark:border-white/[0.07] space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                      <Cpu className="w-3.5 h-3.5 text-blue-500" />
-                      Active VRAM & Loaded Models (/api/ps)
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      <Cpu className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
+                      Active VRAM &amp; Loaded Models (/api/ps)
                     </span>
                     <button
                       type="button"
                       onClick={refreshRunning}
-                      className="text-[11px] font-mono text-blue-500 hover:underline"
+                      className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white transition-colors"
                     >
                       {loadingPs ? 'Checking...' : 'Refresh VRAM'}
                     </button>
                   </div>
 
                   {runningModels.length === 0 ? (
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400">
                       No models currently resident in VRAM.
                     </div>
                   ) : (
@@ -397,20 +407,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {runningModels.map((rm) => (
                         <div
                           key={rm.name}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141821] text-xs"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#16161A] text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-mono font-medium text-slate-900 dark:text-white truncate">
+                            <div className="font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate">
                               {rm.name}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                            <div className="text-[11px] font-mono text-zinc-500 tabular-nums">
                               VRAM {formatBytes(rm.sizeVramBytes)} · Total {formatBytes(rm.sizeBytes)}
                             </div>
                           </div>
                           <button
                             type="button"
                             onClick={() => handleUnload(rm.name)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 shrink-0"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 shrink-0 transition-colors"
                           >
                             <PowerOff className="w-3 h-3" />
                             Unload
@@ -423,17 +433,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {/* Installed Models Delete Manager */}
                 {connectionStatus.ok && models.length > 0 && (
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                    <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <div className="pt-3 border-t border-zinc-200/80 dark:border-white/[0.07] space-y-2">
+                    <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                       Installed Local Models ({models.length})
                     </div>
                     <div className="max-h-32 overflow-y-auto space-y-1">
                       {models.map((m) => (
                         <div
                           key={m.name}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-white dark:bg-[#141821] border border-slate-200/80 dark:border-slate-800 text-xs"
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] text-xs"
                         >
-                          <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                          <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
                             {m.name} · {m.parameterSize} · {formatBytes(m.sizeBytes)}
                           </span>
                           {confirmDeleteModel === m.name ? (
@@ -441,14 +451,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDelete(m.name)}
-                                className="px-2 py-0.5 rounded bg-red-600 text-white text-[11px] font-medium"
+                                className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-medium"
                               >
                                 Confirm
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteModel(null)}
-                                className="px-1.5 py-0.5 text-[11px] text-slate-400"
+                                className="px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-200"
                               >
                                 Cancel
                               </button>
@@ -458,7 +468,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               type="button"
                               onClick={() => setConfirmDeleteModel(m.name)}
                               aria-label={`Delete model ${m.name}`}
-                              className="p-1 text-slate-400 hover:text-red-500 shrink-0"
+                              className="p-1 text-zinc-400 hover:text-red-500 shrink-0 transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -470,10 +480,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
 
                 {/* Model Pull */}
-                <form onSubmit={handlePullModel} className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <form
+                  onSubmit={handlePullModel}
+                  className="pt-3 border-t border-zinc-200/80 dark:border-white/[0.07] space-y-2"
+                >
                   <label
                     htmlFor="pull-model-name"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
                   >
                     Pull Model from Ollama Library
                   </label>
@@ -483,19 +496,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={pullName}
                       onChange={(e) => setPullName(e.target.value)}
                       placeholder="e.g. qwen2.5-coder:7b or deepseek-r1:8b"
-                      className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                      className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24]"
                     />
                     <button
                       type="submit"
                       disabled={pulling || !pullName.trim()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 transition-colors"
                     >
                       <Download className="w-3.5 h-3.5" />
                       {pulling ? 'Pulling...' : 'Pull'}
                     </button>
                   </div>
                   {pullStatus && (
-                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                    <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
                       {pullStatus} {pullPercent !== null ? `(${pullPercent}%)` : ''}
                     </div>
                   )}
@@ -505,25 +518,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Embedding Model & Semantic Search (RAG) */}
-          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Database className="w-4 h-4 text-blue-500" />
-                  Embedding Model &amp; Semantic Search (RAG)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Index workspace files with an installed embedding model. It auto-injects relevant chunks (RAG) and powers the coding model&apos;s semantic_search tool.
-                </p>
-              </div>
+          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                <Database className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
+                Embedding Model &amp; Semantic Search (RAG)
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Index workspace files with an installed embedding model for automatic RAG chunks and{' '}
+                <code className="font-mono">semantic_search</code>.
+              </p>
             </div>
 
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3">
+            <div className={`${cardClass} space-y-3`}>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="embedding-model-select"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                   >
                     Embedding Model
                   </label>
@@ -532,7 +544,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     aria-label="Embedding model"
                     value={settings.embeddingModel}
                     onChange={(e) => update('embeddingModel', e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    className={`${inputClass} font-mono`}
                   >
                     <option value="auto">
                       Auto ({resolvedEmbedding ? `using ${resolvedEmbedding}` : 'no embedding model installed'})
@@ -562,7 +574,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <label
                     htmlFor="rag-topk-select"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                   >
                     Retrieved Chunks
                   </label>
@@ -570,7 +582,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     id="rag-topk-select"
                     value={settings.ragTopK}
                     onChange={(e) => update('ragTopK', Number(e.target.value))}
-                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    className={`${inputClass} font-mono`}
                   >
                     <option value={3}>Top 3 chunks</option>
                     <option value={4}>Top 4 chunks</option>
@@ -581,20 +593,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <label className="flex items-center justify-between cursor-pointer pt-1">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
                   Auto-inject relevant semantic workspace chunks (RAG) into chat turns
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.ragEnabled}
                   onChange={(e) => update('ragEnabled', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
 
               {!settings.demoMode && connectionStatus.ok && (
-                <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2">
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <div className="pt-2.5 border-t border-zinc-200/80 dark:border-white/[0.07] space-y-2">
+                  <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                     {embeddingModels.length === 0
                       ? 'No dedicated embedding model detected locally. One-click pull:'
                       : 'Install additional Ollama embedding models:'}
@@ -611,10 +623,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           disabled={pulling || alreadyInstalled}
                           onClick={() => runPullModel(rec.name)}
                           title={rec.note}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors ${
                             alreadyInstalled
                               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-700 dark:text-slate-200 hover:border-blue-500'
+                              : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-white/[0.22]'
                           } disabled:opacity-70`}
                         >
                           {alreadyInstalled ? (
@@ -633,26 +645,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Context Compaction & Persistent Memory */}
-          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
             <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 Context Compaction &amp; Persistent Memory
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Keep long coding sessions within num_ctx and allow models to recall project conventions across sessions.
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Keep long coding sessions within num_ctx and allow models to recall project conventions.
               </p>
             </div>
 
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3">
+            <div className={`${cardClass} space-y-3`}>
               <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
                   Auto-compact older conversation turns when approaching context limit
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.autoCompact}
                   onChange={(e) => update('autoCompact', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
 
@@ -660,7 +672,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex items-center justify-between gap-3">
                   <label
                     htmlFor="compact-threshold-select"
-                    className="text-xs text-slate-600 dark:text-slate-300"
+                    className="text-xs text-zinc-600 dark:text-zinc-400"
                   >
                     Auto-compaction threshold
                   </label>
@@ -668,7 +680,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     id="compact-threshold-select"
                     value={settings.compactThresholdRatio}
                     onChange={(e) => update('compactThresholdRatio', Number(e.target.value))}
-                    className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                    className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-zinc-100"
                   >
                     <option value={0.6}>60% of num_ctx</option>
                     <option value={0.72}>72% of num_ctx (Recommended)</option>
@@ -677,28 +689,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
-              <label className="flex items-center justify-between cursor-pointer pt-1 border-t border-slate-200/80 dark:border-slate-800/80">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Enable Persistent Model Memory (inject saved memories + memory_read / memory_write tools)
+              <label className="flex items-center justify-between cursor-pointer pt-2.5 border-t border-zinc-200/80 dark:border-white/[0.07]">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Enable Persistent Model Memory (inject saved memories + memory tools)
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.memoryEnabled}
                   onChange={(e) => update('memoryEnabled', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
             </div>
           </section>
 
           {/* Agent & Surgical Patching */}
-          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between">
+          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Agentic Tools & Surgical Patching
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Agentic Tools &amp; Surgical Patching
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Allow models to inspect files, search code, run commands, and apply surgical diffs.
                 </p>
               </div>
@@ -706,7 +718,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 aria-label="Max agent steps"
                 value={settings.maxAgentSteps}
                 onChange={(e) => update('maxAgentSteps', Number(e.target.value))}
-                className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-zinc-100 shrink-0"
               >
                 <option value={3}>Max 3 steps</option>
                 <option value={6}>Max 6 steps</option>
@@ -716,60 +728,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
-                  Enable Autonomous Agent Mode (files, artifacts, search, semantic_search, patch, run_command, delete_file, compact_context)
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Enable Autonomous Agent Mode (files, artifacts, search, patch, commands, compaction)
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.agentMode}
                   onChange={(e) => update('agentMode', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
 
               <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
                   Enable Free Web Search &amp; Docs URL Fetch (web_search, fetch_url)
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.webToolsEnabled}
                   onChange={(e) => update('webToolsEnabled', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
 
               <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
                   Require approval before executing shell commands
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.requireCommandApproval}
                   onChange={(e) => update('requireCommandApproval', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
 
               <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-slate-700 dark:text-slate-300">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
                   Require approval before deleting workspace files
                 </span>
                 <input
                   type="checkbox"
                   checked={settings.requireDeleteApproval}
                   onChange={(e) => update('requireDeleteApproval', e.target.checked)}
-                  className="w-4 h-4 accent-blue-600 rounded"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
                 />
               </label>
 
               <label className="flex items-start justify-between gap-3 cursor-pointer">
                 <div>
-                  <span className="text-xs text-slate-700 dark:text-slate-300">
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
                     Auto-approve surgical patches (files &amp; artifacts)
                   </span>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Apply <code className="font-mono">&lt;foundry_patch&gt;</code>, <code className="font-mono">patch_file</code>, and <code className="font-mono">patch_artifact</code> diffs automatically without prompting. Uncheck to require approval first.
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Apply <code className="font-mono">patch_file</code> and{' '}
+                    <code className="font-mono">patch_artifact</code> diffs automatically without prompting.
                   </p>
                 </div>
                 <input
@@ -784,19 +797,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       requirePatchApproval: !autoApprove,
                     });
                   }}
-                  className="w-4 h-4 accent-blue-600 rounded mt-0.5 shrink-0"
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
                 />
               </label>
 
               {/* Auto-Verify & Auto-Fix Loop */}
-              <div className="mt-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0C0F15] space-y-3">
+              <div className={`mt-3 ${cardClass} space-y-3`}>
                 <label className="flex items-start justify-between gap-3 cursor-pointer">
                   <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       Auto-Verify &amp; Auto-Fix After Edits
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Automatically verify changes after the model finishes writing code (using <code className="font-mono">auto</code> project/syntax detection or your custom command) and feed any errors back to auto-fix.
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Automatically verify changes after code edits and feed errors back to auto-fix.
                     </p>
                   </div>
                   <input
@@ -804,7 +817,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     data-testid="settings-autoverify-toggle"
                     checked={settings.autoVerifyEnabled}
                     onChange={(e) => update('autoVerifyEnabled', e.target.checked)}
-                    className="w-4 h-4 accent-blue-600 rounded mt-0.5 shrink-0"
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
                   />
                 </label>
 
@@ -812,7 +825,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="auto-verify-command"
-                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                     >
                       Verification Command
                     </label>
@@ -822,13 +835,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={settings.autoVerifyCommand}
                       onChange={(e) => update('autoVerifyCommand', e.target.value)}
                       placeholder="auto, npm test, npx tsc --noEmit, pytest"
-                      className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                      className={`${inputClass} font-mono py-1.5`}
                     />
                   </div>
                   <div>
                     <label
                       htmlFor="auto-verify-retries"
-                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                     >
                       Max Auto-Fix Retries
                     </label>
@@ -837,7 +850,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       data-testid="settings-autoverify-retries"
                       value={settings.autoVerifyMaxRetries}
                       onChange={(e) => update('autoVerifyMaxRetries', Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                      className={`${inputClass} font-mono py-1.5`}
                     >
                       <option value={1}>1 retry</option>
                       <option value={2}>2 retries</option>
@@ -847,7 +860,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400 mr-1">
                     Presets:
                   </span>
                   {(
@@ -865,8 +878,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => update('autoVerifyCommand', preset.command)}
                       className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
                         settings.autoVerifyCommand.trim().toLowerCase() === preset.command
-                          ? 'border-blue-500/60 bg-blue-500/12 text-blue-600 dark:text-blue-300'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                          ? 'border-zinc-400 dark:border-white/[0.24] bg-zinc-200/70 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
+                          : 'border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                       }`}
                     >
                       {preset.label}
@@ -878,17 +891,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Sampling & Context Parameters */}
-          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Inference Parameters
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <div className="flex justify-between text-xs mb-1">
-                  <label htmlFor="param-temp" className="text-slate-600 dark:text-slate-300">
+                  <label htmlFor="param-temp" className="text-zinc-600 dark:text-zinc-300">
                     Temperature
                   </label>
-                  <span className="font-mono text-slate-500 tabular-nums">{settings.temperature}</span>
+                  <span className="font-mono text-zinc-500 tabular-nums">{settings.temperature}</span>
                 </div>
                 <input
                   id="param-temp"
@@ -898,16 +911,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   step={0.05}
                   value={settings.temperature}
                   onChange={(e) => update('temperature', Number(e.target.value))}
-                  className="w-full accent-blue-600"
+                  className="w-full accent-zinc-900 dark:accent-zinc-100"
                 />
               </div>
 
               <div>
                 <div className="flex justify-between text-xs mb-1">
-                  <label htmlFor="param-top-p" className="text-slate-600 dark:text-slate-300">
+                  <label htmlFor="param-top-p" className="text-zinc-600 dark:text-zinc-300">
                     Top P
                   </label>
-                  <span className="font-mono text-slate-500 tabular-nums">{settings.topP}</span>
+                  <span className="font-mono text-zinc-500 tabular-nums">{settings.topP}</span>
                 </div>
                 <input
                   id="param-top-p"
@@ -917,14 +930,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   step={0.05}
                   value={settings.topP}
                   onChange={(e) => update('topP', Number(e.target.value))}
-                  className="w-full accent-blue-600"
+                  className="w-full accent-zinc-900 dark:accent-zinc-100"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="param-ctx"
-                  className="block text-xs text-slate-600 dark:text-slate-300 mb-1"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
                 >
                   Context Window (num_ctx)
                 </label>
@@ -932,7 +945,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="param-ctx"
                   value={settings.numCtx}
                   onChange={(e) => update('numCtx', Number(e.target.value))}
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
                 >
                   <option value={4096}>4,096 tokens</option>
                   <option value={8192}>8,192 tokens</option>
@@ -946,7 +959,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <label
                   htmlFor="param-max-tokens"
-                  className="block text-xs text-slate-600 dark:text-slate-300 mb-1"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
                 >
                   Max Output Tokens
                 </label>
@@ -954,7 +967,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="param-max-tokens"
                   value={settings.maxTokens}
                   onChange={(e) => update('maxTokens', Number(e.target.value))}
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
                 >
                   <option value={2048}>2,048 tokens</option>
                   <option value={4096}>4,096 tokens</option>
@@ -966,7 +979,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div>
                 <label
                   htmlFor="param-max-thinking"
-                  className="block text-xs text-slate-600 dark:text-slate-300 mb-1"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
                 >
                   Max Thinking Tokens
                 </label>
@@ -974,7 +987,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="param-max-thinking"
                   value={settings.maxThinkingTokens}
                   onChange={(e) => update('maxThinkingTokens', Number(e.target.value))}
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
                 >
                   <option value={0}>Unlimited</option>
                   <option value={256}>256 tokens</option>
@@ -987,23 +1000,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Model Profiles & System Instructions */}
-          <section className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                   Model Profiles &amp; Prompt Presets
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Switch reusable setups combining instructions, temperature, agent tools, and preferred model.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 {onSaveCustomProfile && (
                   <button
                     type="button"
                     data-testid="settings-new-profile-btn"
                     onClick={openNewProfileForm}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     New Profile
@@ -1012,7 +1025,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPromptPreview((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white transition-colors"
                 >
                   {showPromptPreview ? (
                     <ChevronDown className="w-3.5 h-3.5" />
@@ -1032,10 +1045,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div
                       key={prof.id}
                       data-testid={`settings-profile-card-${prof.id}`}
-                      className={`p-3 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
+                      className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
                         isActive
-                          ? 'border-blue-500 bg-blue-500/8'
-                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                          ? 'border-zinc-400 dark:border-white/[0.24] bg-zinc-900/[0.04] dark:bg-white/[0.06]'
+                          : 'border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#111113] hover:border-zinc-300 dark:hover:border-white/[0.14]'
                       }`}
                     >
                       <button
@@ -1044,21 +1057,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="text-left w-full"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                             {prof.name}
                           </span>
-                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
                             T={prof.temperature}
                           </span>
                         </div>
                         {prof.description && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
                             {prof.description}
                           </div>
                         )}
                       </button>
 
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60 text-[10.5px] font-mono text-slate-400">
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/60 dark:border-white/[0.06] text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
                         <span className="truncate">
                           {prof.defaultModel ? prof.defaultModel : prof.agentMode ? 'Agent On' : 'Chat Only'}
                         </span>
@@ -1068,7 +1081,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               type="button"
                               aria-label={`Edit profile ${prof.name}`}
                               onClick={() => openEditProfileForm(prof)}
-                              className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
+                              className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
                             >
                               <Pencil className="w-3 h-3" />
                             </button>
@@ -1077,7 +1090,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="button"
                                 aria-label={`Delete profile ${prof.name}`}
                                 onClick={() => onDeleteCustomProfile(prof.id)}
-                                className="p-1 rounded text-slate-400 hover:text-red-500"
+                                className="p-1 rounded text-zinc-400 hover:text-red-500 transition-colors"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -1095,17 +1108,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <form
                 onSubmit={handleSaveProfileForm}
                 data-testid="settings-profile-form"
-                className="p-4 rounded-xl border border-blue-500/40 bg-slate-50/90 dark:bg-[#0D1119] space-y-3"
+                className={`${cardClass} space-y-3`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                     {editingProfileId ? 'Edit Custom Profile' : 'Create Custom Profile'}
                   </span>
                   <button
                     type="button"
                     onClick={() => setProfileFormOpen(false)}
                     aria-label="Cancel profile editor"
-                    className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1115,7 +1128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <label
                       htmlFor="profile-name-input"
-                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                     >
                       Profile Name
                     </label>
@@ -1127,13 +1140,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={profileName}
                       onChange={(e) => setProfileName(e.target.value)}
                       placeholder="e.g. Grant Proposal Writer"
-                      className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                      className={`${inputClass} py-1.5`}
                     />
                   </div>
                   <div>
                     <label
                       htmlFor="profile-model-select"
-                      className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                     >
                       Default Model (Optional)
                     </label>
@@ -1141,7 +1154,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       id="profile-model-select"
                       value={profileModel}
                       onChange={(e) => setProfileModel(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
+                      className={`${inputClass} font-mono py-1.5`}
                     >
                       <option value="">Keep current session model</option>
                       {nonEmbeddingModels.map((m) => (
@@ -1156,7 +1169,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div>
                   <label
                     htmlFor="profile-desc-input"
-                    className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                   >
                     Short Description
                   </label>
@@ -1166,14 +1179,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={profileDesc}
                     onChange={(e) => setProfileDesc(e.target.value)}
                     placeholder="What this profile specializes in..."
-                    className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    className={`${inputClass} py-1.5`}
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="profile-instructions-input"
-                    className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                   >
                     System Instructions
                   </label>
@@ -1184,12 +1197,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={profileInstructions}
                     onChange={(e) => setProfileInstructions(e.target.value)}
                     placeholder="Instructions layered on top of Foundry's workspace tools and formats..."
-                    className="w-full p-2.5 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                    className={`${inputClass} font-mono`}
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
+                  <div className="flex items-center gap-4 text-xs text-zinc-700 dark:text-zinc-300">
                     <label className="inline-flex items-center gap-1.5">
                       <span>Temp:</span>
                       <input
@@ -1199,7 +1212,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         step={0.05}
                         value={profileTemp}
                         onChange={(e) => setProfileTemp(Number(e.target.value))}
-                        className="w-16 px-2 py-1 text-xs font-mono bg-white dark:bg-[#141821] border border-slate-200 dark:border-slate-700 rounded"
+                        className="w-16 px-2 py-1 text-xs font-mono bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-lg"
                       />
                     </label>
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1207,7 +1220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="checkbox"
                         checked={profileAgent}
                         onChange={(e) => setProfileAgent(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-blue-600 rounded"
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
                       />
                       <span>Agent Tools</span>
                     </label>
@@ -1216,7 +1229,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="checkbox"
                         checked={profileThink}
                         onChange={(e) => setProfileThink(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-blue-600 rounded"
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
                       />
                       <span>Thinking</span>
                     </label>
@@ -1226,14 +1239,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setProfileFormOpen(false)}
-                      className="px-2.5 py-1 rounded-md text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                      className="px-2.5 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
                       data-testid="save-profile-submit"
-                      className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+                      className="px-3 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
                     >
                       Save Profile
                     </button>
@@ -1243,14 +1256,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             <label className="flex items-center justify-between cursor-pointer pt-1">
-              <span className="text-xs text-slate-700 dark:text-slate-300">
+              <span className="text-xs text-zinc-700 dark:text-zinc-300">
                 Append extra custom instructions on top of active profile
               </span>
               <input
                 type="checkbox"
                 checked={isCustomPromptMode}
                 onChange={(e) => update('systemPreset', e.target.checked ? 'custom' : 'standard')}
-                className="w-4 h-4 accent-blue-600 rounded"
+                className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
               />
             </label>
 
@@ -1261,49 +1274,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 value={settings.customSystemPrompt}
                 onChange={(e) => update('customSystemPrompt', e.target.value)}
                 placeholder="Add custom instructions layered on top of Foundry's active profile and workspace context..."
-                className="w-full p-3 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
               />
             )}
 
             {showPromptPreview && (
-              <pre className="max-h-52 overflow-y-auto p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0E14] text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
+              <pre className="max-h-52 overflow-y-auto p-3.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#111113] text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed">
                 {effectivePromptPreview}
               </pre>
             )}
           </section>
 
           {/* Workspace Automation */}
-          <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <section className="space-y-2.5 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-xs text-slate-700 dark:text-slate-300">
+              <span className="text-xs text-zinc-700 dark:text-zinc-300">
                 Auto-apply generated files into workspace tree
               </span>
               <input
                 type="checkbox"
                 checked={settings.autoApplyFiles}
                 onChange={(e) => update('autoApplyFiles', e.target.checked)}
-                className="w-4 h-4 accent-blue-600 rounded"
+                className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
               />
             </label>
             <label className="flex items-center justify-between cursor-pointer">
-              <span className="text-xs text-slate-700 dark:text-slate-300">
+              <span className="text-xs text-zinc-700 dark:text-zinc-300">
                 Auto-open streaming artifacts in Studio pane
               </span>
               <input
                 type="checkbox"
                 checked={settings.autoOpenArtifact}
                 onChange={(e) => update('autoOpenArtifact', e.target.checked)}
-                className="w-4 h-4 accent-blue-600 rounded"
+                className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
               />
             </label>
           </section>
         </div>
 
-        <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0D1016] flex justify-end">
+        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]/80 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+            className="px-4 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
           >
             Done
           </button>

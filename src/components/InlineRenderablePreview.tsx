@@ -66,7 +66,7 @@ const MermaidInline: React.FC<{
 
   if (!svg) {
     return (
-      <div className="p-4 text-xs font-mono text-slate-400">
+      <div className="p-4 text-xs font-mono text-zinc-400">
         Rendering diagram...
       </div>
     );
@@ -99,7 +99,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
   if (kind === 'svg') {
     if (!looksLikeCompleteSvg(content)) {
       return (
-        <div className="p-3 text-xs font-mono text-slate-400">
+        <div className="p-3 text-xs font-mono text-zinc-400">
           Streaming SVG markup...
         </div>
       );
@@ -135,7 +135,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
             }}
             aria-label="Toggle SVG canvas background"
             title="Toggle light/dark SVG backdrop"
-            className="p-1.5 rounded-md bg-black/40 hover:bg-black/60 text-slate-200 transition-colors"
+            className="p-1.5 rounded-md bg-black/40 hover:bg-black/60 text-zinc-200 transition-colors"
           >
             {svgBackdrop === 'dark' ? (
               <Sun className="w-3.5 h-3.5" />
@@ -148,7 +148,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
             onClick={handleDownloadSvg}
             aria-label="Download SVG image"
             title="Download SVG"
-            className="p-1.5 rounded-md bg-black/40 hover:bg-black/60 text-slate-200 transition-colors"
+            className="p-1.5 rounded-md bg-black/40 hover:bg-black/60 text-zinc-200 transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
           </button>
@@ -181,7 +181,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
 
   if (kind === 'csv') {
     if (csvRows.length === 0) {
-      return <div className="p-4 text-xs text-slate-400">Empty CSV content.</div>;
+      return <div className="p-4 text-xs text-zinc-400">Empty CSV content.</div>;
     }
     const [headers, ...body] = csvRows;
     return (

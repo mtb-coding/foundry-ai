@@ -622,6 +622,25 @@ export function countUnreadRoutineRuns(runs: RoutineRun[], lastSeenAt: number): 
   return count;
 }
 
+/**
+ * Computes a last-seen watermark guaranteed to mark all current non-running
+ * routine runs as read (even if a run timestamp matches or slightly exceeds `now`).
+ */
+export function computeLatestSeenTimestamp(
+  runs: RoutineRun[],
+  now: number = Date.now()
+): number {
+  let latest = now;
+  for (const run of runs) {
+    if (run.status === 'running') continue;
+    const ts = run.completedAt ?? run.startedAt;
+    if (Number.isFinite(ts) && ts > latest) {
+      latest = ts;
+    }
+  }
+  return latest;
+}
+
 export function loadRoutineLastSeenAt(storage?: Pick<Storage, 'getItem'>): number {
   try {
     const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);

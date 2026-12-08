@@ -238,9 +238,9 @@ const ToolStepsPanel: React.FC<{
           ) : null}
         </span>
         {isStepsOpen ? (
-          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         )}
       </button>
 
@@ -299,13 +299,13 @@ const ToolStepsPanel: React.FC<{
                     ) : step.name === 'read_image' ? (
                       <Eye className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     ) : (
-                      <Terminal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                     )}
-                    <span className="font-semibold text-slate-800 dark:text-slate-200 shrink-0">
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">
                       {isAutoVerify ? 'Auto-Verify' : step.name}
                     </span>
                     {summary && (
-                      <span className="text-slate-500 dark:text-slate-400 truncate">
+                      <span className="text-zinc-500 dark:text-zinc-400 truncate">
                         {summary}
                       </span>
                     )}
@@ -313,7 +313,7 @@ const ToolStepsPanel: React.FC<{
 
                   <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
                     {step.durationMs !== undefined && (
-                      <span className="text-slate-400 tabular-nums">{step.durationMs}ms</span>
+                      <span className="text-zinc-400 tabular-nums">{step.durationMs}ms</span>
                     )}
                     <span
                       className={
@@ -340,7 +340,7 @@ const ToolStepsPanel: React.FC<{
                 </div>
 
                 {step.status === 'awaiting_approval' && onApproveCommand && isStreaming ? (
-                  <div className="relative z-10 flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+                  <div className="relative z-10 flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
                     <span className="text-[11px] text-amber-600 dark:text-amber-300">
                       {step.name === 'delete_file'
                         ? 'Allow agent to delete this file?'
@@ -355,7 +355,7 @@ const ToolStepsPanel: React.FC<{
                         type="button"
                         data-testid="reject-command-btn"
                         onClick={() => onApproveCommand(step.id, false)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
                       >
                         <X className="w-3 h-3" />
                         Reject
@@ -364,7 +364,7 @@ const ToolStepsPanel: React.FC<{
                         type="button"
                         data-testid="approve-command-btn"
                         onClick={() => onApproveCommand(step.id, true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer transition-colors"
                       >
                         <Play className="w-3 h-3" />
                         {step.name === 'delete_file'
@@ -376,7 +376,7 @@ const ToolStepsPanel: React.FC<{
                     </div>
                   </div>
                 ) : step.status === 'awaiting_approval' && !isStreaming ? (
-                  <div className="pt-1 border-t border-slate-200/60 dark:border-slate-800/60 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06] text-[11px] text-zinc-500 dark:text-zinc-400">
                     Confirmation expired (generation is no longer active).
                   </div>
                 ) : null}
@@ -692,7 +692,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   type="button"
                   onClick={() => setLightboxImage(null)}
                   aria-label="Close image preview"
-                  className="self-end p-1.5 rounded-lg bg-slate-900/90 text-white hover:bg-slate-800"
+                  className="self-end p-1.5 rounded-lg bg-zinc-900/90 text-white hover:bg-zinc-800 transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -700,9 +700,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   src={lightboxImage.src}
                   alt={lightboxImage.name}
                   referrerPolicy="no-referrer"
-                  className="max-w-full max-h-[80vh] rounded-lg border border-slate-700 object-contain bg-black"
+                  className="max-w-full max-h-[80vh] rounded-xl border border-white/[0.12] object-contain bg-black"
                 />
-                <div className="text-xs font-mono text-slate-300">{lightboxImage.name}</div>
+                <div className="text-xs font-mono text-zinc-300">{lightboxImage.name}</div>
               </div>
             </div>
           )}
