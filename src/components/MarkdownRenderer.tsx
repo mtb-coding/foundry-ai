@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, Code2, Copy, Download, Eye } from 'lucide-react';
+import { Check, Code2, Copy, Download, Eye, ListOrdered, WrapText } from 'lucide-react';
 import { getRenderableKindFromLanguage, looksLikeCompleteSvg } from '../utils/renderableTypes';
+import { getCodeBlockFilename, splitCodeLines } from '../utils/codeBlockUtils';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import {
   tableToCsv,
@@ -139,12 +140,17 @@ function CodeFenceBlock({
   theme: 'dark' | 'light';
 }) {
   const [copied, setCopied] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
+  const [wordWrap, setWordWrap] = useState(false);
+  const [showLineNumbers, setShowLineNumbers] = useState(false);
   const detectedKind =
     getRenderableKindFromLanguage(language) ||
     (looksLikeCompleteSvg(code) ? 'svg' : null);
   const autoPreviewable =
     detectedKind === 'svg' || detectedKind === 'mermaid' || detectedKind === 'csv';
   const [mode, setMode] = useState<'preview' | 'code'>(autoPreviewable ? 'preview' : 'code');
+  const isShowingCode = !(mode === 'preview' && detectedKind && detectedKind !== 'markdown');
+  const downloadFilename = getCodeBlockFilename(language || detectedKind || undefined);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code).catch(() => {});
@@ -152,11 +158,30 @@ function CodeFenceBlock({
     setTimeout(() => setCopied(false), 1600);
   };
 
+  const handleDownload = () => {
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = downloadFilename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setDownloaded(true);
+    setTimeout(() => setDownloaded(false), 1600);
+  };
+
+  const codeLines = showLineNumbers ? splitCodeLines(code) : null;
+
   return (
-    <div className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#141418] overflow-hidden">
-      <div className="flex items-center justify-between px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-100/70 dark:bg-[#1A1A20]">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+    <div
+      data-testid="code-fence-block"
+      className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#141418] overflow-hidden"
+    >
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-100/70 dark:bg-[#1A1A20]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
             {language || (detectedKind ?? 'code')}
           </span>
           {detectedKind && detectedKind !== 'markdown' && (
@@ -188,25 +213,112 @@ function CodeFenceBlock({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
-        >
-          {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-          {copied ? 'Copied' : 'Copy'}
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {isShowingCode && (
+            <>
+              <button
+                type="button"
+                data-testid="code-lines-toggle"
+                aria-label="Toggle line numbers"
+                aria-pressed={showLineNumbers}
+                title={showLineNumbers ? 'Hide line numbers' : 'Show line numbers'}
+                onClick={() => setShowLineNumbers((v) => !v)}
+                className={`inline-flex items-center justify-center p-1.5 rounded-md transition-colors ${
+                  showLineNumbers
+                    ? 'bg-zinc-200/80 dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="code-wrap-toggle"
+                aria-label="Toggle word wrap"
+                aria-pressed={wordWrap}
+                title={wordWrap ? 'Disable word wrap' : 'Enable word wrap'}
+                onClick={() => setWordWrap((v) => !v)}
+                className={`inline-flex items-center justify-center p-1.5 rounded-md transition-colors ${
+                  wordWrap
+                    ? 'bg-zinc-200/80 dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <WrapText className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            data-testid="code-download-btn"
+            aria-label={`Download ${downloadFilename}`}
+            title={`Download ${downloadFilename}`}
+            onClick={handleDownload}
+            className="inline-flex items-center justify-center p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
+          >
+            {downloaded ? (
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <span className="h-3.5 w-px bg-zinc-200 dark:bg-white/[0.08] mx-0.5" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
       </div>
 
-      {mode === 'preview' && detectedKind && detectedKind !== 'markdown' ? (
+      {!isShowingCode && detectedKind ? (
         <InlineRenderablePreview
           kind={detectedKind}
           content={code}
           theme={theme}
           compact
         />
+      ) : codeLines ? (
+        <pre
+          data-testid="code-fence-pre"
+          data-wrapped={wordWrap ? 'true' : 'false'}
+          data-numbered="true"
+          className={`py-3.5 px-3 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 ${
+            wordWrap ? 'overflow-x-hidden' : 'overflow-x-auto'
+          }`}
+        >
+          <code className="block min-w-full">
+            {codeLines.map((line, lineIdx) => (
+              <span key={lineIdx} className="flex items-start">
+                <span
+                  aria-hidden="true"
+                  className="select-none shrink-0 w-9 pr-3.5 text-right text-[11.5px] tabular-nums text-zinc-400/75 dark:text-zinc-600"
+                >
+                  {lineIdx + 1}
+                </span>
+                <span
+                  className={`flex-1 min-w-0 ${
+                    wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                  }`}
+                >
+                  {line.length > 0 ? line : '\u00A0'}
+                </span>
+              </span>
+            ))}
+          </code>
+        </pre>
       ) : (
-        <pre className="p-3.5 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 overflow-x-auto">
+        <pre
+          data-testid="code-fence-pre"
+          data-wrapped={wordWrap ? 'true' : 'false'}
+          data-numbered="false"
+          className={`p-3.5 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 ${
+            wordWrap ? 'whitespace-pre-wrap break-words overflow-x-hidden' : 'overflow-x-auto'
+          }`}
+        >
           <code>{code}</code>
         </pre>
       )}

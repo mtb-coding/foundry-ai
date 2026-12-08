@@ -184,6 +184,12 @@ import {
   upsertSkillEntry,
   type UpsertSkillInput,
 } from './utils/skillStore';
+import {
+  applyDemoRegenerateModifier,
+  buildRegenerateModifierInstruction,
+  type RegenerateModifierId,
+} from './utils/regenerateModifiers';
+import { toggleIncognitoSession } from './utils/incognitoState';
 import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
@@ -465,10 +471,13 @@ export default function App() {
     [activeSession.messages]
   );
 
+  const preIncognitoSessionIdRef = useRef<string | null>(null);
+
   const filteredSessions = useMemo(() => {
+    const visible = sessions.filter((s) => !s.incognito);
     const scoped = activeProjectId
-      ? sessions.filter((s) => s.projectId === activeProjectId)
-      : sessions;
+      ? visible.filter((s) => s.projectId === activeProjectId)
+      : visible;
     return sortAndFilterSessions(scoped, sessionSearchQuery);
   }, [sessions, activeProjectId, sessionSearchQuery]);
 
@@ -2536,7 +2545,8 @@ export default function App() {
       assistantMsgId: string,
       workspaceSnapshot: Record<string, WorkspaceFile>,
       diskRoot?: string,
-      overrideModel?: string
+      overrideModel?: string,
+      regenerateModifier?: RegenerateModifierId
     ) => {
       const turnModel = overrideModel || activeModel;
       const turnWorkspaceBefore = cloneWorkspaceSnapshot(workspaceSnapshot);
@@ -2594,9 +2604,11 @@ export default function App() {
         workspaceSnapshot
       );
       const projectContextBlock = buildProjectContextBlock(turnProject);
+      const regenerateDirective = buildRegenerateModifierInstruction(regenerateModifier);
       const combinedProfileInstructions = [
         activeProfile.instructions?.trim(),
         projectContextBlock,
+        regenerateDirective,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -2731,16 +2743,17 @@ export default function App() {
             },
           });
 
+          const finalDemoText = applyDemoRegenerateModifier(result.text, regenerateModifier);
           updateActiveSession((sess) => ({
             ...sess,
             messages: sess.messages.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, content: result.text, stats: result.stats, agentSteps: result.steps }
+                ? { ...m, content: finalDemoText, stats: result.stats, agentSteps: result.steps }
                 : m
             ),
           }));
-          syncParsedOutputToSession(assistantMsgId, result.text, true);
-          finalAssistantText = result.text;
+          syncParsedOutputToSession(assistantMsgId, finalDemoText, true);
+          finalAssistantText = finalDemoText;
           finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else if (settings.agentMode) {
@@ -3455,7 +3468,11 @@ export default function App() {
   );
 
   const handleRegenerateAssistant = useCallback(
-    async (assistantMessageId: string, overrideModel?: string) => {
+    async (
+      assistantMessageId: string,
+      overrideModel?: string,
+      modifier?: RegenerateModifierId
+    ) => {
       if (isStreaming) return;
       const idx = activeSession.messages.findIndex((m) => m.id === assistantMessageId);
       if (idx <= 0) return;
@@ -3494,7 +3511,8 @@ export default function App() {
         assistantMsgId,
         activeSession.files,
         activeSession.diskRoot,
-        targetModel
+        targetModel,
+        modifier
       );
     },
     [
@@ -3607,7 +3625,8 @@ export default function App() {
       ...createEmptySession(activeModel),
       projectId: activeProjectId || undefined,
     };
-    setSessions((prev) => [fresh, ...prev]);
+    setSessions((prev) => [fresh, ...prev.filter((s) => !s.incognito)]);
+    preIncognitoSessionIdRef.current = null;
     setActiveSessionId(fresh.id);
     setActiveArtifactId(null);
     setSelectedFilePath(null);
@@ -3617,15 +3636,50 @@ export default function App() {
     setActiveView('chat');
   };
 
-  const handleNewIncognitoSession = () => {
-    const fresh: StudioSession = {
-      ...createEmptySession(activeModel),
-      title: 'Temporary Chat',
-      incognito: true,
-    };
-    setSessions((prev) => [fresh, ...prev]);
-    setActiveProjectId(null);
-    setActiveSessionId(fresh.id);
+  const handleToggleIncognito = () => {
+    if (activeSessionRef.current.incognito && isStreaming) {
+      handleStop();
+    }
+    const transition = toggleIncognitoSession({
+      sessions: sessionsRef.current,
+      activeSessionId: activeSessionRef.current.id,
+      returnSessionId: preIncognitoSessionIdRef.current,
+      createIncognitoSession: () => ({
+        ...createEmptySession(activeModel),
+        title: 'Incognito',
+        incognito: true,
+      }),
+      createFallbackSession: () => createEmptySession(activeModel),
+    });
+
+    if (transition.removedSessionIds.length > 0) {
+      let nextQueues = promptQueuesRef.current;
+      let nextPaused = queuePausedSessionsRef.current;
+      let pausedChanged = false;
+      for (const removedId of transition.removedSessionIds) {
+        nextQueues = clearSessionQueue(nextQueues, removedId);
+        if (nextPaused[removedId]) {
+          if (!pausedChanged) nextPaused = { ...nextPaused };
+          delete nextPaused[removedId];
+          pausedChanged = true;
+        }
+      }
+      if (nextQueues !== promptQueuesRef.current) {
+        promptQueuesRef.current = nextQueues;
+        setPromptQueues(nextQueues);
+      }
+      if (pausedChanged) {
+        queuePausedSessionsRef.current = nextPaused;
+        setQueuePausedSessions(nextPaused);
+      }
+    }
+
+    preIncognitoSessionIdRef.current = transition.returnSessionId;
+    setSessions(transition.sessions);
+    setActiveSessionId(transition.activeSessionId);
+    if (transition.enteringIncognito) {
+      setActiveProjectId(null);
+    }
     setActiveArtifactId(null);
     setSelectedFilePath(null);
     setPrompt('');
@@ -3939,12 +3993,21 @@ export default function App() {
               <button
                 type="button"
                 data-testid="new-incognito-btn"
-                onClick={handleNewIncognitoSession}
-                aria-label="New temporary incognito chat"
-                title="Temporary chat (not saved to history or memory)"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-zinc-500 hover:text-violet-600 dark:text-zinc-400 dark:hover:text-violet-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors shrink-0"
+                onClick={handleToggleIncognito}
+                aria-pressed={Boolean(activeSession.incognito)}
+                aria-label={activeSession.incognito ? 'Exit incognito chat' : 'Toggle incognito chat'}
+                title={
+                  activeSession.incognito
+                    ? 'Exit incognito chat'
+                    : 'Incognito chat (not saved to history or memory)'
+                }
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg transition-all duration-200 shrink-0 ${
+                  activeSession.incognito
+                    ? 'bg-violet-500/20 text-violet-600 dark:text-violet-400 ring-1 ring-violet-500/40 animate-incognito-pop'
+                    : 'text-zinc-500 hover:text-violet-600 dark:text-zinc-400 dark:hover:text-violet-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]'
+                }`}
               >
-                <EyeOff className="w-4 h-4" />
+                <EyeOff className="w-4 h-4 transition-transform duration-200" />
               </button>
               <button
                 type="button"
@@ -4141,6 +4204,10 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
+                            if (activeSessionRef.current.incognito) {
+                              setSessions((prev) => prev.filter((s) => !s.incognito));
+                              preIncognitoSessionIdRef.current = null;
+                            }
                             setActiveSessionId(sess.id);
                             setActiveArtifactId(null);
                             setSelectedFilePath(null);
@@ -4379,13 +4446,41 @@ export default function App() {
               <PanelLeft className="w-4 h-4" />
             </button>
             {!sidebarOpen && (
-              <span className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
-                Foundry
-              </span>
+              <>
+                <span className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
+                  Foundry
+                </span>
+                <button
+                  type="button"
+                  data-testid="header-incognito-toggle"
+                  onClick={handleToggleIncognito}
+                  aria-pressed={Boolean(activeSession.incognito)}
+                  aria-label={activeSession.incognito ? 'Exit incognito chat' : 'Toggle incognito chat'}
+                  title={
+                    activeSession.incognito
+                      ? 'Exit incognito chat'
+                      : 'Incognito chat (not saved to history or memory)'
+                  }
+                  className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-all duration-200 shrink-0 ${
+                    activeSession.incognito
+                      ? 'bg-violet-500/20 text-violet-600 dark:text-violet-400 ring-1 ring-violet-500/40 animate-incognito-pop'
+                      : 'text-zinc-500 hover:text-violet-600 dark:text-zinc-400 dark:hover:text-violet-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
             {activeView === 'routines' ? (
               <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[140px] sm:max-w-[260px]">
                 Scheduled Routines
+              </span>
+            ) : activeSession.incognito ? (
+              <span
+                data-testid="header-incognito-label"
+                className="text-[14.5px] font-medium tracking-[-0.01em] text-violet-600 dark:text-violet-400 select-none"
+              >
+                Incognito
               </span>
             ) : editingTitleSessionId === activeSession.id && editingTitleTarget === 'header' ? (
               <form
@@ -4429,15 +4524,6 @@ export default function App() {
               </form>
             ) : (
               <div className="group flex items-center gap-1.5 min-w-0">
-                {activeSession.incognito && (
-                  <span
-                    data-testid="header-incognito-badge"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-violet-500/35 bg-violet-500/10 text-[11px] font-medium text-violet-700 dark:text-violet-300 shrink-0"
-                  >
-                    <EyeOff className="w-3 h-3" />
-                    Temporary
-                  </span>
-                )}
                 <button
                   type="button"
                   data-testid="header-session-title"
@@ -4461,7 +4547,7 @@ export default function App() {
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
-                {activeSession.messages.some((m) => m.role === 'user') && !activeSession.incognito && (
+                {activeSession.messages.some((m) => m.role === 'user') && (
                   <button
                     type="button"
                     data-testid="regenerate-title-btn"
@@ -4480,16 +4566,6 @@ export default function App() {
                     ) : (
                       <Sparkles className="w-3 h-3" />
                     )}
-                  </button>
-                )}
-                {activeSession.incognito && (
-                  <button
-                    type="button"
-                    data-testid="exit-incognito-btn"
-                    onClick={() => handleDeleteSession(activeSession.id)}
-                    className="px-2 py-0.5 rounded-md text-[11px] font-medium text-violet-600 dark:text-violet-300 hover:bg-violet-500/10 transition-colors shrink-0"
-                  >
-                    Exit
                   </button>
                 )}
                 {!activeSession.incognito && projects.length > 0 && (
@@ -4755,9 +4831,8 @@ export default function App() {
                   <div className="space-y-2.5 text-center sm:text-left">
                     {activeSession.incognito ? (
                       <>
-                        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-600 dark:text-violet-300">
-                          <EyeOff className="w-4 h-4" />
-                          Temporary Incognito Session
+                        <div className="text-[13px] font-medium tracking-[-0.01em] text-violet-600 dark:text-violet-400">
+                          Incognito
                         </div>
                         <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
                           Temporary Chat

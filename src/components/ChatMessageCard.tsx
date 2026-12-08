@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  AlignLeft,
   ArrowUpRight,
   BookMarked,
   Brain,
@@ -22,6 +23,8 @@ import {
   Globe,
   Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   Play,
   Printer,
@@ -59,6 +62,10 @@ import { diffWorkspaceSnapshots, summarizeWorkspaceDiff } from '../utils/workspa
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import type { MessageVersionInfo } from '../utils/messageVersions';
 import { extractSourcesFromTurn } from '../utils/messageSources';
+import {
+  REGENERATE_MODIFIERS,
+  type RegenerateModifierId,
+} from '../utils/regenerateModifiers';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 
@@ -83,7 +90,11 @@ interface ChatMessageCardProps {
   onRevertArtifactPatch?: (artifactId: string) => void;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
   onEditAndRegenerate?: (messageId: string, newContent: string) => void;
-  onRegenerateMessage?: (messageId: string, overrideModel?: string) => void;
+  onRegenerateMessage?: (
+    messageId: string,
+    overrideModel?: string,
+    modifier?: RegenerateModifierId
+  ) => void;
   onForkFromMessage?: (messageId: string) => void;
   onQuoteSelection?: (quote: { messageId: string; text: string; model?: string }) => void;
   onInspectTurnDiff?: (messageId: string) => void;
@@ -476,6 +487,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   const [draftContent, setDraftContent] = useState(message.content);
   const [copiedReply, setCopiedReply] = useState(false);
   const [regenMenuOpen, setRegenMenuOpen] = useState(false);
+  const regenMenuRef = useRef<HTMLDivElement | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string;
@@ -483,6 +495,24 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
     left: number;
   } | null>(null);
   const assistantBodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!regenMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (regenMenuRef.current && !regenMenuRef.current.contains(e.target as Node)) {
+        setRegenMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRegenMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [regenMenuOpen]);
 
   const inspectAssistantSelection = useCallback(() => {
     if (message.role !== 'assistant' || !onQuoteSelection) {
@@ -1647,9 +1677,15 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 </button>
               </div>
             )}
-            <div className="relative flex flex-wrap items-center gap-3 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <div
+              className={`relative flex flex-wrap items-center gap-3 transition-opacity ${
+                regenMenuOpen
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+              }`}
+            >
               {onRegenerateMessage && (
-                <div className="relative inline-flex items-center">
+                <div ref={regenMenuRef} className="relative inline-flex items-center">
                   <button
                     type="button"
                     data-testid="assistant-regenerate-btn"
@@ -1663,39 +1699,82 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     <RefreshCw className="w-3 h-3" />
                     Regenerate
                   </button>
-                  {otherModels.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="assistant-regen-model-toggle"
-                      aria-label="Regenerate with another model"
-                      aria-expanded={regenMenuOpen}
-                      onClick={() => setRegenMenuOpen((v) => !v)}
-                      className="ml-0.5 p-0.5 rounded text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
-                    >
-                      <ChevronDown className="w-3 h-3" />
-                    </button>
-                  )}
-                  {regenMenuOpen && otherModels.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="assistant-regen-model-toggle"
+                    aria-label="Regenerate options"
+                    title="Modify response or try another model"
+                    aria-expanded={regenMenuOpen}
+                    onClick={() => setRegenMenuOpen((v) => !v)}
+                    className={`ml-0.5 p-0.5 rounded transition-colors ${
+                      regenMenuOpen
+                        ? 'text-zinc-800 dark:text-zinc-100 bg-zinc-200/70 dark:bg-white/[0.08]'
+                        : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <ChevronDown className={`w-3 h-3 transition-transform duration-150 ${regenMenuOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  {regenMenuOpen && (
                     <div
                       data-testid="assistant-regen-model-menu"
-                      className="absolute left-0 bottom-full mb-1.5 z-30 w-56 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
+                      className="absolute left-0 bottom-full mb-1.5 z-30 w-60 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
                     >
                       <div className="px-3 py-1 text-[10.5px] font-medium text-zinc-400">
-                        Regenerate with model
+                        Adjust response
                       </div>
-                      {otherModels.map((m) => (
-                        <button
-                          key={m.name}
-                          type="button"
-                          onClick={() => {
-                            setRegenMenuOpen(false);
-                            onRegenerateMessage(message.id, m.name);
-                          }}
-                          className="w-full px-3 py-1.5 text-left text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] truncate"
-                        >
-                          {m.name}
-                        </button>
-                      ))}
+                      {REGENERATE_MODIFIERS.map((mod) => {
+                        const ModIcon =
+                          mod.id === 'shorter'
+                            ? Minimize2
+                            : mod.id === 'more_detailed'
+                            ? Maximize2
+                            : AlignLeft;
+                        return (
+                          <button
+                            key={mod.id}
+                            type="button"
+                            data-testid={`regen-modifier-${mod.id}`}
+                            onClick={() => {
+                              setRegenMenuOpen(false);
+                              onRegenerateMessage(message.id, undefined, mod.id);
+                            }}
+                            className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                          >
+                            <ModIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            <span className="min-w-0">
+                              <span className="block text-xs font-medium text-zinc-800 dark:text-zinc-100 leading-tight">
+                                {mod.label}
+                              </span>
+                              <span className="block text-[10.5px] text-zinc-400 dark:text-zinc-500 leading-tight mt-0.5">
+                                {mod.description}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {otherModels.length > 0 && (
+                        <>
+                          <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.07]" />
+                          <div className="px-3 py-1 text-[10.5px] font-medium text-zinc-400">
+                            Try another model
+                          </div>
+                          <div className="max-h-40 overflow-y-auto">
+                            {otherModels.map((m) => (
+                              <button
+                                key={m.name}
+                                type="button"
+                                onClick={() => {
+                                  setRegenMenuOpen(false);
+                                  onRegenerateMessage(message.id, m.name);
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] truncate"
+                              >
+                                {m.name}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
