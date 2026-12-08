@@ -8,10 +8,13 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  EyeOff,
   FileCode2,
+  FolderKanban,
   GitBranch,
   HardDriveDownload,
   Layers,
+  ListTree,
   Loader2,
   MessageSquare,
   Moon,
@@ -46,6 +49,7 @@ import type {
   Routine,
   RoutineRun,
   SkillEntry,
+  StudioProject,
   StudioSession,
   UploadedAttachment,
   WorkspaceFile,
@@ -55,6 +59,7 @@ import { normalizeFilePath } from './utils/workspaceTree';
 import {
   checkOllamaHealth,
   generateChatTitleWithOllama,
+  generateFollowUpsWithOllama,
   generateOllamaEmbeddings,
   resolveModelThinkingSupport,
   streamOllamaChat,
@@ -184,6 +189,22 @@ import { SkillsModal } from './components/SkillsModal';
 import { RoutinesView } from './components/RoutinesView';
 import { DiffViewerModal } from './components/DiffViewerModal';
 import { BackupModal } from './components/BackupModal';
+import { ProjectModal } from './components/ProjectModal';
+import {
+  createVersionBranch,
+  getMessageVersionInfo,
+  switchMessageVersion,
+} from './utils/messageVersions';
+import {
+  PROJECT_COLOR_DOT_CLASSES,
+  buildProjectContextBlock,
+  deleteProject as deleteProjectFromList,
+  loadProjects,
+  mergeProjectAndSessionFiles,
+  saveProjects,
+  upsertProject,
+} from './utils/projectStore';
+import { extractSourcesFromTurn } from './utils/messageSources';
 import {
   DEFAULT_SPLIT_PERCENT,
   MAX_SPLIT_PERCENT,
@@ -413,10 +434,37 @@ export default function App() {
     () => countUnreadRoutineRuns(routineRuns, routineLastSeenAt),
     [routineRuns, routineLastSeenAt]
   );
-  const filteredSessions = useMemo(
-    () => sortAndFilterSessions(sessions, sessionSearchQuery),
-    [sessions, sessionSearchQuery]
+  const [projects, setProjects] = useState<StudioProject[]>(() => loadProjects());
+  const projectsRef = useRef<StudioProject[]>(projects);
+  projectsRef.current = projects;
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectModalState, setProjectModalState] = useState<{
+    open: boolean;
+    project: StudioProject | null;
+  }>({ open: false, project: null });
+
+  const [turnJumpOpen, setTurnJumpOpen] = useState(false);
+  const [turnJumpQuery, setTurnJumpQuery] = useState('');
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const turnJumpRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const activeSessionProject = useMemo(
+    () => projects.find((p) => p.id === activeSession.projectId),
+    [projects, activeSession.projectId]
   );
+
+  const userTurns = useMemo(
+    () => activeSession.messages.filter((m) => m.role === 'user'),
+    [activeSession.messages]
+  );
+
+  const filteredSessions = useMemo(() => {
+    const scoped = activeProjectId
+      ? sessions.filter((s) => s.projectId === activeProjectId)
+      : sessions;
+    return sortAndFilterSessions(scoped, sessionSearchQuery);
+  }, [sessions, activeProjectId, sessionSearchQuery]);
 
   const [customProfiles, setCustomProfiles] = useState<ModelProfile[]>(() => loadCustomProfiles());
   const allProfiles = useMemo(() => getAllProfiles(customProfiles), [customProfiles]);
@@ -512,12 +560,43 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(sessions));
-      localStorage.setItem(STORAGE_ACTIVE_ID_KEY, activeSession.id);
+      const persistable = sessions.filter((s) => !s.incognito);
+      localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(persistable));
+      const activeToSave = activeSession.incognito
+        ? persistable[0]?.id || ''
+        : activeSession.id;
+      localStorage.setItem(STORAGE_ACTIVE_ID_KEY, activeToSave);
     } catch {
       // ignore storage quota errors
     }
-  }, [sessions, activeSession.id]);
+  }, [sessions, activeSession.id, activeSession.incognito]);
+
+  useEffect(() => {
+    saveProjects(projects);
+  }, [projects]);
+
+  useEffect(() => {
+    if (!turnJumpOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (turnJumpRef.current && !turnJumpRef.current.contains(e.target as Node)) {
+        setTurnJumpOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTurnJumpOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [turnJumpOpen]);
+
+  useEffect(() => {
+    setTurnJumpOpen(false);
+    setTurnJumpQuery('');
+  }, [activeSession.id]);
 
   useEffect(() => {
     try {
@@ -536,8 +615,19 @@ export default function App() {
   }, [customProfiles]);
 
   useEffect(() => {
-    savePromptQueues(promptQueues);
-  }, [promptQueues]);
+    const incognitoIds = new Set(sessions.filter((s) => s.incognito).map((s) => s.id));
+    if (incognitoIds.size === 0) {
+      savePromptQueues(promptQueues);
+      return;
+    }
+    const filtered: SessionPromptQueues = {};
+    for (const [sid, list] of Object.entries(promptQueues)) {
+      if (!incognitoIds.has(sid)) {
+        filtered[sid] = list;
+      }
+    }
+    savePromptQueues(filtered);
+  }, [promptQueues, sessions]);
 
   useEffect(() => {
     saveRoutines(routines);
@@ -1560,7 +1650,7 @@ export default function App() {
 
   const handleExportBackup = useCallback(() => {
     const bundle = createFoundryBackup({
-      sessions: sessionsRef.current,
+      sessions: sessionsRef.current.filter((s) => !s.incognito),
       memories: memoriesRef.current,
       routines: routinesRef.current,
       routineRuns,
@@ -2358,7 +2448,12 @@ export default function App() {
         };
       });
 
-      if (isFinal && settings.memoryEnabled && parsed.memories.length > 0) {
+      if (
+        isFinal &&
+        settings.memoryEnabled &&
+        !activeSessionRef.current.incognito &&
+        parsed.memories.length > 0
+      ) {
         parsed.memories.forEach((mem, idx) => {
           if (!mem.content.trim()) return;
           const memKey = `${assistantMsgId}:${idx}:${mem.scope}:${mem.title}:${mem.content}`;
@@ -2472,24 +2567,41 @@ export default function App() {
         }
       }
 
+      const isIncognitoTurn = Boolean(activeSessionRef.current.incognito);
+      const effectiveMemoryEnabled = settings.memoryEnabled && !isIncognitoTurn;
+      const turnProject = projectsRef.current.find(
+        (p) => p.id === activeSessionRef.current.projectId
+      );
+      const effectiveWorkspaceFiles = mergeProjectAndSessionFiles(
+        turnProject,
+        workspaceSnapshot
+      );
+      const projectContextBlock = buildProjectContextBlock(turnProject);
+      const combinedProfileInstructions = [
+        activeProfile.instructions?.trim(),
+        projectContextBlock,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
       const latestUserText =
         [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
       const memoryQuery = buildMemoryQueryText(historyForModel) || latestUserText;
       const willRankMemories =
-        settings.memoryEnabled &&
+        effectiveMemoryEnabled &&
         Boolean(memoryQuery.trim()) &&
         memoriesExceedPromptBudget(memoriesRef.current, activeSessionRef.current.id);
       const willAutoRag =
         settings.ragEnabled &&
         Boolean(activeEmbeddingModel) &&
-        Object.keys(workspaceSnapshot).length > 0 &&
+        Object.keys(effectiveWorkspaceFiles).length > 0 &&
         Boolean(memoryQuery.trim());
 
       let sharedQueryVector: number[] | undefined;
       if (activeEmbeddingModel && (willRankMemories || willAutoRag)) {
         const prepared = await prepareTurnEmbeddings({
           query: memoryQuery,
-          memories: memoriesRef.current,
+          memories: effectiveMemoryEnabled ? memoriesRef.current : [],
           sessionId: activeSessionRef.current.id,
           embeddingModel: activeEmbeddingModel,
           embed: (texts, signal) => embedTexts(texts, signal),
@@ -2518,7 +2630,7 @@ export default function App() {
         try {
           const hits = await runSemanticQuery(
             memoryQuery,
-            workspaceSnapshot,
+            effectiveWorkspaceFiles,
             activeSessionRef.current.id,
             settings.ragTopK,
             controller.signal,
@@ -2551,31 +2663,34 @@ export default function App() {
       const invokedSkills = extractInvokedSkills(memoryQuery, skillsRef.current);
       const promptOptions = {
         activeEmbeddingModel: activeEmbeddingModel || undefined,
-        memories: memoriesRef.current,
+        memories: effectiveMemoryEnabled ? memoriesRef.current : [],
         sessionId: activeSessionRef.current.id,
         compactedSummary: effectiveCompactedSummary,
-        memoryEnabled: settings.memoryEnabled,
+        memoryEnabled: effectiveMemoryEnabled,
         webToolsEnabled: settings.webToolsEnabled,
         compactionToolEnabled: true,
         routinesToolEnabled: true,
         rankedMemories: memoryRanking?.ranked,
         relevantMemoryIds: memoryRanking?.relevantIds,
         artifactVersions: activeSessionRef.current.artifactVersions,
-        profileName: activeProfile.name,
-        profileInstructions: activeProfile.instructions,
+        profileName: turnProject
+          ? `${activeProfile.name} · ${turnProject.name}`
+          : activeProfile.name,
+        profileInstructions: combinedProfileInstructions,
         skills: skillsRef.current,
         invokedSkillIds: invokedSkills.map((s) => s.id),
       };
 
       const turnSessionId = activeSessionRef.current.id;
       let finalAssistantText = '';
+      let finalAgentSteps: AgentToolStep[] | undefined;
       let turnSucceeded = false;
 
       try {
         if (settings.demoMode) {
           const result = await streamDemoResponse({
             messages: historyForModel,
-            workspaceFiles: workspaceSnapshot,
+            workspaceFiles: effectiveWorkspaceFiles,
             artifactVersions: activeSessionRef.current.artifactVersions,
             agentMode: settings.agentMode,
             ragHits,
@@ -2609,13 +2724,14 @@ export default function App() {
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
           finalAssistantText = result.text;
+          finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else if (settings.agentMode) {
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
             messages: historyForModel,
             settings,
-            workspaceFiles: workspaceSnapshot,
+            workspaceFiles: effectiveWorkspaceFiles,
             artifactVersions: activeSessionRef.current.artifactVersions,
             diskRoot,
             ragContextBlock,
@@ -2678,7 +2794,7 @@ export default function App() {
                     controller.signal
                   )
               : undefined,
-            memoryActions: settings.memoryEnabled ? memoryActions : undefined,
+            memoryActions: effectiveMemoryEnabled ? memoryActions : undefined,
             webActions: settings.webToolsEnabled
               ? {
                   search: (q, maxResults, options) =>
@@ -2768,13 +2884,14 @@ export default function App() {
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
           finalAssistantText = result.text;
+          finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else {
           const result = await streamOllamaChat({
             model: turnModel,
             messages: historyForModel,
             settings,
-            workspaceFiles: workspaceSnapshot,
+            workspaceFiles: effectiveWorkspaceFiles,
             ragContextBlock,
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
@@ -2818,6 +2935,54 @@ export default function App() {
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         }
 
+        // Extract deduplicated public web sources & generate suggested follow-ups
+        if (turnSucceeded) {
+          const extractedSources = extractSourcesFromTurn(finalAssistantText, finalAgentSteps);
+          if (extractedSources.length > 0) {
+            setSessions((prev) =>
+              prev.map((s) =>
+                s.id === turnSessionId
+                  ? {
+                      ...s,
+                      messages: s.messages.map((m) =>
+                        m.id === assistantMsgId ? { ...m, sources: extractedSources } : m
+                      ),
+                    }
+                  : s
+              )
+            );
+          }
+
+          if (finalAssistantText.trim().length > 0) {
+            const parsedFinal = parseAssistantResponse(finalAssistantText, { isFinal: true });
+            const latestArtifactType =
+              parsedFinal.artifacts[parsedFinal.artifacts.length - 1]?.type;
+            const hasFilesNow = Object.keys(activeSessionRef.current.files || {}).length > 0;
+            void generateFollowUpsWithOllama({
+              model: turnModel,
+              userPrompt: latestUserText,
+              assistantReply: finalAssistantText,
+              settings,
+              artifactType: latestArtifactType,
+              hasFiles: hasFilesNow,
+            }).then((followUps) => {
+              if (!followUps || followUps.length === 0) return;
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === turnSessionId
+                    ? {
+                        ...s,
+                        messages: s.messages.map((m) =>
+                          m.id === assistantMsgId ? { ...m, followUps } : m
+                        ),
+                      }
+                    : s
+                )
+              );
+            });
+          }
+        }
+
         // Automatically name the session after its first completed conversation turn
         const isFirstConversationTurn =
           historyForModel.filter((m) => m.role === 'user').length === 1;
@@ -2826,6 +2991,7 @@ export default function App() {
           turnSucceeded &&
           isFirstConversationTurn &&
           targetSess &&
+          !targetSess.incognito &&
           !targetSess.autoTitled &&
           !targetSess.manuallyRenamed &&
           !targetSess.parentSessionId &&
@@ -3214,25 +3380,37 @@ export default function App() {
       const idx = activeSession.messages.findIndex((m) => m.id === messageId);
       if (idx < 0) return;
 
+      const now = Date.now();
       const editedUserMsg: ChatMessage = {
         ...activeSession.messages[idx],
+        id: `msg-u-${now}-${Math.random().toString(36).slice(2, 5)}`,
         content: newContent,
+        createdAt: now,
       };
       const historyPrefix = [...activeSession.messages.slice(0, idx), editedUserMsg];
-      const assistantMsgId = `msg-a-${Date.now() + 1}`;
+      const assistantMsgId = `msg-a-${now + 1}`;
       const assistantPlaceholder: ChatMessage = {
         id: assistantMsgId,
         role: 'assistant',
         content: '',
-        createdAt: Date.now(),
+        createdAt: now + 1,
         model: activeModel,
       };
 
-      updateActiveSession((sess) => ({
-        ...sess,
-        updatedAt: Date.now(),
-        messages: [...historyPrefix, assistantPlaceholder],
-      }));
+      updateActiveSession((sess) => {
+        const branched = createVersionBranch({
+          messages: sess.messages,
+          versionGroups: sess.versionGroups,
+          startIndex: idx,
+          newTail: [editedUserMsg, assistantPlaceholder],
+        });
+        return {
+          ...sess,
+          updatedAt: now,
+          messages: branched.messages,
+          versionGroups: branched.versionGroups,
+        };
+      });
 
       await executeAssistantTurn(
         historyPrefix,
@@ -3259,23 +3437,33 @@ export default function App() {
       if (idx <= 0) return;
       if (activeSession.messages[idx].role !== 'assistant') return;
 
+      const now = Date.now();
       const historyPrefix = activeSession.messages.slice(0, idx);
       const targetModel = overrideModel || activeModel;
-      const assistantMsgId = `msg-a-${Date.now() + 1}`;
+      const assistantMsgId = `msg-a-${now + 1}-${Math.random().toString(36).slice(2, 5)}`;
       const assistantPlaceholder: ChatMessage = {
         id: assistantMsgId,
         role: 'assistant',
         content: '',
-        createdAt: Date.now(),
+        createdAt: now + 1,
         model: targetModel,
       };
 
-      updateActiveSession((sess) => ({
-        ...sess,
-        model: overrideModel ? targetModel : sess.model,
-        updatedAt: Date.now(),
-        messages: [...historyPrefix, assistantPlaceholder],
-      }));
+      updateActiveSession((sess) => {
+        const branched = createVersionBranch({
+          messages: sess.messages,
+          versionGroups: sess.versionGroups,
+          startIndex: idx,
+          newTail: [assistantPlaceholder],
+        });
+        return {
+          ...sess,
+          model: overrideModel ? targetModel : sess.model,
+          updatedAt: now,
+          messages: branched.messages,
+          versionGroups: branched.versionGroups,
+        };
+      });
 
       await executeAssistantTurn(
         historyPrefix,
@@ -3294,6 +3482,28 @@ export default function App() {
       isStreaming,
       updateActiveSession,
     ]
+  );
+
+  const handleSwitchMessageVersion = useCallback(
+    (groupId: string, targetIndex: number) => {
+      if (isStreaming) return;
+      updateActiveSession((sess) => {
+        const switched = switchMessageVersion({
+          messages: sess.messages,
+          versionGroups: sess.versionGroups,
+          groupId,
+          targetIndex,
+        });
+        if (!switched.changed) return sess;
+        return {
+          ...sess,
+          messages: switched.messages,
+          versionGroups: switched.versionGroups,
+          updatedAt: Date.now(),
+        };
+      });
+    },
+    [isStreaming, updateActiveSession]
   );
 
   const handleForkFromMessage = useCallback(
@@ -3369,7 +3579,10 @@ export default function App() {
   };
 
   const handleNewSession = () => {
-    const fresh = createEmptySession(activeModel);
+    const fresh: StudioSession = {
+      ...createEmptySession(activeModel),
+      projectId: activeProjectId || undefined,
+    };
     setSessions((prev) => [fresh, ...prev]);
     setActiveSessionId(fresh.id);
     setActiveArtifactId(null);
@@ -3379,6 +3592,57 @@ export default function App() {
     setQuotes([]);
     setActiveView('chat');
   };
+
+  const handleNewIncognitoSession = () => {
+    const fresh: StudioSession = {
+      ...createEmptySession(activeModel),
+      title: 'Temporary Chat',
+      incognito: true,
+    };
+    setSessions((prev) => [fresh, ...prev]);
+    setActiveProjectId(null);
+    setActiveSessionId(fresh.id);
+    setActiveArtifactId(null);
+    setSelectedFilePath(null);
+    setPrompt('');
+    setAttachments([]);
+    setQuotes([]);
+    setActiveView('chat');
+  };
+
+  const handleSaveProject = useCallback((project: StudioProject) => {
+    setProjects((prev) => upsertProject(prev, project));
+  }, []);
+
+  const handleDeleteProject = useCallback((projectId: string) => {
+    setProjects((prev) => deleteProjectFromList(prev, projectId));
+    setSessions((prev) =>
+      prev.map((s) => (s.projectId === projectId ? { ...s, projectId: undefined } : s))
+    );
+    setActiveProjectId((curr) => (curr === projectId ? null : curr));
+  }, []);
+
+  const handleAssignSessionProject = useCallback(
+    (sessionId: string, projectId: string | undefined) => {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, projectId } : s))
+      );
+    },
+    []
+  );
+
+  const handleJumpToTurn = useCallback((messageId: string) => {
+    const el = document.getElementById(`chat-msg-${messageId}`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMessageId(messageId);
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMessageId((curr) => (curr === messageId ? null : curr));
+    }, 1800);
+    setTurnJumpOpen(false);
+  }, []);
 
   const handleStartRenameSession = useCallback(
     (sessionId: string, currentTitle: string, target: 'header' | 'sidebar') => {
@@ -3635,19 +3899,31 @@ export default function App() {
       {/* Left Collapsible Sessions Sidebar */}
       {sidebarOpen && (
         <aside className="fixed inset-y-0 left-0 z-40 lg:static w-64 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F1218] flex flex-col">
-          <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/90">
+          <div className="h-14 px-3.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800/90">
             <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
               Foundry
             </span>
-            <button
-              type="button"
-              onClick={handleNewSession}
-              aria-label="New session"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="new-incognito-btn"
+                onClick={handleNewIncognitoSession}
+                aria-label="New temporary incognito chat"
+                title="Temporary incognito chat (not saved to history or memory)"
+                className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-violet-600 dark:text-slate-400 dark:hover:text-violet-300 hover:border-violet-500/40 hover:bg-violet-500/8 transition-colors shrink-0"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleNewSession}
+                aria-label="New session"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New
+              </button>
+            </div>
           </div>
 
           {/* Sidebar Session Search */}
@@ -3676,14 +3952,113 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+            {/* Projects Section */}
+            <div data-testid="sidebar-projects-section" className="space-y-0.5 pb-1.5 border-b border-slate-200/70 dark:border-slate-800/70">
+              <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <FolderKanban className="w-3 h-3" />
+                  Projects
+                </span>
+                <button
+                  type="button"
+                  data-testid="sidebar-new-project-btn"
+                  onClick={() => setProjectModalState({ open: true, project: null })}
+                  aria-label="Create new project"
+                  title="New project"
+                  className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {projects.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="sidebar-project-all"
+                    onClick={() => setActiveProjectId(null)}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs transition-colors ${
+                      activeProjectId === null
+                        ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white font-medium'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
+                    }`}
+                  >
+                    <span className="truncate">All Chats</span>
+                    <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                      {sessions.length}
+                    </span>
+                  </button>
+                  {projects.map((proj) => {
+                    const projSelected = activeProjectId === proj.id;
+                    const count = sessions.filter((s) => s.projectId === proj.id).length;
+                    return (
+                      <div
+                        key={proj.id}
+                        data-testid={`sidebar-project-${proj.id}`}
+                        className={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                          projSelected
+                            ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white font-medium'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setActiveProjectId(projSelected ? null : proj.id)}
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left text-xs"
+                        >
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              PROJECT_COLOR_DOT_CLASSES[proj.color]
+                            }`}
+                          />
+                          <span className="truncate">{proj.name}</span>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                            {count}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`sidebar-project-edit-${proj.id}`}
+                            onClick={() => setProjectModalState({ open: true, project: proj })}
+                            aria-label={`Edit project ${proj.name}`}
+                            title="Edit project instructions & files"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white transition-opacity"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setProjectModalState({ open: true, project: null })}
+                  className="w-full px-2 py-1.5 rounded-lg text-left text-[11.5px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-[#151922] transition-colors"
+                >
+                  + Create a project for shared files & instructions
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-1">
             <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              <span>{sessionSearchQuery.trim() ? 'Matching Sessions' : 'Sessions'}</span>
+              <span>
+                {sessionSearchQuery.trim()
+                  ? 'Matching Sessions'
+                  : activeProjectId
+                  ? projects.find((p) => p.id === activeProjectId)?.name || 'Project Chats'
+                  : 'Sessions'}
+              </span>
               <span className="font-mono tabular-nums">{filteredSessions.length}</span>
             </div>
             {filteredSessions.length === 0 ? (
               <div className="px-2.5 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
-                No sessions match "{sessionSearchQuery.trim()}".
+                {sessionSearchQuery.trim()
+                  ? `No sessions match "${sessionSearchQuery.trim()}".`
+                  : 'No chats in this project yet. Click New to start one.'}
               </div>
             ) : (
               filteredSessions.map(({ session: sess, matchLabel }) => {
@@ -3741,6 +4116,23 @@ export default function App() {
                         className="flex-1 min-w-0 text-left"
                       >
                         <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                          {sess.incognito && (
+                            <EyeOff
+                              data-testid="session-incognito-icon"
+                              className="w-3 h-3 text-violet-500 shrink-0"
+                            />
+                          )}
+                          {!sess.incognito && !activeProjectId && sess.projectId && (() => {
+                            const proj = projects.find((p) => p.id === sess.projectId);
+                            return proj ? (
+                              <span
+                                title={`Project: ${proj.name}`}
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  PROJECT_COLOR_DOT_CLASSES[proj.color]
+                                }`}
+                              />
+                            ) : null;
+                          })()}
                           {sess.pinned && (
                             <Pin
                               data-testid="session-pinned-icon"
@@ -3811,6 +4203,7 @@ export default function App() {
                 );
               })
             )}
+            </div>
           </div>
 
           <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-1.5">
@@ -3982,7 +4375,16 @@ export default function App() {
                 </button>
               </form>
             ) : (
-              <div className="group flex items-center gap-1 min-w-0">
+              <div className="group flex items-center gap-1.5 min-w-0">
+                {activeSession.incognito && (
+                  <span
+                    data-testid="header-incognito-badge"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-violet-500/35 bg-violet-500/10 text-[11px] font-medium text-violet-700 dark:text-violet-300 shrink-0"
+                  >
+                    <EyeOff className="w-3 h-3" />
+                    Temporary
+                  </span>
+                )}
                 <button
                   type="button"
                   data-testid="header-session-title"
@@ -3990,7 +4392,7 @@ export default function App() {
                     handleStartRenameSession(activeSession.id, activeSession.title, 'header')
                   }
                   title="Click to rename session"
-                  className="text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white truncate max-w-[140px] sm:max-w-[260px] text-left transition-colors"
+                  className="text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white truncate max-w-[140px] sm:max-w-[220px] text-left transition-colors"
                 >
                   {activeSession.title}
                 </button>
@@ -4006,7 +4408,7 @@ export default function App() {
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
-                {activeSession.messages.some((m) => m.role === 'user') && (
+                {activeSession.messages.some((m) => m.role === 'user') && !activeSession.incognito && (
                   <button
                     type="button"
                     data-testid="regenerate-title-btn"
@@ -4026,6 +4428,34 @@ export default function App() {
                       <Sparkles className="w-3 h-3" />
                     )}
                   </button>
+                )}
+                {activeSession.incognito && (
+                  <button
+                    type="button"
+                    data-testid="exit-incognito-btn"
+                    onClick={() => handleDeleteSession(activeSession.id)}
+                    className="px-2 py-0.5 rounded-md text-[11px] font-medium text-violet-600 dark:text-violet-300 hover:bg-violet-500/10 transition-colors shrink-0"
+                  >
+                    Exit
+                  </button>
+                )}
+                {!activeSession.incognito && projects.length > 0 && (
+                  <select
+                    aria-label="Assign session to project"
+                    data-testid="header-project-select"
+                    value={activeSession.projectId || ''}
+                    onChange={(e) =>
+                      handleAssignSessionProject(activeSession.id, e.target.value || undefined)
+                    }
+                    className="hidden xl:block text-[11px] bg-slate-100 dark:bg-[#161A23] border border-slate-200 dark:border-slate-800 rounded-md px-2 py-1 text-slate-600 dark:text-slate-300 max-w-[130px] truncate focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">No Project</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </div>
             )}
@@ -4111,8 +4541,93 @@ export default function App() {
             <div />
           )}
 
-          {/* Right: Single Primary Action */}
+          {/* Right: Turn Jump List & Engine Settings */}
           <div className="flex items-center gap-2 shrink-0">
+            {activeView === 'chat' && userTurns.length > 0 && (
+              <div ref={turnJumpRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="turn-jump-btn"
+                  aria-expanded={turnJumpOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setTurnJumpOpen((v) => !v)}
+                  title="Quick jump to any conversation turn"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    turnJumpOpen
+                      ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151922] hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <ListTree className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Turns</span>
+                  <span className="font-mono tabular-nums text-[11px] opacity-80">
+                    ({userTurns.length})
+                  </span>
+                </button>
+
+                {turnJumpOpen && (
+                  <div
+                    role="menu"
+                    data-testid="turn-jump-menu"
+                    className="absolute right-0 top-full mt-2 w-80 max-w-[88vw] rounded-xl border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#141923] shadow-xl py-1.5 z-40"
+                  >
+                    <div className="px-3 py-1.5 flex items-center justify-between border-b border-slate-200/70 dark:border-slate-800/70">
+                      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        Conversation Turns
+                      </span>
+                      <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                        {userTurns.length} {userTurns.length === 1 ? 'prompt' : 'prompts'}
+                      </span>
+                    </div>
+                    {userTurns.length >= 5 && (
+                      <div className="px-2.5 pt-2 pb-1">
+                        <input
+                          type="text"
+                          value={turnJumpQuery}
+                          onChange={(e) => setTurnJumpQuery(e.target.value)}
+                          placeholder="Filter turns..."
+                          aria-label="Filter conversation turns"
+                          className="w-full px-2.5 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1017] text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    )}
+                    <div className="max-h-72 overflow-y-auto p-1 space-y-0.5">
+                      {userTurns
+                        .map((turn, turnIdx) => ({ turn, turnIdx }))
+                        .filter(({ turn }) =>
+                          turnJumpQuery.trim()
+                            ? turn.content
+                                .toLowerCase()
+                                .includes(turnJumpQuery.trim().toLowerCase())
+                            : true
+                        )
+                        .map(({ turn, turnIdx }) => {
+                          const preview =
+                            turn.content.replace(/\s+/g, ' ').trim() || '(Attachment prompt)';
+                          return (
+                            <button
+                              key={turn.id}
+                              type="button"
+                              role="menuitem"
+                              data-testid="turn-jump-item"
+                              onClick={() => handleJumpToTurn(turn.id)}
+                              className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-500/10 text-xs text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-300 flex items-start gap-2 transition-colors"
+                            >
+                              <span className="font-mono text-[10.5px] text-slate-400 tabular-nums mt-0.5 shrink-0 w-5">
+                                {turnIdx + 1}.
+                              </span>
+                              <span className="line-clamp-2 leading-snug min-w-0 flex-1">
+                                {preview}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -4181,12 +4696,44 @@ export default function App() {
               {activeSession.messages.length === 0 ? (
                 <div className="h-full max-w-2xl mx-auto flex flex-col justify-center space-y-6">
                   <div className="space-y-2">
-                    <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
-                      Build locally with Ollama
-                    </h1>
-                    <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                      Prompt local models with autonomous workspace tools, surgical patching, live multi-file React preview, Mermaid diagrams, and local folder sync.
-                    </p>
+                    {activeSession.incognito ? (
+                      <>
+                        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-600 dark:text-violet-300">
+                          <EyeOff className="w-4 h-4" />
+                          Temporary Incognito Session
+                        </div>
+                        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+                          Temporary Chat
+                        </h1>
+                        <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                          This session stays in memory only. It is excluded from local history, backups, and saved Memory.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        {activeSessionProject && (
+                          <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full ${
+                                PROJECT_COLOR_DOT_CLASSES[activeSessionProject.color]
+                              }`}
+                            />
+                            <span>Project: {activeSessionProject.name}</span>
+                            {Object.keys(activeSessionProject.files).length > 0 && (
+                              <span className="text-[11px] font-mono text-slate-400">
+                                · {Object.keys(activeSessionProject.files).length} shared files
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+                          Build locally with Ollama
+                        </h1>
+                        <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                          Prompt local models with autonomous workspace tools, surgical patching, live multi-file React preview, Mermaid diagrams, and local folder sync.
+                        </p>
+                      </>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -4253,6 +4800,8 @@ export default function App() {
                   {activeSession.messages.map((msg, idx) => {
                     const isLastStreaming =
                       isStreaming && idx === activeSession.messages.length - 1;
+                    const isLatestAssistant =
+                      msg.role === 'assistant' && idx === activeSession.messages.length - 1;
                     return (
                       <ChatMessageCard
                         key={msg.id}
@@ -4284,8 +4833,13 @@ export default function App() {
                         onQuoteSelection={handleQuoteSelection}
                         onInspectTurnDiff={(msgId) => setDiffModalMessageId(msgId)}
                         onRevertTurnWorkspace={handleRevertTurnWorkspace}
-                        memoryEnabled={settings.memoryEnabled}
+                        memoryEnabled={settings.memoryEnabled && !activeSession.incognito}
                         onOpenMemory={() => setMemoryOpen(true)}
+                        versionInfo={getMessageVersionInfo(msg, activeSession.versionGroups)}
+                        onSwitchVersion={handleSwitchMessageVersion}
+                        isLatestAssistant={isLatestAssistant}
+                        onSelectFollowUp={(q) => void handleSubmit(q)}
+                        highlighted={highlightedMessageId === msg.id}
                       />
                     );
                   })}
@@ -4656,13 +5210,21 @@ export default function App() {
 
       <BackupModal
         open={backupOpen}
-        sessionCount={sessions.length}
+        sessionCount={sessions.filter((s) => !s.incognito).length}
         memoryCount={memories.length}
         routineCount={routines.length}
         skillCount={skills.length}
         onClose={() => setBackupOpen(false)}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
+      />
+
+      <ProjectModal
+        open={projectModalState.open}
+        project={projectModalState.project}
+        onClose={() => setProjectModalState({ open: false, project: null })}
+        onSave={handleSaveProject}
+        onDelete={handleDeleteProject}
       />
     </div>
   );

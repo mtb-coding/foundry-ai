@@ -141,6 +141,31 @@ export interface QuotedExcerpt {
   model?: string;
 }
 
+export interface MessageSource {
+  url: string;
+  title: string;
+  domain: string;
+  snippet?: string;
+  kind: 'web' | 'image' | 'link';
+}
+
+export interface MessageVersionGroup {
+  id: string;
+  activeIndex: number;
+  branches: ChatMessage[][];
+}
+
+export interface StudioProject {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  color: 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'cyan';
+  files: Record<string, WorkspaceFile>;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -165,6 +190,12 @@ export interface ChatMessage {
   workspaceAfter?: Record<string, WorkspaceFile>;
   /** Persisted apply/fail outcomes for <foundry_patch> blocks in this message. */
   appliedPatches?: Record<string, { status: 'applied' | 'failed'; detail?: string }>;
+  /** Links this message to an inline sibling version group (< 1 / N >). */
+  versionGroupId?: string;
+  /** Model- or fallback-generated clickable follow-up prompts for this reply. */
+  followUps?: string[];
+  /** Aggregated web/link sources referenced during this assistant turn. */
+  sources?: MessageSource[];
 }
 
 export interface ArtifactVersion {
@@ -281,6 +312,10 @@ export interface StudioSession {
   pinned?: boolean;
   autoTitled?: boolean;
   manuallyRenamed?: boolean;
+  /** Ephemeral temporary chat excluded from localStorage persistence, backups, and Memory. */
+  incognito?: boolean;
+  /** Optional parent Project ID for shared instructions & reference files. */
+  projectId?: string;
   model: string;
   diskRoot?: string;
   parentSessionId?: string;
@@ -288,6 +323,8 @@ export interface StudioSession {
   compactedMessageCount?: number;
   compactedAt?: number;
   messages: ChatMessage[];
+  /** Inline version branches keyed by versionGroupId for edit/regenerate switching (< 1 / N >). */
+  versionGroups?: Record<string, MessageVersionGroup>;
   files: Record<string, WorkspaceFile>;
   artifactVersions: Record<string, ArtifactVersion[]>;
 }

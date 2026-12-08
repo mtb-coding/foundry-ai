@@ -23,6 +23,12 @@ import {
   CHAT_TITLE_SYSTEM_PROMPT,
   sanitizeGeneratedChatTitle,
 } from './chatTitle';
+import {
+  buildFallbackFollowUps,
+  buildFollowUpPrompt,
+  FOLLOW_UPS_SYSTEM_PROMPT,
+  parseFollowUpSuggestions,
+} from './followUps';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -862,6 +868,81 @@ export async function generateChatTitleWithOllama(params: {
     const last = JSON.parse(lines[lines.length - 1]);
     const rawTitle = String(last?.message?.content || '').trim();
     return sanitizeGeneratedChatTitle(rawTitle) || fallback;
+  } catch {
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+export async function generateFollowUpsWithOllama(params: {
+  model: string;
+  userPrompt: string;
+  assistantReply: string;
+  settings: InferenceSettings;
+  artifactType?: string;
+  hasFiles?: boolean;
+  signal?: AbortSignal;
+}): Promise<string[]> {
+  const { model, userPrompt, assistantReply, settings, artifactType, hasFiles, signal } = params;
+  const fallback = buildFallbackFollowUps({
+    userPrompt,
+    assistantReply,
+    artifactType,
+    hasFiles,
+  });
+  if (settings.demoMode || !model) {
+    return fallback;
+  }
+
+  const cleanEndpoint = getCleanEndpoint(settings.endpoint);
+  const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (settings.transport === 'proxy') {
+    headers['x-ollama-url'] = cleanEndpoint;
+    Object.assign(headers, foundryAuthHeaders());
+  }
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), 12_000);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: timeoutController.signal,
+      body: JSON.stringify({
+        model,
+        stream: false,
+        think: false,
+        messages: [
+          {
+            role: 'system',
+            content: FOLLOW_UPS_SYSTEM_PROMPT,
+          },
+          {
+            role: 'user',
+            content: buildFollowUpPrompt(userPrompt, assistantReply),
+          },
+        ],
+        options: {
+          temperature: 0.4,
+          num_ctx: Math.min(settings.numCtx || 4096, 4096),
+          num_predict: 120,
+        },
+      }),
+    });
+    if (!res.ok) return fallback;
+    const text = await res.text();
+    const lines = text.trim().split('\n').filter(Boolean);
+    if (lines.length === 0) return fallback;
+    const last = JSON.parse(lines[lines.length - 1]);
+    const raw = String(last?.message?.content || '').trim();
+    const parsed = parseFollowUpSuggestions(raw, 3);
+    return parsed.length > 0 ? parsed : fallback;
   } catch {
     return fallback;
   } finally {

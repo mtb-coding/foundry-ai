@@ -7,15 +7,18 @@ import {
   Brain,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Code2,
   Copy,
   Database,
+  ExternalLink,
   FileCode2,
   FileDiff,
   FileDown,
   FileText,
   GitBranch,
+  Globe,
   Layers,
   Loader2,
   Pencil,
@@ -25,6 +28,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   StopCircle,
   Terminal,
   Wrench,
@@ -52,6 +56,8 @@ import { isLatexDocumentContent } from '../utils/latexDocument';
 import { formatBytes } from '../utils/workspaceTree';
 import { diffWorkspaceSnapshots, summarizeWorkspaceDiff } from '../utils/workspaceCheckpoints';
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
+import type { MessageVersionInfo } from '../utils/messageVersions';
+import { extractSourcesFromTurn } from '../utils/messageSources';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 
@@ -83,6 +89,11 @@ interface ChatMessageCardProps {
   onRevertTurnWorkspace?: (messageId: string) => void;
   memoryEnabled?: boolean;
   onOpenMemory?: () => void;
+  versionInfo?: MessageVersionInfo | null;
+  onSwitchVersion?: (groupId: string, targetIndex: number) => void;
+  isLatestAssistant?: boolean;
+  onSelectFollowUp?: (prompt: string) => void;
+  highlighted?: boolean;
 }
 
 function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): boolean {
@@ -449,8 +460,14 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   onRevertTurnWorkspace,
   memoryEnabled = true,
   onOpenMemory,
+  versionInfo = null,
+  onSwitchVersion,
+  isLatestAssistant = false,
+  onSelectFollowUp,
+  highlighted = false,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
+  const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draftContent, setDraftContent] = useState(message.content);
   const [copiedReply, setCopiedReply] = useState(false);
@@ -563,7 +580,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
     };
 
     return (
-      <div className="flex justify-end group">
+      <div
+        id={`chat-msg-${message.id}`}
+        className={`flex justify-end group scroll-mt-6 transition-all duration-300 ${
+          highlighted ? 'rounded-2xl ring-2 ring-blue-500/60 bg-blue-500/5 p-2 -m-2' : ''
+        }`}
+      >
         <div className="max-w-[85%] space-y-1.5">
           {message.attachments && message.attachments.length > 0 && (
             <div className="flex flex-wrap justify-end gap-2">
@@ -707,30 +729,62 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 )}
                 <div className="whitespace-pre-wrap">{message.content}</div>
               </div>
-              {(onEditAndRegenerate || onForkFromMessage) && (
-                <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity pr-1">
-                  {onEditAndRegenerate && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftContent(message.content);
-                        setEditing(true);
-                      }}
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              {(onEditAndRegenerate || onForkFromMessage || (versionInfo && versionInfo.total > 1 && onSwitchVersion)) && (
+                <div className="flex items-center justify-end gap-2 pr-1">
+                  {versionInfo && versionInfo.total > 1 && onSwitchVersion && (
+                    <div
+                      data-testid="message-version-switcher"
+                      className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#141822] px-1 py-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300"
                     >
-                      <Pencil className="w-3 h-3" />
-                      Edit
-                    </button>
+                      <button
+                        type="button"
+                        disabled={versionInfo.index <= 0}
+                        onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index - 1)}
+                        aria-label="Previous version"
+                        className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                      </button>
+                      <span className="px-1 select-none">
+                        {versionInfo.index + 1} / {versionInfo.total}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={versionInfo.index >= versionInfo.total - 1}
+                        onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index + 1)}
+                        aria-label="Next version"
+                        className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                      >
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                    </div>
                   )}
-                  {onForkFromMessage && (
-                    <button
-                      type="button"
-                      onClick={() => onForkFromMessage(message.id)}
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    >
-                      <GitBranch className="w-3 h-3" />
-                      Branch
-                    </button>
+                  {(onEditAndRegenerate || onForkFromMessage) && (
+                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      {onEditAndRegenerate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftContent(message.content);
+                            setEditing(true);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                      )}
+                      {onForkFromMessage && (
+                        <button
+                          type="button"
+                          onClick={() => onForkFromMessage(message.id)}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        >
+                          <GitBranch className="w-3 h-3" />
+                          Branch
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -751,8 +805,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   const finishedStepIds = new Set((rounds || []).flatMap((round) => round.stepIds));
   const currentSteps = rounds ? allSteps.filter((step) => !finishedStepIds.has(step.id)) : [];
 
+  const messageSources =
+    message.sources && message.sources.length > 0
+      ? message.sources
+      : extractSourcesFromTurn(message.content, allSteps);
+
   return (
-    <div className="space-y-3 group">
+    <div
+      id={`chat-msg-${message.id}`}
+      className={`space-y-3 group scroll-mt-6 transition-all duration-300 ${
+        highlighted ? 'rounded-2xl ring-2 ring-blue-500/60 bg-blue-500/5 p-2.5 -m-2.5' : ''
+      }`}
+    >
       <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
         <span className="font-medium text-slate-800 dark:text-slate-200">
           {message.model || 'Ollama Model'}
@@ -1457,131 +1521,261 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         );
       })()}
 
+      {!isStreaming && messageSources.length > 0 && (
+        <div
+          data-testid="message-sources-bar"
+          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141D] overflow-hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setSourcesExpanded((v) => !v)}
+            aria-expanded={sourcesExpanded}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Globe className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <span className="font-medium shrink-0">
+                Sources ({messageSources.length})
+              </span>
+              <div className="hidden sm:flex items-center gap-1.5 min-w-0 overflow-hidden">
+                {messageSources.slice(0, 3).map((src) => (
+                  <span
+                    key={src.url}
+                    className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[10.5px] font-mono text-slate-600 dark:text-slate-300 truncate max-w-[140px]"
+                  >
+                    {src.domain}
+                  </span>
+                ))}
+                {messageSources.length > 3 && (
+                  <span className="text-[10.5px] text-slate-400">
+                    +{messageSources.length - 3}
+                  </span>
+                )}
+              </div>
+            </div>
+            {sourcesExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          {sourcesExpanded && (
+            <div
+              data-testid="message-sources-drawer"
+              className="px-3 pb-2.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+            >
+              {messageSources.map((src, idx) => (
+                <a
+                  key={`${src.url}-${idx}`}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group/src flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] hover:border-blue-500/60 transition-colors min-w-0"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-100 group-hover/src:text-blue-600 dark:group-hover/src:text-blue-400 truncate">
+                      {src.title}
+                    </div>
+                    <div className="text-[10.5px] font-mono text-slate-400 truncate">
+                      {src.domain}
+                    </div>
+                    {src.snippet && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                        {src.snippet}
+                      </div>
+                    )}
+                  </div>
+                  <ExternalLink className="w-3 h-3 text-slate-400 group-hover/src:text-blue-500 shrink-0 mt-0.5" />
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {!isStreaming && (() => {
         const plainProse = parsed.segments
           .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
           .map((s) => s.text)
           .join('\n\n')
           .trim();
-        const hasActions = Boolean(plainProse || onRegenerateMessage || onForkFromMessage);
+        const hasVersionSwitcher = Boolean(versionInfo && versionInfo.total > 1 && onSwitchVersion);
+        const hasActions = Boolean(plainProse || onRegenerateMessage || onForkFromMessage || hasVersionSwitcher);
         if (!hasActions) return null;
         const firstHeading = plainProse.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
         const exportTitle = firstHeading || `${message.model || 'Foundry'} Response`;
         const replyDoc = { title: exportTitle, content: plainProse, format: 'markdown' as const };
         const otherModels = availableModels.filter((m) => m.name !== message.model);
         return (
-          <div className="relative flex flex-wrap items-center gap-2.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-            {onRegenerateMessage && (
-              <div className="relative inline-flex items-center">
+          <div className="relative flex flex-wrap items-center gap-2.5 pt-0.5">
+            {hasVersionSwitcher && versionInfo && onSwitchVersion && (
+              <div
+                data-testid="message-version-switcher"
+                className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#141822] px-1 py-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300"
+              >
                 <button
                   type="button"
-                  data-testid="assistant-regenerate-btn"
-                  onClick={() => {
-                    setRegenMenuOpen(false);
-                    onRegenerateMessage(message.id);
-                  }}
-                  aria-label="Regenerate response"
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  disabled={versionInfo.index <= 0}
+                  onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index - 1)}
+                  aria-label="Previous version"
+                  className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  Regenerate
+                  <ChevronLeft className="w-3 h-3" />
                 </button>
-                {otherModels.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="assistant-regen-model-toggle"
-                    aria-label="Regenerate with another model"
-                    aria-expanded={regenMenuOpen}
-                    onClick={() => setRegenMenuOpen((v) => !v)}
-                    className="ml-0.5 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                  >
-                    <ChevronDown className="w-3 h-3" />
-                  </button>
-                )}
-                {regenMenuOpen && otherModels.length > 0 && (
-                  <div
-                    data-testid="assistant-regen-model-menu"
-                    className="absolute left-0 bottom-full mb-1.5 z-30 w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1"
-                  >
-                    <div className="px-2.5 py-1 text-[10.5px] font-medium text-slate-400">
-                      Regenerate with model
-                    </div>
-                    {otherModels.map((m) => (
-                      <button
-                        key={m.name}
-                        type="button"
-                        onClick={() => {
-                          setRegenMenuOpen(false);
-                          onRegenerateMessage(message.id, m.name);
-                        }}
-                        className="w-full px-2.5 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400 truncate"
-                      >
-                        {m.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <span className="px-1 select-none">
+                  {versionInfo.index + 1} / {versionInfo.total}
+                </span>
+                <button
+                  type="button"
+                  disabled={versionInfo.index >= versionInfo.total - 1}
+                  onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index + 1)}
+                  aria-label="Next version"
+                  className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  <ChevronRight className="w-3 h-3" />
+                </button>
               </div>
             )}
-            {onForkFromMessage && (
-              <button
-                type="button"
-                data-testid="assistant-branch-btn"
-                onClick={() => onForkFromMessage(message.id)}
-                aria-label="Branch conversation from this response"
-                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <GitBranch className="w-3 h-3" />
-                Branch
-              </button>
-            )}
-            {plainProse && (
-              <>
+            <div className="relative flex flex-wrap items-center gap-2.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+              {onRegenerateMessage && (
+                <div className="relative inline-flex items-center">
+                  <button
+                    type="button"
+                    data-testid="assistant-regenerate-btn"
+                    onClick={() => {
+                      setRegenMenuOpen(false);
+                      onRegenerateMessage(message.id);
+                    }}
+                    aria-label="Regenerate response"
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Regenerate
+                  </button>
+                  {otherModels.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="assistant-regen-model-toggle"
+                      aria-label="Regenerate with another model"
+                      aria-expanded={regenMenuOpen}
+                      onClick={() => setRegenMenuOpen((v) => !v)}
+                      className="ml-0.5 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      <ChevronDown className="w-3 h-3" />
+                    </button>
+                  )}
+                  {regenMenuOpen && otherModels.length > 0 && (
+                    <div
+                      data-testid="assistant-regen-model-menu"
+                      className="absolute left-0 bottom-full mb-1.5 z-30 w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1"
+                    >
+                      <div className="px-2.5 py-1 text-[10.5px] font-medium text-slate-400">
+                        Regenerate with model
+                      </div>
+                      {otherModels.map((m) => (
+                        <button
+                          key={m.name}
+                          type="button"
+                          onClick={() => {
+                            setRegenMenuOpen(false);
+                            onRegenerateMessage(message.id, m.name);
+                          }}
+                          className="w-full px-2.5 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400 truncate"
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {onForkFromMessage && (
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(plainProse).catch(() => {});
-                    setCopiedReply(true);
-                    setTimeout(() => setCopiedReply(false), 1500);
-                  }}
-                  aria-label="Copy response"
+                  data-testid="assistant-branch-btn"
+                  onClick={() => onForkFromMessage(message.id)}
+                  aria-label="Branch conversation from this response"
                   className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
-                  {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                  {copiedReply ? 'Copied' : 'Copy'}
+                  <GitBranch className="w-3 h-3" />
+                  Branch
                 </button>
-                <button
-                  type="button"
-                  onClick={() => printDocument(replyDoc)}
-                  aria-label="Print response"
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                >
-                  <Printer className="w-3 h-3" />
-                  Print
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadPdfDocument(replyDoc)}
-                  aria-label="Download response as PDF"
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                >
-                  <FileDown className="w-3 h-3" />
-                  PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadDocxDocument(replyDoc)}
-                  aria-label="Download response as Word document"
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                >
-                  <FileText className="w-3 h-3" />
-                  DOCX
-                </button>
-              </>
-            )}
+              )}
+              {plainProse && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(plainProse).catch(() => {});
+                      setCopiedReply(true);
+                      setTimeout(() => setCopiedReply(false), 1500);
+                    }}
+                    aria-label="Copy response"
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    {copiedReply ? 'Copied' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => printDocument(replyDoc)}
+                    aria-label="Print response"
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <Printer className="w-3 h-3" />
+                    Print
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadPdfDocument(replyDoc)}
+                    aria-label="Download response as PDF"
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <FileDown className="w-3 h-3" />
+                    PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadDocxDocument(replyDoc)}
+                    aria-label="Download response as Word document"
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <FileText className="w-3 h-3" />
+                    DOCX
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         );
       })()}
+
+      {isLatestAssistant &&
+        !isStreaming &&
+        onSelectFollowUp &&
+        message.followUps &&
+        message.followUps.length > 0 && (
+          <div data-testid="suggested-followups" className="pt-1 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+              <Sparkles className="w-3 h-3 text-blue-500" />
+              <span>Suggested follow-ups</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {message.followUps.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  data-testid="suggested-followup-btn"
+                  onClick={() => onSelectFollowUp(suggestion)}
+                  className="text-left px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131722] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-xs text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
     </div>
   );
 };
