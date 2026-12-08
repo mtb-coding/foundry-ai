@@ -241,3 +241,158 @@ export async function fetchProxiedWebImage(
   proxiedImageInFlight.set(url, loadPromise);
   return loadPromise;
 }
+
+export type ProxiedWebImageModelResult =
+  | {
+      ok: true;
+      base64: string;
+      mimeType: string;
+      width?: number;
+      height?: number;
+      byteSize: number;
+      blobUrl: string;
+    }
+  | { ok: false; error: string };
+
+const MAX_MODEL_IMAGE_EDGE = 1024;
+const MAX_MODEL_IMAGE_RAW_BYTES = 4 * 1024 * 1024;
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = dataUrl.indexOf(',');
+      resolve(commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '');
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to encode image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function normalizeImageBlobForModel(
+  blob: Blob,
+  contentType: string
+): Promise<{ base64: string; mimeType: string; width?: number; height?: number; byteSize: number }> {
+  if (typeof document !== 'undefined' && typeof Image !== 'undefined') {
+    const tempUrl = URL.createObjectURL(blob);
+    try {
+      const dims = await new Promise<{ img: HTMLImageElement; width: number; height: number }>(
+        (resolve, reject) => {
+          const img = new Image();
+          img.onload = () =>
+            resolve({
+              img,
+              width: img.naturalWidth || img.width,
+              height: img.naturalHeight || img.height,
+            });
+          img.onerror = () => reject(new Error('Browser failed to decode image'));
+          img.src = tempUrl;
+        }
+      );
+
+      const { img, width, height } = dims;
+      const longestEdge = Math.max(width, height);
+      const needsResize = longestEdge > MAX_MODEL_IMAGE_EDGE;
+      const needsReencode =
+        needsResize ||
+        blob.size > 512 * 1024 ||
+        (contentType !== 'image/jpeg' && contentType !== 'image/png');
+
+      if (needsReencode && width > 0 && height > 0) {
+        const scale = needsResize ? MAX_MODEL_IMAGE_EDGE / longestEdge : 1;
+        const targetW = Math.max(1, Math.round(width * scale));
+        const targetH = Math.max(1, Math.round(height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          // Fill white behind transparent PNGs/WebPs when encoding to JPEG so dark lines stay legible
+          const outMime = contentType === 'image/png' && blob.size <= 300 * 1024 ? 'image/png' : 'image/jpeg';
+          if (outMime === 'image/jpeg') {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, targetW, targetH);
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const dataUrl = canvas.toDataURL(outMime, 0.85);
+          const commaIdx = dataUrl.indexOf(',');
+          const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+          if (b64) {
+            return {
+              base64: b64,
+              mimeType: outMime,
+              width: targetW,
+              height: targetH,
+              byteSize: Math.round((b64.length * 3) / 4),
+            };
+          }
+        }
+      }
+
+      const rawB64 = await blobToBase64(blob);
+      return {
+        base64: rawB64,
+        mimeType: contentType || blob.type || 'image/jpeg',
+        width: width || undefined,
+        height: height || undefined,
+        byteSize: blob.size,
+      };
+    } catch {
+      // Fall back to direct base64 below if canvas/Image decode fails
+    } finally {
+      URL.revokeObjectURL(tempUrl);
+    }
+  }
+
+  const base64 = await blobToBase64(blob);
+  return {
+    base64,
+    mimeType: contentType || blob.type || 'image/jpeg',
+    byteSize: blob.size,
+  };
+}
+
+/**
+ * Fetches a public http(s) image through Foundry's authenticated, SSRF-protected
+ * `/api/web/image` proxy and normalizes/downscales it to base64 for local Ollama vision models.
+ */
+export async function fetchProxiedWebImageForModel(
+  rawUrl: string,
+  signal?: AbortSignal
+): Promise<ProxiedWebImageModelResult> {
+  const proxied = await fetchProxiedWebImage(rawUrl, signal);
+  if (!proxied.ok) {
+    return proxied;
+  }
+
+  try {
+    const blobRes = await fetch(proxied.blobUrl, { signal });
+    const blob = await blobRes.blob();
+    if (!blob || blob.size === 0) {
+      return { ok: false, error: 'Image proxy returned an empty payload.' };
+    }
+    if (blob.size > MAX_MODEL_IMAGE_RAW_BYTES * 4) {
+      return { ok: false, error: 'Image is too large to inspect.' };
+    }
+    const normalized = await normalizeImageBlobForModel(blob, proxied.contentType);
+    if (!normalized.base64) {
+      return { ok: false, error: 'Failed to encode image bytes.' };
+    }
+    return {
+      ok: true,
+      base64: normalized.base64,
+      mimeType: normalized.mimeType,
+      width: normalized.width,
+      height: normalized.height,
+      byteSize: normalized.byteSize,
+      blobUrl: proxied.blobUrl,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to decode proxied image',
+    };
+  }
+}
+

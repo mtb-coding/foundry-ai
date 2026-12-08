@@ -1600,3 +1600,252 @@ test('executeWorkspaceTool search_code safely handles nested-quantifier ReDoS pa
   assert.equal(res.status, 'completed');
   assert.ok(Date.now() - started < 500, 'ReDoS guard should prevent catastrophic backtracking');
 });
+
+test('executeWorkspaceTool read_image enforces vision support, resolves attachments and web URLs, and caps budget', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'src/app.ts': makeFile('src/app.ts', 'console.log(1);'),
+  };
+  const sessionImages = [
+    {
+      index: 1,
+      id: 'att-1',
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      size: 2048,
+      messageIndex: 0,
+    },
+  ];
+
+  // Blocked for non-vision models
+  const blocked = await executeWorkspaceTool(
+    'read_image',
+    { source: 'attachment:1' },
+    { files, onUpsertFile: () => {}, visionSupported: false, sessionImages }
+  );
+  assert.equal(blocked.status, 'error');
+  assert.match(blocked.output, /does not support vision/i);
+
+  // Manifest listing via "*" does not consume budget
+  const budget = { used: 0, max: 2 };
+  const manifest = await executeWorkspaceTool(
+    'read_image',
+    { source: '*' },
+    { files, onUpsertFile: () => {}, visionSupported: true, sessionImages, readImageBudget: budget }
+  );
+  assert.equal(manifest.status, 'completed');
+  assert.match(manifest.output, /attachment:1/);
+  assert.match(manifest.output, /diagram\.png/);
+  assert.equal(budget.used, 0);
+
+  // Uploaded attachment lookup by filename
+  const attRes = await executeWorkspaceTool(
+    'read_image',
+    { source: 'diagram.png' },
+    { files, onUpsertFile: () => {}, visionSupported: true, sessionImages, readImageBudget: budget }
+  );
+  assert.equal(attRes.status, 'completed');
+  assert.equal(attRes.images?.length, 1);
+  assert.equal(attRes.images?.[0].base64, sessionImages[0].base64);
+  assert.equal(attRes.images?.[0].source, 'attachment:1');
+  assert.equal(budget.used, 1);
+
+  // Web image URL inspection via webActions.readImage
+  const webRes = await executeWorkspaceTool(
+    'read_image',
+    { source: 'https://upload.wikimedia.org/sample.jpg' },
+    {
+      files,
+      onUpsertFile: () => {},
+      visionSupported: true,
+      sessionImages,
+      readImageBudget: budget,
+      webActions: {
+        search: async (query) => ({ ok: true, query, results: [] }),
+        fetchUrl: async (url) => ({ ok: true, url, finalUrl: url, title: '', markdown: '', truncated: false }),
+        readImage: async () => ({
+          ok: true,
+          base64: 'WEBIMGBASE64',
+          mimeType: 'image/jpeg',
+          width: 800,
+          height: 600,
+          byteSize: 45000,
+          blobUrl: 'blob:mock',
+        }),
+      },
+    }
+  );
+  assert.equal(webRes.status, 'completed');
+  assert.match(webRes.output, /800x600/);
+  assert.equal(webRes.images?.length, 1);
+  assert.equal(webRes.images?.[0].base64, 'WEBIMGBASE64');
+  assert.equal(budget.used, 2);
+
+  // Per-turn cap enforced once budget.used === budget.max
+  const capped = await executeWorkspaceTool(
+    'read_image',
+    { source: 'attachment:1' },
+    { files, onUpsertFile: () => {}, visionSupported: true, sessionImages, readImageBudget: budget }
+  );
+  assert.equal(capped.status, 'error');
+  assert.match(capped.output, /limit reached/i);
+
+  // Text workspace files get a helpful pointer to read_file
+  const textFileRes = await executeWorkspaceTool(
+    'read_image',
+    { source: 'src/app.ts' },
+    {
+      files,
+      onUpsertFile: () => {},
+      visionSupported: true,
+      sessionImages,
+      readImageBudget: { used: 0, max: 4 },
+    }
+  );
+  assert.equal(textFileRes.status, 'error');
+  assert.match(textFileRes.output, /read_file/);
+});
+
+test('runLiveOllamaAgentLoop gates read_image by visionSupported and attaches visual observations after tool outputs', async () => {
+  // 1) Text-only model never receives read_image tool schema
+  let textOnlyToolNames: string[] = [];
+  await runLiveOllamaAgentLoop({
+    model: 'llama3.2:latest',
+    visionSupported: false,
+    messages: [{ id: 'u1', role: 'user', content: 'Find a photo of Saturn', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    webActions: {
+      search: async (query) => ({ ok: true, query, results: [] }),
+      fetchUrl: async (url) => ({ ok: true, url, finalUrl: url, title: '', markdown: '', truncated: false }),
+      searchImages: async (query) => ({ ok: true, query, provider: 'wikipedia-images', images: [] }),
+      readImage: async () => ({
+        ok: true,
+        base64: 'AAA',
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+        byteSize: 1000,
+        blobUrl: 'blob:1',
+      }),
+    },
+    streamTurn: async (args) => {
+      textOnlyToolNames = (args.tools || []).map((t) => (t as { function: { name: string } }).function.name);
+      return { text: 'Done.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+  assert.equal(textOnlyToolNames.includes('read_image'), false);
+
+  // 2) Vision model receives read_image, inspects a search_images URL, and gets a follow-up user message with images[]
+  const capturedWireSnapshots: OllamaWireMessage[][] = [];
+  let visionToolNames: string[] = [];
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'gemma4:12b',
+    visionSupported: true,
+    messages: [{ id: 'u1', role: 'user', content: 'Find a clean non-watermarked photo of Saturn', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    webActions: {
+      search: async (query) => ({ ok: true, query, results: [] }),
+      fetchUrl: async (url) => ({ ok: true, url, finalUrl: url, title: '', markdown: '', truncated: false }),
+      searchImages: async (query) => ({
+        ok: true,
+        query,
+        provider: 'wikipedia-images',
+        images: [
+          {
+            title: 'Saturn Cassini',
+            imageUrl: 'https://upload.wikimedia.org/saturn-cassini.jpg',
+            thumbnailUrl: 'https://upload.wikimedia.org/saturn-cassini-thumb.jpg',
+            sourceUrl: 'https://commons.wikimedia.org/wiki/File:Saturn.jpg',
+            width: 1200,
+            height: 800,
+            attribution: 'Wikimedia Commons',
+            provider: 'wikipedia-images',
+          },
+        ],
+      }),
+      readImage: async (url) => ({
+        ok: true,
+        base64: `INSPECTED_${url.length}`,
+        mimeType: 'image/jpeg',
+        width: 1024,
+        height: 683,
+        byteSize: 64000,
+        blobUrl: 'blob:saturn',
+      }),
+    },
+    streamTurn: async (args) => {
+      turn += 1;
+      if (turn === 1) {
+        visionToolNames = (args.tools || []).map((t) => (t as { function: { name: string } }).function.name);
+      }
+      capturedWireSnapshots.push(args.wireMessages.map((m) => ({ ...m })));
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'search_images', arguments: { query: 'Saturn rings NASA' } } }],
+          stats: {},
+        };
+      }
+      if (turn === 2) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'read_image',
+                arguments: { source: 'https://upload.wikimedia.org/saturn-cassini.jpg' },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return {
+        text: 'This Cassini photo is crisp with no watermarks: ![Saturn Cassini](https://upload.wikimedia.org/saturn-cassini.jpg)',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+
+  assert.equal(visionToolNames.includes('read_image'), true);
+  assert.equal(capturedWireSnapshots.length, 3);
+
+  // Turn 2 should contain the search_images tool result mentioning read_image
+  const turn2ToolMsg = capturedWireSnapshots[1].find((m) => m.role === 'tool');
+  assert.ok(turn2ToolMsg);
+  assert.match(turn2ToolMsg.content, /read_image/i);
+
+  // Turn 3 wire tail must be: assistant(tool_calls: read_image) -> tool(text output) -> user(images: [base64])
+  const turn3Msgs = capturedWireSnapshots[2];
+  const tail = turn3Msgs.slice(-3);
+  assert.equal(tail[0].role, 'assistant');
+  assert.equal(tail[0].tool_calls?.[0]?.function.name, 'read_image');
+  assert.equal(tail[1].role, 'tool');
+  assert.match(tail[1].content, /1024x683/);
+  assert.equal(tail[2].role, 'user');
+  assert.match(tail[2].content, /Visual observation from read_image tool/);
+  assert.deepEqual(tail[2].images, [
+    `INSPECTED_${'https://upload.wikimedia.org/saturn-cassini.jpg'.length}`,
+  ]);
+
+  assert.match(result.text, /Cassini photo is crisp/);
+  assert.equal(result.steps.filter((s) => s.name === 'read_image' && s.status === 'completed').length, 1);
+});
+
+

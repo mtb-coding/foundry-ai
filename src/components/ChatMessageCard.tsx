@@ -13,6 +13,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  Eye,
   FileCode2,
   FileDiff,
   FileDown,
@@ -152,6 +153,7 @@ function summarizeStepArgs(step: AgentToolStep): string {
     return artId && artId !== '*' ? `artifact:${artId}` : 'list artifacts';
   }
   if (typeof args.path === 'string') return args.path;
+  if (typeof args.source === 'string') return args.source;
   if (typeof args.url === 'string') return args.url;
   if (typeof args.command === 'string') return args.command;
   if (typeof args.query === 'string') return `"${args.query}"`;
@@ -283,6 +285,8 @@ const ToolStepsPanel: React.FC<{
                       />
                     ) : isSkillTool ? (
                       <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    ) : step.name === 'read_image' ? (
+                      <Eye className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     ) : (
                       <Terminal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     )}

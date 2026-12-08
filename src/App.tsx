@@ -62,7 +62,7 @@ import {
   generateChatTitleWithOllama,
   generateFollowUpsWithOllama,
   generateOllamaEmbeddings,
-  resolveModelThinkingSupport,
+  resolveModelCapabilities,
   streamOllamaChat,
   summarizeCompactionWithOllama,
 } from './utils/ollamaClient';
@@ -102,7 +102,12 @@ import {
   execWorkspaceCommand,
   writeDiskFile,
 } from './utils/workspaceApi';
-import { fetchUrlAsMarkdown, searchWeb, searchWebImages } from './utils/webApi';
+import {
+  fetchProxiedWebImageForModel,
+  fetchUrlAsMarkdown,
+  searchWeb,
+  searchWebImages,
+} from './utils/webApi';
 import { appendUniqueQuote } from './utils/messageQuotes';
 import { isHtmlDocumentContent } from './utils/documentExport';
 import { classifyStreamError } from './utils/streamInterruption';
@@ -780,12 +785,14 @@ export default function App() {
       setThinkingSupported(Boolean(info?.isReasoning || info?.supportsThinking));
       return;
     }
-    resolveModelThinkingSupport({
+    resolveModelCapabilities({
       model: activeModel,
       endpoint: settings.endpoint,
       transport: settings.transport,
-    }).then((supported) => {
-      if (!cancelled) setThinkingSupported(supported);
+    }).then((caps) => {
+      if (!cancelled) {
+        setThinkingSupported(caps.thinking);
+      }
     });
     return () => {
       cancelled = true;
@@ -1357,6 +1364,11 @@ export default function App() {
               );
             };
 
+            const routineCaps = await resolveModelCapabilities({
+              model: targetModel,
+              endpoint: settings.endpoint,
+              transport: settings.transport,
+            });
             const res = await runLiveOllamaAgentLoop({
               model: targetModel,
               messages: [routineMsg],
@@ -1367,6 +1379,7 @@ export default function App() {
               enableFindFiles: !resolvedWs.accessDisabled,
               disableRunCommand: true,
               promptOptions: routinePromptOptions,
+              visionSupported: routineCaps.vision,
               signal: controller.signal,
               onUpdate: (accumulated) => {
                 if (accumulated) {
@@ -1392,6 +1405,7 @@ export default function App() {
                     fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
                     searchImages: (q, maxResults) =>
                       searchWebImages(q, maxResults, controller.signal),
+                    readImage: (u) => fetchProxiedWebImageForModel(u, controller.signal),
                   }
                 : undefined,
             });
@@ -2730,6 +2744,11 @@ export default function App() {
           finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else if (settings.agentMode) {
+          const turnCaps = await resolveModelCapabilities({
+            model: turnModel,
+            endpoint: settings.endpoint,
+            transport: settings.transport,
+          });
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
             messages: historyForModel,
@@ -2742,6 +2761,7 @@ export default function App() {
             compactedMessageCount: effectiveCompactedCount,
             skills: skillsRef.current,
             skillActions,
+            visionSupported: turnCaps.vision,
             signal: controller.signal,
             onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?, rounds?: AgentRound[]) => {
               updateActiveSession((sess) => ({
@@ -2805,6 +2825,7 @@ export default function App() {
                   fetchUrl: (u, maxChars) => fetchUrlAsMarkdown(u, maxChars, controller.signal),
                   searchImages: (q, maxResults) =>
                     searchWebImages(q, maxResults, controller.signal),
+                  readImage: (u) => fetchProxiedWebImageForModel(u, controller.signal),
                 }
               : undefined,
             compactContext: async (opts) => {
@@ -4791,7 +4812,7 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="max-w-[780px] mx-auto space-y-8 pb-10">
+                <div className="max-w-[780px] mx-auto space-y-8 pb-12">
                   {activeSession.compactedSummary && (
                     <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] px-4 py-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
@@ -4884,7 +4905,11 @@ export default function App() {
               )}
             </div>
 
-            <div className="shrink-0 px-4 sm:px-8 pb-4 pt-3 bg-[#FAFAFA] dark:bg-[#111113]">
+            <div className="relative shrink-0 px-4 sm:px-8 pb-3.5 pt-1 bg-[#FAFAFA] dark:bg-[#111113]">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-full h-8 bg-gradient-to-t from-[#FAFAFA] dark:from-[#111113] to-transparent"
+              />
               <div className="max-w-[780px] mx-auto space-y-2">
                 <VibeComposer
                   prompt={prompt}
@@ -4928,11 +4953,6 @@ export default function App() {
                   activeProfileId={activeProfile.id}
                   onSelectProfile={handleSelectProfile}
                   uploadFeedback={uploadFeedback}
-                  canCompactContext={
-                    activeSession.messages.length > 0 && contextPlan.messagesToCompact.length > 0
-                  }
-                  compacting={compacting}
-                  onCompactContext={handleCompactContext}
                   skills={skills}
                   onOpenSkills={() => setSkillsOpen(true)}
                   autoVerifyEnabled={settings.autoVerifyEnabled}
@@ -4979,6 +4999,21 @@ export default function App() {
                       <span className="font-mono tabular-nums">
                         ~{contextPlan.estimatedTokens.toLocaleString()} / {Math.round(settings.numCtx / 1024)}K tokens
                       </span>
+                      {contextPlan.messagesToCompact.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            data-testid="composer-compact-btn"
+                            disabled={isStreaming || compacting}
+                            onClick={handleCompactContext}
+                            className="inline-flex items-center gap-1 hover:text-zinc-800 dark:hover:text-zinc-200 disabled:opacity-40 transition-colors"
+                          >
+                            <Archive className="w-3 h-3" />
+                            {compacting ? 'Compacting...' : 'Compact Context'}
+                          </button>
+                        </>
+                      )}
                       {settings.memoryEnabled &&
                         !activeSession.incognito &&
                         activeSessionMemories.length > 0 && (

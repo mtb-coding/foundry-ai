@@ -65,7 +65,6 @@ interface RawOllamaTag {
 }
 
 export function mapRawOllamaModel(raw: RawOllamaTag): OllamaModelInfo {
-  const nameLower = raw.name.toLowerCase();
   const family = raw.details?.family || 'llama';
   return {
     name: raw.name,
@@ -74,7 +73,7 @@ export function mapRawOllamaModel(raw: RawOllamaTag): OllamaModelInfo {
     quantization: raw.details?.quantization_level || 'Default',
     family,
     modifiedAt: raw.modified_at,
-    isVision: /llava|vision|vl|gemma3|minicpm-v|moondream/.test(nameLower),
+    isVision: isVisionModelName(raw.name),
     isReasoning: isReasoningModelName(raw.name),
     isEmbedding: isLikelyEmbeddingModel(raw.name, family),
   };
@@ -84,6 +83,13 @@ function getCleanEndpoint(endpoint: string): string {
   return endpoint.trim().replace(/\/+$/, '') || 'http://127.0.0.1:11434';
 }
 
+export function isVisionModelName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (/^gemma3:1b\b/.test(lower)) return false;
+  return /llava|bakllava|vision|[-_]vl\b|\bvl\b|qwen[23](?:\.\d+)?-?vl|gemma[34]|llama4|mistral-small3|pixtral|minicpm-v|moondream|molmo|internvl|cogvlm|kimi-vl/.test(
+    lower
+  );
+}
 
 export function isReasoningModelName(name: string): boolean {
   return /r1|qwq|thinking|reason|o1/.test(name.toLowerCase());
@@ -101,13 +107,15 @@ export interface StreamThinkingMeta {
 }
 
 const thinkingSupportCache = new Map<string, boolean>();
+const visionSupportCache = new Map<string, boolean>();
 
-function thinkingCacheKey(endpoint: string, transport: string, model: string): string {
+function modelCapCacheKey(endpoint: string, transport: string, model: string): string {
   return `${transport}::${getCleanEndpoint(endpoint)}::${model}`;
 }
 
 export function clearThinkingSupportCache(): void {
   thinkingSupportCache.clear();
+  visionSupportCache.clear();
 }
 
 export function peekThinkingSupport(
@@ -115,7 +123,15 @@ export function peekThinkingSupport(
   endpoint: string,
   transport: string
 ): boolean | undefined {
-  return thinkingSupportCache.get(thinkingCacheKey(endpoint, transport, model));
+  return thinkingSupportCache.get(modelCapCacheKey(endpoint, transport, model));
+}
+
+export function peekVisionSupport(
+  model: string,
+  endpoint: string,
+  transport: string
+): boolean | undefined {
+  return visionSupportCache.get(modelCapCacheKey(endpoint, transport, model));
 }
 
 /** Returns true/false when `capabilities` is present, otherwise null. */
@@ -124,6 +140,29 @@ export function supportsThinkingFromShow(payload: unknown): boolean | null {
   const caps = (payload as { capabilities?: unknown }).capabilities;
   if (!Array.isArray(caps)) return null;
   return caps.some((cap) => String(cap).toLowerCase() === 'thinking');
+}
+
+/** Returns true/false when `capabilities` or vision metadata is present in `/api/show`, otherwise null. */
+export function supportsVisionFromShow(payload: unknown): boolean | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as {
+    capabilities?: unknown;
+    model_info?: Record<string, unknown>;
+    projector_info?: unknown;
+  };
+  if (Array.isArray(record.capabilities)) {
+    return record.capabilities.some((cap) => String(cap).toLowerCase() === 'vision');
+  }
+  if (record.projector_info && typeof record.projector_info === 'object') {
+    return true;
+  }
+  if (record.model_info && typeof record.model_info === 'object') {
+    const keys = Object.keys(record.model_info);
+    if (keys.some((k) => /\.vision\.|^clip\.|^mmproj\./i.test(k))) {
+      return true;
+    }
+  }
+  return null;
 }
 
 export function thinkRequestValue(
@@ -184,15 +223,18 @@ export function accumulateChatDeltas(
   };
 }
 
-export async function resolveModelThinkingSupport(params: {
+export async function resolveModelCapabilities(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
-}): Promise<boolean> {
+}): Promise<{ thinking: boolean; vision: boolean }> {
   const { model, endpoint, transport } = params;
-  const key = thinkingCacheKey(endpoint, transport, model);
-  const cached = thinkingSupportCache.get(key);
-  if (cached !== undefined) return cached;
+  const key = modelCapCacheKey(endpoint, transport, model);
+  const cachedThinking = thinkingSupportCache.get(key);
+  const cachedVision = visionSupportCache.get(key);
+  if (cachedThinking !== undefined && cachedVision !== undefined) {
+    return { thinking: cachedThinking, vision: cachedVision };
+  }
 
   const cleanEndpoint = getCleanEndpoint(endpoint);
   const url = transport === 'proxy' ? '/api/ollama/show' : `${cleanEndpoint}/api/show`;
@@ -210,17 +252,44 @@ export async function resolveModelThinkingSupport(params: {
     });
     if (res.ok) {
       const data = await res.json();
-      const fromShow = supportsThinkingFromShow(data);
-      if (fromShow !== null) {
-        thinkingSupportCache.set(key, fromShow);
-        return fromShow;
+      const thinkingFromShow = supportsThinkingFromShow(data);
+      const visionFromShow = supportsVisionFromShow(data);
+      const thinking = thinkingFromShow ?? isReasoningModelName(model);
+      const vision = visionFromShow ?? isVisionModelName(model);
+      if (thinkingFromShow !== null) {
+        thinkingSupportCache.set(key, thinkingFromShow);
       }
+      if (visionFromShow !== null) {
+        visionSupportCache.set(key, visionFromShow);
+      }
+      return { thinking, vision };
     }
   } catch {
-    // Fall back to the model-name heuristic when /api/show is unavailable.
+    // Fall back to model-name heuristics when /api/show is unavailable.
   }
 
-  return isReasoningModelName(model);
+  return {
+    thinking: cachedThinking ?? isReasoningModelName(model),
+    vision: cachedVision ?? isVisionModelName(model),
+  };
+}
+
+export async function resolveModelThinkingSupport(params: {
+  model: string;
+  endpoint: string;
+  transport: 'proxy' | 'direct';
+}): Promise<boolean> {
+  const caps = await resolveModelCapabilities(params);
+  return caps.thinking;
+}
+
+export async function resolveModelVisionSupport(params: {
+  model: string;
+  endpoint: string;
+  transport: 'proxy' | 'direct';
+}): Promise<boolean> {
+  const caps = await resolveModelCapabilities(params);
+  return caps.vision;
 }
 
 export async function checkOllamaHealth(

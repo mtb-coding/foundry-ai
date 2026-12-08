@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   ArrowUp,
   BookMarked,
   Bot,
@@ -71,9 +70,6 @@ interface VibeComposerProps {
   activeProfileId?: string;
   onSelectProfile?: (profileId: string) => void;
   uploadFeedback?: { status: 'extracting' | 'error'; message: string } | null;
-  canCompactContext?: boolean;
-  compacting?: boolean;
-  onCompactContext?: () => void;
   skills?: SkillEntry[];
   onOpenSkills?: () => void;
   autoVerifyEnabled?: boolean;
@@ -130,9 +126,6 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   activeProfileId = 'standard',
   onSelectProfile,
   uploadFeedback = null,
-  canCompactContext = false,
-  compacting = false,
-  onCompactContext,
   skills = [],
   onOpenSkills,
   autoVerifyEnabled = false,
@@ -432,7 +425,6 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   };
 
   const showRefinements = hasActiveArtifact && !hideRefinements && !isStreaming;
-  const showCompactBtn = canCompactContext && Boolean(onCompactContext);
 
   return (
     <div className="space-y-2">
@@ -588,32 +580,18 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         </div>
       )}
 
-      {(showRefinements || showCompactBtn) && (
+      {showRefinements && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {showRefinements &&
-            VIBE_REFINEMENTS.map((chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => onSubmit(chip)}
-                className="px-3 py-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.15] text-xs text-zinc-600 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
-              >
-                {chip}
-              </button>
-            ))}
-
-          {showCompactBtn && onCompactContext && (
+          {VIBE_REFINEMENTS.map((chip) => (
             <button
+              key={chip}
               type="button"
-              data-testid="composer-compact-btn"
-              disabled={isStreaming || compacting}
-              onClick={onCompactContext}
-              className="ml-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.15] disabled:opacity-40 text-xs text-zinc-600 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => onSubmit(chip)}
+              className="px-3 py-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.15] text-xs text-zinc-600 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
             >
-              <Archive className="w-3 h-3" />
-              {compacting ? 'Compacting...' : 'Compact Context'}
+              {chip}
             </button>
-          )}
+          ))}
         </div>
       )}
 

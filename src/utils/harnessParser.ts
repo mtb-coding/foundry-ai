@@ -511,6 +511,7 @@ export interface HarnessPromptOptions {
   skills?: SkillEntry[];
   invokedSkillIds?: string[];
   skillsWriteEnabled?: boolean;
+  visionSupported?: boolean;
   now?: Date;
 }
 
@@ -571,6 +572,7 @@ export function buildHarnessSystemPrompt(
     skills = [],
     invokedSkillIds = [],
     skillsWriteEnabled = true,
+    visionSupported = false,
   } = options;
 
   const profileBlock =
@@ -625,6 +627,7 @@ export function buildHarnessSystemPrompt(
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
     ...(webToolsEnabled ? ['web_search', 'fetch_url', 'search_images'] : []),
+    ...(visionSupported ? ['read_image'] : []),
     ...(compactionToolEnabled ? ['compact_context'] : []),
     ...(memoryEnabled ? ['memory_read', 'memory_write', 'memory_delete'] : []),
     ...(routinesToolEnabled ? ['routine_list', 'routine_create', 'routine_update', 'routine_delete'] : []),
@@ -660,6 +663,10 @@ You have access to tools: ${toolNames.join(', ')}.${
         }${
           webToolsEnabled
             ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.\n- Use search_images when the user asks to see, find, or illustrate something with real photos, diagrams, or visual references (or reuse image URLs extracted by fetch_url). Display fetched images directly inline in your chat reply using standard Markdown `![descriptive alt](exact_image_url)` — Foundry proxies and renders them cleanly inline. Never fabricate or guess image URLs.'
+            : ''
+        }${
+          visionSupported
+            ? '\n- Use read_image(source) to visually inspect candidate image URLs returned by search_images or fetch_url before recommending or embedding them (so you can verify relevance, clarity, and absence of watermarks or broken links, and re-search if a better image is needed), or to re-examine earlier user-uploaded images by filename or "attachment:N". Images attached to the user\'s latest message are already visible to you automatically—do not call read_image redundantly on them.'
             : ''
         }${
           compactionToolEnabled

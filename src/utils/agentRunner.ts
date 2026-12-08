@@ -23,11 +23,21 @@ import { applySurgicalPatch, parseSearchReplaceHunks } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
 import type {
+  ProxiedWebImageModelResult,
   WebFetchApiResponse,
   WebImageSearchApiResponse,
   WebSearchApiResponse,
   WebSearchRequestOptions,
 } from './webApi';
+import {
+  buildVisualObservationMessage,
+  collectSessionImageAttachments,
+  findSessionImageAttachment,
+  formatSessionAttachmentsManifest,
+  MAX_READ_IMAGES_PER_TURN,
+  type InspectedImagePayload,
+  type SessionImageAttachmentRef,
+} from './visionImageTool';
 import { createMaxAgentStepsInterruption } from './streamInterruption';
 import { findSkillByTarget, type UpsertSkillInput } from './skillStore';
 import {
@@ -371,6 +381,25 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'read_image',
+      description:
+        'Visually inspect the pixels of an image using your vision capability. Pass a public http(s) image URL (e.g. from search_images or fetch_url) to verify quality, relevance, and absence of watermarks before showing it to the user, OR an earlier user-uploaded attachment name / "attachment:1" (or "*" to list uploaded images). Images attached directly to the user\'s latest message are already visible—only call read_image for search/web URLs or earlier uploads.',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: {
+            type: 'string',
+            description:
+              'Public http(s) image URL (from search_images or fetch_url), uploaded image filename or "attachment:1", or "*" to list uploaded images',
+          },
+        },
+        required: ['source'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'compact_context',
       description:
         'Summarize older conversation turns into the compacted history block to reclaim context window tokens while preserving key requirements, decisions, and recent turns.',
@@ -660,6 +689,7 @@ function extractPartialXmlToolCallArgs(rawBody: string): {
     'target',
     'slug',
     'url',
+    'source',
     'directory',
     'pattern',
   ] as const;
@@ -959,7 +989,11 @@ export interface ToolExecutionContext {
     ) => Promise<WebSearchApiResponse>;
     fetchUrl: (url: string, maxChars?: number) => Promise<WebFetchApiResponse>;
     searchImages?: (query: string, maxResults?: number) => Promise<WebImageSearchApiResponse>;
+    readImage?: (url: string) => Promise<ProxiedWebImageModelResult>;
   };
+  visionSupported?: boolean;
+  sessionImages?: SessionImageAttachmentRef[];
+  readImageBudget?: { used: number; max: number };
   compactContext?: (opts?: {
     keepRecent?: number;
     focus?: string;
@@ -985,7 +1019,11 @@ export async function executeWorkspaceTool(
   name: string,
   args: Record<string, unknown>,
   ctx: ToolExecutionContext
-): Promise<{ status: AgentToolStep['status']; output: string }> {
+): Promise<{
+  status: AgentToolStep['status'];
+  output: string;
+  images?: InspectedImagePayload[];
+}> {
   try {
     const workspaceReadTools = new Set([
       'list_files',
@@ -1484,9 +1522,115 @@ export async function executeWorkspaceTool(
           return `${i + 1}. **${safeAlt}**${dims}\n   Image URL: ${img.imageUrl}\n   Markdown: ![${safeAlt}](${img.imageUrl})\n   Source: ${img.sourceUrl}${credit}`;
         })
         .join('\n\n');
+      const visionHint = ctx.visionSupported
+        ? ' Because you have vision, you may call read_image(source) on 1-2 promising URLs above to visually inspect quality/relevance before embedding them (or search again if none fit).'
+        : '';
       return {
         status: 'completed',
-        output: `Image search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}\n\nTo display any of these images inline to the user, include its exact Markdown syntax \`![alt](image_url)\` in your reply (Foundry fetches and displays it through its secure image proxy). Only use exact URLs returned above—never invent image URLs.`,
+        output: `Image search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}\n\nTo display any of these images inline to the user, include its exact Markdown syntax \`![alt](image_url)\` in your reply (Foundry fetches and displays it through its secure image proxy). Only use exact URLs returned above—never invent image URLs.${visionHint}`,
+      };
+    }
+
+    if (name === 'read_image') {
+      if (!ctx.visionSupported) {
+        return {
+          status: 'error',
+          output: 'Image inspection is unavailable because the active model does not support vision.',
+        };
+      }
+      const rawSource = String(
+        args.source || args.url || args.image_url || args.path || args.attachment || args.id || ''
+      ).trim();
+      const sessionImages = ctx.sessionImages || [];
+
+      if (!rawSource || rawSource === '*') {
+        return {
+          status: 'completed',
+          output: formatSessionAttachmentsManifest(sessionImages),
+        };
+      }
+
+      if (ctx.readImageBudget && ctx.readImageBudget.used >= ctx.readImageBudget.max) {
+        return {
+          status: 'error',
+          output: `Image inspection limit reached for this turn (max ${ctx.readImageBudget.max} images per turn). Use the images you have already inspected to decide or reply.`,
+        };
+      }
+
+      if (/^https?:\/\//i.test(rawSource)) {
+        if (!ctx.webActions?.readImage) {
+          return {
+            status: 'error',
+            output: 'Web image inspection is disabled in Engine Settings.',
+          };
+        }
+        const fetched = await ctx.webActions.readImage(rawSource);
+        if (!fetched.ok) {
+          return {
+            status: 'error',
+            output: `Could not load image from ${rawSource}: ${fetched.error}. Try another candidate URL or run a refined search_images query.`,
+          };
+        }
+        if (ctx.readImageBudget) {
+          ctx.readImageBudget.used += 1;
+        }
+        const dims =
+          fetched.width && fetched.height ? `${fetched.width}x${fetched.height}` : undefined;
+        const kb = `${Math.max(1, Math.round(fetched.byteSize / 1024))} KB`;
+        const meta = [dims, fetched.mimeType, kb].filter(Boolean).join(', ');
+        return {
+          status: 'completed',
+          output: `Loaded image from ${rawSource} (${meta}). Image pixels are attached in the visual observation message immediately following this tool turn.`,
+          images: [
+            {
+              label: rawSource.split('/').pop()?.split('?')[0] || 'Web image',
+              source: rawSource,
+              base64: fetched.base64,
+              mimeType: fetched.mimeType,
+              dimensions: dims,
+            },
+          ],
+        };
+      }
+
+      const matchedAttachment = findSessionImageAttachment(sessionImages, rawSource);
+      if (matchedAttachment) {
+        if (ctx.readImageBudget) {
+          ctx.readImageBudget.used += 1;
+        }
+        const kb =
+          matchedAttachment.size > 0
+            ? `${Math.max(1, Math.round(matchedAttachment.size / 1024))} KB`
+            : 'uploaded';
+        return {
+          status: 'completed',
+          output: `Loaded uploaded image attachment:${matchedAttachment.index} "${matchedAttachment.name}" (${matchedAttachment.mimeType}, ${kb}). Image pixels are attached in the visual observation message immediately following this tool turn.`,
+          images: [
+            {
+              label: matchedAttachment.name,
+              source: `attachment:${matchedAttachment.index}`,
+              base64: matchedAttachment.base64,
+              mimeType: matchedAttachment.mimeType,
+            },
+          ],
+        };
+      }
+
+      const normalizedPath = normalizeFilePath(rawSource);
+      if (normalizedPath && ctx.files[normalizedPath]) {
+        return {
+          status: 'error',
+          output: `"${normalizedPath}" is a text/code workspace file, not a raster image. Use read_file("${normalizedPath}") instead.`,
+        };
+      }
+
+      const availableNote =
+        sessionImages.length > 0
+          ? `\n\n${formatSessionAttachmentsManifest(sessionImages)}`
+          : ' Pass a public http(s) image URL (from search_images or fetch_url) or upload an image first.';
+      return {
+        status: 'error',
+        output: `Image source not found: "${rawSource}".${availableNote}`,
       };
     }
 
@@ -1761,6 +1905,7 @@ export async function runLiveOllamaAgentLoop(params: {
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: ToolExecutionContext['memoryActions'];
   webActions?: ToolExecutionContext['webActions'];
+  visionSupported?: boolean;
   compactContext?: ToolExecutionContext['compactContext'];
   routineActions?: ToolExecutionContext['routineActions'];
   skills?: SkillEntry[];
@@ -1800,6 +1945,7 @@ export async function runLiveOllamaAgentLoop(params: {
     semanticSearch,
     memoryActions,
     webActions,
+    visionSupported = false,
     compactContext,
     routineActions,
     skills,
@@ -1815,7 +1961,15 @@ export async function runLiveOllamaAgentLoop(params: {
     }
   }
   const mutatedArtifactIds = new Set<string>();
-  let activePromptOptions: HarnessPromptOptions | undefined = promptOptions;
+  const sessionImages = collectSessionImageAttachments(messages);
+  const canReadImage =
+    Boolean(visionSupported) && (Boolean(webActions?.readImage) || sessionImages.length > 0);
+  const readImageBudget = { used: 0, max: MAX_READ_IMAGES_PER_TURN };
+  let activePromptOptions: HarnessPromptOptions | undefined = promptOptions
+    ? { ...promptOptions, visionSupported: canReadImage }
+    : canReadImage
+    ? { visionSupported: true }
+    : undefined;
   let activeCompactedCount = compactedMessageCount || 0;
   let wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
     messages,
@@ -1889,6 +2043,7 @@ export async function runLiveOllamaAgentLoop(params: {
         return false;
       }
       if (fnName === 'search_images' && !webActions?.searchImages) return false;
+      if (fnName === 'read_image' && !canReadImage) return false;
       if (!compactContext && fnName === 'compact_context') return false;
       if (
         !memoryActions &&
@@ -2284,6 +2439,7 @@ export async function runLiveOllamaAgentLoop(params: {
       text: visibleTurnText,
       stepIds: [],
     };
+    const roundInspectedImages: InspectedImagePayload[] = [];
 
     for (const call of calls) {
       const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${Math.random().toString(36).slice(2, 6)}`;
@@ -2370,6 +2526,9 @@ export async function runLiveOllamaAgentLoop(params: {
         semanticSearch,
         memoryActions,
         webActions,
+        visionSupported: canReadImage,
+        sessionImages,
+        readImageBudget,
         compactContext: wrappedCompactContext,
         routineActions,
         skills,
@@ -2380,6 +2539,10 @@ export async function runLiveOllamaAgentLoop(params: {
       step.output = result.output;
       step.durationMs = Math.round(performance.now() - started);
       emitStepUpdate();
+
+      if (result.images && result.images.length > 0) {
+        roundInspectedImages.push(...result.images);
+      }
 
       wireMessages.push({
         role: 'tool',
@@ -2405,6 +2568,13 @@ export async function runLiveOllamaAgentLoop(params: {
         const activeTurnMessages = wireMessages.slice(historyBoundaryIndex);
         wireMessages = [...rebuiltPrefix, ...activeTurnMessages];
         historyBoundaryIndex = rebuiltPrefix.length;
+      }
+    }
+
+    if (roundInspectedImages.length > 0) {
+      const visualMsg = buildVisualObservationMessage(roundInspectedImages);
+      if (visualMsg) {
+        wireMessages.push(visualMsg);
       }
     }
 
