@@ -34,6 +34,7 @@ import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/ha
 import { computeLineDiff } from '../utils/workspaceTree';
 import { buildSideBySideDiff } from '../utils/workspaceCheckpoints';
 import { summarizeVersionDiff } from '../utils/artifactVersions';
+import { getExtensionForArtifact } from '../utils/harnessParser';
 import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes';
 import {
   buildPrintableHtmlDocument,
@@ -977,17 +978,10 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       return;
     }
 
-    const extMap: Record<string, string> = {
-      react: 'tsx',
-      html: 'html',
-      svg: 'svg',
-      markdown: 'md',
-      latex: 'tex',
-      document: isLatexArtifact ? 'tex' : isHtmlDocArtifact ? 'html' : 'md',
-      mermaid: 'mmd',
-      code: artifact.language || 'txt',
-    };
-    const ext = extMap[artifact.type] || 'txt';
+    const ext = getExtensionForArtifact(artifact, {
+      isLatex: isLatexArtifact,
+      isHtmlDoc: isHtmlDocArtifact,
+    });
     const downloadPayload =
       artifact.type === 'svg' ? normalizeSvgMarkup(effectiveContent) : effectiveContent;
     const blob = new Blob([downloadPayload], {

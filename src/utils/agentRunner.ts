@@ -14,6 +14,7 @@ import type {
 } from '../types/harness';
 import {
   inferLanguageFromPath,
+  isPythonLanguage,
   parseAssistantResponse,
   type HarnessPromptOptions,
 } from './harnessParser';
@@ -28,7 +29,9 @@ import {
   alreadyRanSameVerifyAfterLastEdit,
   buildAutoVerifyFeedbackMessage,
   formatAutoVerifyStepOutput,
+  getAutoVerifyFallbackCommands,
   hasWorkspaceMutationSince,
+  isMissingCommandError,
   resolveAutoVerifyPlan,
   verifyWorkspaceStatic,
 } from './autoVerify';
@@ -732,14 +735,34 @@ export function extractStreamingToolSteps(
   }
 
   if (
+    accumulatedText.includes('<artifact') ||
+    accumulatedText.includes('<antArtifact') ||
     accumulatedText.includes('<foundry_file') ||
     accumulatedText.includes('<file ') ||
     accumulatedText.includes('<foundry_patch') ||
     accumulatedText.includes('<foundry_artifact_patch') ||
     accumulatedText.includes('<artifact_patch') ||
-    accumulatedText.includes('<patch ')
+    accumulatedText.includes('<patch ') ||
+    accumulatedText.includes('```')
   ) {
     const parsed = parseAssistantResponse(accumulatedText, { isFinal: false });
+    parsed.artifacts.forEach((a, idx) => {
+      const lines = a.content ? a.content.split('\n').length : 0;
+      live.push({
+        id: `stream-artifact-${turnIndex}-${idx}`,
+        name: 'write_artifact',
+        arguments: {
+          id: a.id,
+          title: a.title,
+          type: a.type,
+          ...(a.isStreaming
+            ? { _liveProgress: `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...` }
+            : {}),
+        },
+        status: a.isStreaming ? 'running' : 'completed',
+        output: a.isStreaming ? undefined : `Wrote artifact "${a.title}" (${lines} lines).`,
+      });
+    });
     parsed.files.forEach((f, idx) => {
       const lines = f.content ? f.content.split('\n').length : 0;
       live.push({
@@ -1955,7 +1978,9 @@ export async function runLiveOllamaAgentLoop(params: {
         parsedTurn &&
           (parsedTurn.files.length > 0 ||
             parsedTurn.patches.length > 0 ||
-            verifyArtifacts.some((a) => a.type === 'react'))
+            verifyArtifacts.some(
+              (a) => a.type === 'react' || (a.type === 'code' && isPythonLanguage(a.language))
+            ))
       );
       const didMutateCode =
         hasWorkspaceMutationSince(steps, lastVerifyStepIndex) || hasTagCodeEdits;
@@ -2004,9 +2029,11 @@ export async function runLiveOllamaAgentLoop(params: {
         );
 
         const verifyStarted = performance.now();
+        let executedCommand = verifyPlan.command;
         let verifyExitCode = 1;
         let verifyStdout = '';
         let verifyStderr = '';
+        let flushedPendingUpserts = false;
         try {
           if (verifyPlan.mode === 'static') {
             const res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
@@ -2014,7 +2041,38 @@ export async function runLiveOllamaAgentLoop(params: {
             verifyStdout = res.stdout;
             verifyStderr = res.stderr;
           } else if (execCommand) {
-            const res = await execCommand(verifyPlan.command, verifyFiles, diskRoot);
+            // Ensure tag-emitted files exist on disk before running shell verification in a bound folder
+            if (diskRoot && pendingTagUpserts.length > 0) {
+              for (const up of pendingTagUpserts) {
+                localFiles[up.path] = verifyFiles[up.path];
+                onUpsertFile(up.path, up.content, up.previousContent);
+              }
+              flushedPendingUpserts = true;
+            }
+            let res = await execCommand(executedCommand, verifyFiles, diskRoot);
+            if (
+              autoVerifyCommand.toLowerCase() === 'auto' &&
+              isMissingCommandError(res.exitCode, res.stdout || '', res.stderr || '')
+            ) {
+              const fallbacks = getAutoVerifyFallbackCommands(executedCommand, verifyFiles);
+              let resolvedByFallback = false;
+              for (const fallbackCmd of fallbacks) {
+                const fbRes = await execCommand(fallbackCmd, verifyFiles, diskRoot);
+                if (!isMissingCommandError(fbRes.exitCode, fbRes.stdout || '', fbRes.stderr || '')) {
+                  executedCommand = fallbackCmd;
+                  verifyStep.arguments = { ...verifyStep.arguments, command: executedCommand };
+                  res = fbRes;
+                  resolvedByFallback = true;
+                  break;
+                }
+              }
+              if (!resolvedByFallback) {
+                // Host shell lacks python3/pytest; fall back cleanly to built-in static checker
+                executedCommand = 'static syntax & import check';
+                verifyStep.arguments = { ...verifyStep.arguments, command: executedCommand };
+                res = verifyWorkspaceStatic(verifyFiles, verifyArtifacts);
+              }
+            }
             verifyExitCode = res.exitCode;
             verifyStdout = res.stdout || '';
             verifyStderr = res.stderr || '';
@@ -2027,7 +2085,7 @@ export async function runLiveOllamaAgentLoop(params: {
         verifyStep.status = verifyExitCode === 0 ? 'completed' : 'error';
         verifyStep.durationMs = Math.round(performance.now() - verifyStarted);
         verifyStep.output = formatAutoVerifyStepOutput({
-          command: verifyPlan.command,
+          command: executedCommand,
           exitCode: verifyExitCode,
           stdout: verifyStdout,
           stderr: verifyStderr,
@@ -2044,9 +2102,11 @@ export async function runLiveOllamaAgentLoop(params: {
 
         if (canRetryAutoFix) {
           // Persist any XML file/patch edits into localFiles/localArtifacts before looping so the model can patch them
-          for (const up of pendingTagUpserts) {
-            localFiles[up.path] = verifyFiles[up.path];
-            onUpsertFile(up.path, up.content, up.previousContent);
+          if (!flushedPendingUpserts) {
+            for (const up of pendingTagUpserts) {
+              localFiles[up.path] = verifyFiles[up.path];
+              onUpsertFile(up.path, up.content, up.previousContent);
+            }
           }
           for (const ap of pendingArtifactTagPatches) {
             if (localArtifacts[ap.artifactId]) {
@@ -2082,7 +2142,7 @@ export async function runLiveOllamaAgentLoop(params: {
           wireMessages.push({
             role: 'user',
             content: buildAutoVerifyFeedbackMessage({
-              command: verifyPlan.command,
+              command: executedCommand,
               exitCode: verifyExitCode,
               stdout: verifyStdout,
               stderr: verifyStderr,
@@ -2118,9 +2178,10 @@ export async function runLiveOllamaAgentLoop(params: {
       ...(turnResult.toolCalls.length > 0 ? { tool_calls: turnResult.toolCalls } : {}),
     });
 
+    const visibleTurnText = stripStreamingToolCallMarkup(turnResult.text);
     const round: AgentRound = {
       thinking: turnResult.thinking || undefined,
-      text: turnResult.text,
+      text: visibleTurnText,
       stepIds: [],
     };
 
@@ -2141,7 +2202,7 @@ export async function runLiveOllamaAgentLoop(params: {
       };
       const emitStepUpdate = () => {
         onUpdate(
-          turnResult.text,
+          visibleTurnText,
           steps.map((s) => ({ ...s })),
           lastStats,
           {

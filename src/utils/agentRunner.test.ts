@@ -1348,5 +1348,78 @@ test('runLiveOllamaAgentLoop transitions run_command date immediately from await
   assert.equal(rejectedResult.steps[0]?.status, 'rejected');
 });
 
+test('extractStreamingToolSteps surfaces streaming <artifact>, <antArtifact>, and filename-annotated fences with live line counts', () => {
+  const partialArtifact =
+    'Building your dashboard...\n<artifact id="todo-ui" type="react" title="Todo App">\nexport default function App() {\n  return <main>Todo</main>;';
+  const runningSteps = extractStreamingToolSteps(partialArtifact, undefined, 0);
+  assert.equal(runningSteps.length, 1);
+  assert.equal(runningSteps[0].name, 'write_artifact');
+  assert.equal(runningSteps[0].status, 'running');
+  assert.equal(runningSteps[0].arguments.id, 'todo-ui');
+  assert.equal(runningSteps[0].arguments.title, 'Todo App');
+  assert.equal(runningSteps[0].arguments._liveProgress, 'writing 2 lines...');
+
+  const closedArtifact = `${partialArtifact}\n}\n</artifact>`;
+  const completedSteps = extractStreamingToolSteps(closedArtifact, undefined, 0);
+  assert.equal(completedSteps.length, 1);
+  assert.equal(completedSteps[0].name, 'write_artifact');
+  assert.equal(completedSteps[0].status, 'completed');
+  assert.equal(completedSteps[0].arguments._liveProgress, undefined);
+
+  const partialAntArtifact =
+    '<antArtifact identifier="chart-card" type="application/vnd.ant.react" title="Chart Card">\nexport default function Chart() {';
+  const antSteps = extractStreamingToolSteps(partialAntArtifact, undefined, 1);
+  assert.equal(antSteps.length, 1);
+  assert.equal(antSteps[0].name, 'write_artifact');
+  assert.equal(antSteps[0].status, 'running');
+  assert.equal(antSteps[0].arguments.title, 'Chart Card');
+
+  const namedFence = 'Writing component:\n```tsx:src/Widget.tsx\nexport const Widget = () => <div />;\nexport const x = 1;';
+  const fenceSteps = extractStreamingToolSteps(namedFence, undefined, 2);
+  assert.equal(fenceSteps.length, 1);
+  assert.equal(fenceSteps[0].name, 'write_file');
+  assert.equal(fenceSteps[0].status, 'running');
+  assert.equal(fenceSteps[0].arguments.path, 'src/Widget.tsx');
+  assert.equal(fenceSteps[0].arguments._liveProgress, 'writing 2 lines...');
+
+  const plainFence = 'Example:\n```ts\nconst a = 1;\n```';
+  const plainSteps = extractStreamingToolSteps(plainFence, undefined, 3);
+  assert.equal(plainSteps.length, 0);
+});
+
+test('runLiveOllamaAgentLoop strips <tool_call> payloads containing <artifact> strings from onUpdate and round text', async () => {
+  const seenTexts: string[] = [];
+  const rawToolCallText =
+    'Saving template file...\n<tool_call>{"name":"write_file","arguments":{"path":"src/template.ts","content":"export const tpl = `<artifact id=\\"nested\\" type=\\"html\\" title=\\"Nested\\"><h1>Hi</h1></artifact>`;"}}</tool_call>';
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-tc', role: 'user', content: 'Write template', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: (text) => {
+      seenTexts.push(text);
+    },
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async ({ onChunk }) => {
+      turn += 1;
+      if (turn === 1) {
+        onChunk(rawToolCallText, {}, { isThinking: false });
+        return { text: rawToolCallText, thinking: '', toolCalls: [], stats: {} };
+      }
+      return { text: 'Saved src/template.ts.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.ok(seenTexts.every((t) => !t.includes('<tool_call>') && !t.includes('<artifact')));
+  assert.equal(result.rounds[0]?.text, 'Saving template file...');
+  assert.equal(result.steps.length, 1);
+  assert.equal(result.steps[0].name, 'write_file');
+  assert.equal(result.steps[0].status, 'completed');
+});
+
 
 

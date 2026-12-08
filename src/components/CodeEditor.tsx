@@ -32,7 +32,7 @@ function getLanguageExtension(language?: string, filePath?: string) {
   if (hint === 'js' || hint === 'javascript' || hint === 'mjs') {
     return javascript({ typescript: false, jsx: true });
   }
-  if (hint === 'py' || hint === 'python') {
+  if (hint === 'py' || hint === 'py3' || hint === 'python' || hint === 'python3' || hint === 'pyw' || hint === 'pyi') {
     return python();
   }
   if (hint === 'html' || hint === 'htm' || hint === 'svg' || hint === 'xml') {

@@ -5,7 +5,9 @@ import {
   estimateTokens,
   extractThinking,
   formatSystemPromptDateTime,
+  getExtensionForArtifact,
   inferLanguageFromPath,
+  isPythonLanguage,
   parseAssistantResponse,
 } from './harnessParser';
 
@@ -497,6 +499,61 @@ test('system prompt includes formatted current local date and time', () => {
 
   const prompt = buildHarnessSystemPrompt('standard', '', {}, false, { now: sampleDate });
   assert.ok(prompt.includes(`Current date and time: ${formatted}.`));
+});
+
+test('Python3 artifacts, untyped Python artifacts, and .py/.pyw/.pyi files normalize cleanly to python and .py', () => {
+  assert.equal(isPythonLanguage('python3'), true);
+  assert.equal(isPythonLanguage('py3'), true);
+  assert.equal(inferLanguageFromPath('scripts/app.py'), 'python');
+  assert.equal(inferLanguageFromPath('scripts/gui.pyw'), 'python');
+  assert.equal(inferLanguageFromPath('types/mod.pyi'), 'python');
+
+  const raw = `
+<artifact id="scraper" type="python3" title="Web Scraper">
+import urllib.request
+
+def fetch(url: str) -> str:
+    return url
+</artifact>
+
+<artifact id="auto-py" title="Untyped Python Script">
+#!/usr/bin/env python3
+def greet(name: str) -> str:
+    return f"Hello, {name}!"
+
+if __name__ == "__main__":
+    print(greet("Foundry"))
+</artifact>
+
+<artifact id="mistyped-py" type="react" language="python3" title="CLI Tool">
+def run():
+    return 42
+</artifact>
+
+<foundry_file path="tools/worker.pyw" language="python3">
+def work():
+    pass
+</foundry_file>
+
+\`\`\`python3:scripts/etl.py
+def run_etl():
+    return True
+\`\`\`
+`;
+
+  const parsed = parseAssistantResponse(raw, { isFinal: true });
+  assert.equal(parsed.artifacts.length, 3);
+  for (const art of parsed.artifacts) {
+    assert.equal(art.type, 'code');
+    assert.equal(art.language, 'python');
+    assert.equal(getExtensionForArtifact(art), 'py');
+  }
+
+  assert.equal(parsed.files.length, 2);
+  assert.equal(parsed.files[0].path, 'tools/worker.pyw');
+  assert.equal(parsed.files[0].language, 'python');
+  assert.equal(parsed.files[1].path, 'scripts/etl.py');
+  assert.equal(parsed.files[1].language, 'python');
 });
 
 

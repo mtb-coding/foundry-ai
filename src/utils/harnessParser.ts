@@ -17,6 +17,47 @@ import { formatMemoriesForSystemPrompt, MEMORY_PROMPT_MAX_CHARS } from './memory
 import { formatSkillsForSystemPrompt } from './skillStore';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
+export function isPythonLanguage(lang?: string): boolean {
+  const l = (lang || '').trim().toLowerCase();
+  return l === 'python' || l === 'python3' || l === 'py' || l === 'py3' || l === 'pyw' || l === 'pyi';
+}
+
+export function normalizeLanguage(rawLang?: string): string {
+  const l = (rawLang || '').trim().toLowerCase();
+  if (!l) return '';
+  if (isPythonLanguage(l)) return 'python';
+  if (l === 'js') return 'javascript';
+  if (l === 'ts') return 'typescript';
+  if (l === 'sh' || l === 'shell' || l === 'zsh') return 'bash';
+  if (l === 'yml') return 'yaml';
+  if (l === 'md' || l === 'mdx') return 'markdown';
+  if (l === 'tex') return 'latex';
+  if (l === 'htm') return 'html';
+  return l;
+}
+
+export function looksLikePythonCode(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+  if (
+    /\bexport\s+default\b/.test(trimmed) ||
+    /^\s*<!doctype\s+html/i.test(trimmed) ||
+    /^\s*\\documentclass\b/.test(trimmed) ||
+    /\b(?:const|let|var|function|interface)\s+[A-Za-z_$]/.test(trimmed)
+  ) {
+    return false;
+  }
+  if (/^#!.*\bpython3?\b/m.test(trimmed)) return true;
+  let score = 0;
+  if (/^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/m.test(trimmed)) score += 2;
+  if (/^\s*class\s+[A-Za-z_]\w*(?:\([^)]*\))?\s*:/m.test(trimmed)) score += 2;
+  if (/^\s*from\s+[A-Za-z_][\w.]*\s+import\s+/m.test(trimmed)) score += 2;
+  if (/^\s*import\s+[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?\s*(?:#.*)?$/m.test(trimmed)) score += 1;
+  if (/if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(trimmed)) score += 2;
+  if (/^\s*elif\s+.*:/m.test(trimmed)) score += 2;
+  return score >= 2;
+}
+
 export function inferLanguageFromPath(filePath: string): string {
   const ext = filePath.split('.').pop()?.toLowerCase() || '';
   const map: Record<string, string> = {
@@ -25,6 +66,8 @@ export function inferLanguageFromPath(filePath: string): string {
     js: 'javascript',
     jsx: 'jsx',
     py: 'python',
+    pyw: 'python',
+    pyi: 'python',
     rs: 'rust',
     go: 'go',
     html: 'html',
@@ -50,8 +93,11 @@ export function inferLanguageFromPath(filePath: string): string {
 }
 
 export function normalizeArtifactType(rawType?: string, language?: string): ArtifactType {
-  const t = (rawType || '').toLowerCase();
-  const lang = (language || '').toLowerCase();
+  const t = (rawType || '').trim().toLowerCase();
+  const lang = (language || '').trim().toLowerCase();
+  if (isPythonLanguage(t) || isPythonLanguage(lang)) {
+    return 'code';
+  }
   if (t.includes('react') || t === 'tsx' || t === 'jsx' || lang === 'tsx' || lang === 'jsx') {
     return 'react';
   }
@@ -81,6 +127,62 @@ export function normalizeArtifactType(rawType?: string, language?: string): Arti
     return 'markdown';
   }
   return 'code';
+}
+
+export function getExtensionForArtifact(
+  artifact: Pick<ParsedArtifact, 'type' | 'language'>,
+  opts?: { isLatex?: boolean; isHtmlDoc?: boolean }
+): string {
+  switch (artifact.type) {
+    case 'react':
+      return 'tsx';
+    case 'html':
+      return 'html';
+    case 'svg':
+      return 'svg';
+    case 'markdown':
+      return 'md';
+    case 'latex':
+      return 'tex';
+    case 'mermaid':
+      return 'mmd';
+    case 'document':
+      return opts?.isLatex ? 'tex' : opts?.isHtmlDoc ? 'html' : 'md';
+    default: {
+      const lang = normalizeLanguage(artifact.language);
+      const codeExtMap: Record<string, string> = {
+        python: 'py',
+        typescript: 'ts',
+        tsx: 'tsx',
+        javascript: 'js',
+        jsx: 'jsx',
+        rust: 'rs',
+        go: 'go',
+        bash: 'sh',
+        yaml: 'yml',
+        markdown: 'md',
+        latex: 'tex',
+        ruby: 'rb',
+        csharp: 'cs',
+        'c++': 'cpp',
+        cpp: 'cpp',
+        c: 'c',
+        java: 'java',
+        kotlin: 'kt',
+        swift: 'swift',
+        sql: 'sql',
+        json: 'json',
+        csv: 'csv',
+        css: 'css',
+        scss: 'scss',
+        html: 'html',
+        toml: 'toml',
+        plaintext: 'txt',
+        text: 'txt',
+      };
+      return codeExtMap[lang] || (lang && /^[a-z0-9]{1,8}$/.test(lang) ? lang : 'txt');
+    }
+  }
 }
 
 function parseAttributes(attrString: string): Record<string, string> {
@@ -206,16 +308,33 @@ export function parseAssistantResponse(
       const content = (match[3] || '').replace(/^\n/, '').replace(/\n$/, '');
       const isStreaming = streamFlag(match[4] === '');
       autoArtifactCount += 1;
-      const language = attrs.language || (attrs.type === 'react' ? 'tsx' : attrs.type || 'tsx');
-      const type = normalizeArtifactType(attrs.type, language);
+      const rawTypeAttr = (attrs.type || '').trim();
+      const rawLangAttr = (attrs.language || '').trim();
+      const inferredPython =
+        !rawLangAttr &&
+        (!rawTypeAttr || rawTypeAttr.toLowerCase() === 'code') &&
+        looksLikePythonCode(content);
+      const language =
+        normalizeLanguage(
+          rawLangAttr ||
+            (inferredPython
+              ? 'python'
+              : rawTypeAttr.toLowerCase() === 'react'
+              ? 'tsx'
+              : rawTypeAttr || 'tsx')
+        ) || 'tsx';
+      const type = normalizeArtifactType(
+        rawTypeAttr || (inferredPython ? 'code' : ''),
+        language
+      );
       const artifact: ParsedArtifact = {
         id: attrs.id || attrs.identifier || `artifact-${autoArtifactCount}`,
         title: attrs.title || `Artifact ${autoArtifactCount}`,
         type,
         language:
-          type === 'react' && !attrs.language
+          type === 'react' && !rawLangAttr
             ? 'tsx'
-            : type === 'latex' && !attrs.language
+            : type === 'latex' && !rawLangAttr
             ? 'latex'
             : language,
         content,
@@ -231,7 +350,7 @@ export function parseAssistantResponse(
       const filePath = (attrs.path || attrs.name || 'untitled.txt').replace(/^\/+/, '');
       const content = (match[7] || '').replace(/^\n/, '').replace(/\n$/, '');
       const isStreaming = streamFlag(match[8] === '');
-      const language = attrs.language || inferLanguageFromPath(filePath);
+      const language = normalizeLanguage(attrs.language) || inferLanguageFromPath(filePath);
       const fileOp: ParsedFileOp = {
         path: filePath,
         language,
@@ -327,7 +446,7 @@ export function parseAssistantResponse(
         }
         const fileOp: ParsedFileOp = {
           path: filePath,
-          language: lang || inferLanguageFromPath(filePath),
+          language: normalizeLanguage(lang) || inferLanguageFromPath(filePath),
           content,
           isStreaming,
         };
@@ -615,6 +734,7 @@ Supported artifact types:
 - type="latex" language="latex" (PREFERRED for PDFs, academic papers, technical reports, proposals, resumes/CVs, invoices, exams, and any custom-formatted printable document—write complete, compilable LaTeX starting with \`\\documentclass[11pt]{article}\`, standard packages like \`geometry\`, \`amsmath\`, \`amssymb\`, \`booktabs\`, \`hyperref\`, \`\\title{...}\`, \`\\author{...}\`, \`\\date{\\today}\`, \`\\begin{document}\`, \`\\maketitle\`, sections, equations, tables, and lists; Foundry previews it live with KaTeX math and compiles it to PDF via a local TeX engine when available or its built-in PDF/Print/DOCX engine otherwise)
 - type="document" (simpler printable Markdown or standalone HTML/CSS document when the user specifically requests Markdown/HTML instead of LaTeX)
 - type="markdown" (structured markdown notes, also exportable to Print/PDF/DOCX)
+- type="code" language="python" (standalone Python 3 scripts or other non-web code artifacts; prefer <foundry_file path="..."> for workspace scripts and multi-file projects)
 
 When creating a NEW file in the workspace, use:
 <foundry_file path="src/path/to/file.tsx">

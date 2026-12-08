@@ -16,7 +16,12 @@ import {
   tokensMatch,
 } from './localSecurity';
 import { deleteWorkspaceFile, resolveSafeWritePath } from './workspacePaths';
-import { fetchPublicUrlAsMarkdown, searchWebFree } from './webTools';
+import {
+  fetchPublicUrlAsMarkdown,
+  fetchPublicWebImage,
+  searchWebFree,
+  searchWebImagesFree,
+} from './webTools';
 import { compileLatexLocal } from './latexCompiler';
 import { extractPdfFromBase64 } from './documentExtractor';
 
@@ -29,8 +34,12 @@ async function runWorkspaceCommand(
   timeoutMs = 15000,
   maxBytes = 1024 * 1024
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const effectiveCommand =
+    process.platform === 'win32' && /^python3(?:\s|$)/i.test(command.trim())
+      ? command.trim().replace(/^python3(?=\s|$)/i, 'python')
+      : command;
   return new Promise((resolve) => {
-    const child = spawn(command, {
+    const child = spawn(effectiveCommand, {
       cwd,
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -544,6 +553,30 @@ async function startServer() {
         : undefined;
     const result = await searchWebFree(query, maxResults, fetch, { topic, recency });
     res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  app.post('/api/web/images', requireFoundryToken, async (req, res) => {
+    const query = String(req.body?.query || '').trim();
+    const maxResults = req.body?.maxResults !== undefined ? Number(req.body.maxResults) : 6;
+    const result = await searchWebImagesFree(query, maxResults, fetch);
+    res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  app.post('/api/web/image', requireFoundryToken, async (req, res) => {
+    const rawUrl = String(req.body?.url || '').trim();
+    if (!rawUrl) {
+      res.status(400).json({ ok: false, error: 'Image URL is required.' });
+      return;
+    }
+    const result = await fetchPublicWebImage(rawUrl);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.status(200).send(result.buffer);
   });
 
   // Sandboxed Local LaTeX -> PDF compilation (tectonic / xelatex / pdflatex / lualatex)

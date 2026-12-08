@@ -7,6 +7,11 @@ export interface WebSearchResult {
   snippet: string;
 }
 
+export interface ExtractedWebImage {
+  url: string;
+  alt: string;
+}
+
 export interface WebFetchResult {
   ok: boolean;
   url: string;
@@ -14,9 +19,34 @@ export interface WebFetchResult {
   title?: string;
   contentType?: string;
   markdown?: string;
+  isImage?: boolean;
+  images?: ExtractedWebImage[];
   truncated?: boolean;
   error?: string;
 }
+
+export interface WebImageResult {
+  title: string;
+  imageUrl: string;
+  thumbnailUrl?: string;
+  sourceUrl: string;
+  width?: number;
+  height?: number;
+  attribution?: string;
+  provider?: string;
+}
+
+export interface WebImageSearchResponse {
+  ok: boolean;
+  query: string;
+  provider?: string;
+  images: WebImageResult[];
+  error?: string;
+}
+
+export type WebImageProxyResult =
+  | { ok: true; finalUrl: string; contentType: string; buffer: Buffer }
+  | { ok: false; status: number; error: string };
 
 export type WebSearchTopic = 'general' | 'news';
 export type WebSearchRecency = 'day' | 'week' | 'month' | 'year';
@@ -35,12 +65,169 @@ export interface WebSearchResponse {
 }
 
 const MAX_DOWNLOAD_BYTES = 1_500_000; // 1.5 MB
+const MAX_WEB_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 10_000;
 const USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0';
 const API_USER_AGENT =
   'FoundryLocalStudio/1.0 (https://localhost; local coding assistant)';
+
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+export function normalizeSafeImageMime(rawContentType: string | null | undefined): string | null {
+  const mime = (rawContentType || '').toLowerCase().split(';')[0].trim();
+  if (!SAFE_RASTER_IMAGE_MIMES.has(mime)) return null;
+  return mime === 'image/jpg' ? 'image/jpeg' : mime;
+}
+
+function sanitizeMarkdownAlt(raw: string | undefined, fallback = 'Web image'): string {
+  const cleaned = decodeHtmlEntities(raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[[\]()]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || fallback).slice(0, 140);
+}
+
+function deriveImageTitleFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const segment = decodeURIComponent(parsed.pathname.split('/').filter(Boolean).pop() || '');
+    const stem = segment.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_+-]+/g, ' ').trim();
+    if (stem && stem.length >= 2) {
+      return sanitizeMarkdownAlt(stem, parsed.hostname);
+    }
+    return parsed.hostname;
+  } catch {
+    return 'Web image';
+  }
+}
+
+function isLikelyUnsafeOrNonRasterImageUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  const pathPart = lower.split(/[?#]/)[0];
+  if (/\.(?:svg|svgz|tif|tiff|pdf|ogg|ogv|webm|mp4|mp3|wav|ico)$/i.test(pathPart)) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyDecorativeOrTrackingImage(
+  url: string,
+  widthAttr?: string,
+  heightAttr?: string
+): boolean {
+  if (isLikelyUnsafeOrNonRasterImageUrl(url)) return true;
+  const lower = url.toLowerCase();
+  if (
+    /(?:1x1|spacer|pixel|beacon|blank\.gif|transparent\.gif|doubleclick\.net|googlesyndication|facebook\.com\/tr|analytics|tracking|gravatar\.com\/avatar|emoji|twemoji|s\.w\.org\/images\/core\/emoji)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  const parseDim = (val?: string): number | null => {
+    if (!val) return null;
+    const m = val.trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/i);
+    return m ? Number(m[1]) : null;
+  };
+  const w = parseDim(widthAttr);
+  const h = parseDim(heightAttr);
+  if ((w !== null && w < 48) || (h !== null && h < 48)) {
+    return true;
+  }
+  return false;
+}
+
+function extractAttrValue(attrs: string, name: string): string | undefined {
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`' + `]+))`, 'i');
+  const match = attrs.match(re);
+  if (!match) return undefined;
+  return decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '').trim();
+}
+
+function pickUrlFromSrcset(srcset: string | undefined, sourceUrl?: string): string | null {
+  if (!srcset) return null;
+  const candidates = srcset
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const tokens = part.split(/\s+/);
+      const raw = tokens[0] || '';
+      const descriptor = tokens[1] || '';
+      const widthMatch = descriptor.match(/^(\d+)w$/i);
+      const densityMatch = descriptor.match(/^(\d+(?:\.\d+)?)x$/i);
+      const score = widthMatch
+        ? Number(widthMatch[1])
+        : densityMatch
+        ? Number(densityMatch[1]) * 600
+        : 400;
+      return { raw, score };
+    })
+    .sort((a, b) => Math.abs(a.score - 1000) - Math.abs(b.score - 1000));
+
+  for (const c of candidates) {
+    const resolved = resolveSafeHttpUrl(c.raw, sourceUrl);
+    if (resolved && !isLikelyUnsafeOrNonRasterImageUrl(resolved)) {
+      return resolved;
+    }
+  }
+  return null;
+}
+
+function extractBestImgSrc(attrs: string, sourceUrl?: string): string | null {
+  const attrPriority = ['data-src', 'data-original', 'data-lazy-src', 'src'];
+  for (const attr of attrPriority) {
+    const val = extractAttrValue(attrs, attr);
+    if (!val || /^data:/i.test(val)) continue;
+    const resolved = resolveSafeHttpUrl(val, sourceUrl);
+    if (resolved && !isLikelyUnsafeOrNonRasterImageUrl(resolved)) {
+      return resolved;
+    }
+  }
+  const srcset = extractAttrValue(attrs, 'data-srcset') || extractAttrValue(attrs, 'srcset');
+  return pickUrlFromSrcset(srcset, sourceUrl);
+}
+
+function extractOpenGraphImage(html: string, sourceUrl?: string): ExtractedWebImage | null {
+  const metaMatches = html.matchAll(/<meta\b([^>]+)>/gi);
+  for (const match of metaMatches) {
+    const attrs = match[1] || '';
+    const prop = (extractAttrValue(attrs, 'property') || extractAttrValue(attrs, 'name') || '').toLowerCase();
+    if (prop === 'og:image' || prop === 'og:image:secure_url' || prop === 'twitter:image') {
+      const content = extractAttrValue(attrs, 'content');
+      if (!content) continue;
+      const resolved = resolveSafeHttpUrl(content, sourceUrl);
+      if (resolved && !isLikelyDecorativeOrTrackingImage(resolved)) {
+        return { url: resolved, alt: deriveImageTitleFromUrl(resolved) };
+      }
+    }
+  }
+  return null;
+}
+
+function looksLikeHtmlOrSvgPayload(buf: Buffer): boolean {
+  const head = buf.subarray(0, 512).toString('utf8').trimStart().toLowerCase();
+  return (
+    head.startsWith('<svg') ||
+    head.startsWith('<?xml') ||
+    head.startsWith('<!doctype') ||
+    head.startsWith('<html') ||
+    head.startsWith('<script')
+  );
+}
 
 function ipv4ToInt(ip: string): number | null {
   const parts = ip.split('.');
@@ -227,9 +414,10 @@ function stripTags(html: string): string {
 export function htmlToCleanMarkdown(
   html: string,
   sourceUrl?: string
-): { title: string; markdown: string } {
+): { title: string; markdown: string; images: ExtractedWebImage[] } {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? stripTags(titleMatch[1]) : '';
+  const ogImage = extractOpenGraphImage(html, sourceUrl);
 
   // Prefer <main> or <article> when it contains meaningful body text
   let working = html;
@@ -257,6 +445,34 @@ export function htmlToCleanMarkdown(
     return token;
   });
 
+  // Extract meaningful content images before stripping tags
+  const extractedImages: ExtractedWebImage[] = [];
+  const seenImageUrls = new Set<string>();
+  const imagePlaceholders: string[] = [];
+  const MAX_EXTRACTED_IMAGES = 10;
+
+  working = working.replace(/<img\b([^>]*?)\/?>/gi, (_m, attrs: string) => {
+    if (extractedImages.length >= MAX_EXTRACTED_IMAGES) return '';
+    const resolved = extractBestImgSrc(attrs, sourceUrl);
+    if (!resolved) return '';
+    const widthAttr = extractAttrValue(attrs, 'width');
+    const heightAttr = extractAttrValue(attrs, 'height');
+    if (isLikelyDecorativeOrTrackingImage(resolved, widthAttr, heightAttr)) {
+      return '';
+    }
+    const dedupeKey = resolved.replace(/#.*$/, '');
+    if (seenImageUrls.has(dedupeKey)) return '';
+    seenImageUrls.add(dedupeKey);
+
+    const rawAlt = extractAttrValue(attrs, 'alt') || extractAttrValue(attrs, 'title') || '';
+    const alt = sanitizeMarkdownAlt(rawAlt, deriveImageTitleFromUrl(resolved));
+    extractedImages.push({ url: resolved, alt });
+
+    const token = `__FOUNDRY_IMG_BLOCK_${imagePlaceholders.length}__`;
+    imagePlaceholders.push(`![${alt}](${resolved})`);
+    return `\n\n${token}\n\n`;
+  });
+
   // Inline code
   working = working.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner) => {
     const txt = stripTags(inner).replace(/`/g, "'");
@@ -273,14 +489,16 @@ export function htmlToCleanMarkdown(
     });
   }
 
-  // Links
+  // Links (preserve image tokens inside anchor tags if no text label)
   working = working.replace(
     /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
     (_m, href, inner) => {
-      const label = stripTags(inner);
-      if (!label) return '';
+      const imgTokens = inner.match(/__FOUNDRY_IMG_BLOCK_\d+__/g);
+      const label = stripTags(inner.replace(/__FOUNDRY_IMG_BLOCK_\d+__/g, ''));
       const resolved = resolveSafeHttpUrl(href, sourceUrl);
-      return resolved ? `[${label}](${resolved})` : label;
+      const imgPart = imgTokens ? `\n\n${imgTokens.join('\n\n')}\n\n` : '';
+      if (!label) return imgPart;
+      return `${imgPart}${resolved ? `[${label}](${resolved})` : label}`;
     }
   );
 
@@ -301,12 +519,12 @@ export function htmlToCleanMarkdown(
     })
     .replace(/<hr\b[^>]*\/?>/gi, '\n\n---\n\n')
     .replace(/<br\b[^>]*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|section|header|ul|ol|table|dl|dt|dd)>/gi, '\n\n')
+    .replace(/<\/(?:p|div|section|header|ul|ol|table|dl|dt|dd|figure|figcaption)>/gi, '\n\n')
     .replace(/<[^>]+>/g, '');
 
   working = decodeHtmlEntities(working);
 
-  // Normalize lines while preserving code blocks
+  // Normalize lines while preserving code blocks & images
   working = working
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -315,10 +533,20 @@ export function htmlToCleanMarkdown(
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  // Restore code blocks
+  // Restore code blocks & images
   codePlaceholders.forEach((block, idx) => {
     working = working.replace(`__FOUNDRY_CODE_BLOCK_${idx}__`, block.trim());
   });
+  imagePlaceholders.forEach((imgMd, idx) => {
+    working = working.replace(`__FOUNDRY_IMG_BLOCK_${idx}__`, imgMd);
+  });
+
+  if (extractedImages.length === 0 && ogImage) {
+    extractedImages.push({
+      url: ogImage.url,
+      alt: sanitizeMarkdownAlt(title || ogImage.alt, 'Page preview image'),
+    });
+  }
 
   const finalMarkdown = title && !working.startsWith('#')
     ? `# ${title}\n\n${working}`
@@ -327,6 +555,7 @@ export function htmlToCleanMarkdown(
   return {
     title,
     markdown: finalMarkdown.replace(/\n{3,}/g, '\n\n').trim(),
+    images: extractedImages,
   };
 }
 
@@ -428,6 +657,28 @@ export async function fetchPublicUrlAsMarkdown(
 
       const contentType = (res.headers.get('content-type') || 'text/plain').toLowerCase();
       const mimeType = contentType.split(';')[0].trim();
+
+      // Handle direct safe raster image URLs cleanly
+      const safeImageMime = normalizeSafeImageMime(mimeType);
+      if (safeImageMime) {
+        if (res.body) {
+          await res.body.cancel().catch(() => {});
+        }
+        const finalUrl = validation.url.toString();
+        const imgTitle = deriveImageTitleFromUrl(finalUrl);
+        return {
+          ok: true,
+          url: rawUrl,
+          finalUrl,
+          title: imgTitle,
+          contentType: safeImageMime,
+          isImage: true,
+          markdown: `![${imgTitle}](${finalUrl})\n\nDirect web image (${safeImageMime}).`,
+          images: [{ url: finalUrl, alt: imgTitle }],
+          truncated: false,
+        };
+      }
+
       if (
         /^(?:image|audio|video|font)\//.test(mimeType) ||
         /^application\/(?:octet-stream|pdf|zip|gzip|x-tar|wasm|vnd\.)/.test(mimeType)
@@ -436,18 +687,20 @@ export async function fetchPublicUrlAsMarkdown(
           ok: false,
           url: rawUrl,
           finalUrl: validation.url.toString(),
-          error: `Unsupported binary content type (${mimeType}). Only HTML, Markdown, JSON, and plain text pages can be fetched.`,
+          error: `Unsupported binary content type (${mimeType}). Only HTML, Markdown, JSON, plain text, and raster image URLs can be fetched.`,
         };
       }
       const { text, truncated: bodyTruncated } = await readResponseTextWithLimit(res);
 
       let title = '';
       let markdown = '';
+      let images: ExtractedWebImage[] = [];
 
       if (contentType.includes('text/html') || contentType.includes('application/xhtml')) {
         const converted = htmlToCleanMarkdown(text, validation.url.toString());
         title = converted.title;
         markdown = converted.markdown;
+        images = converted.images;
       } else if (contentType.includes('application/json')) {
         try {
           markdown = `\`\`\`json\n${JSON.stringify(JSON.parse(text), null, 2)}\n\`\`\``;
@@ -470,6 +723,7 @@ export async function fetchPublicUrlAsMarkdown(
         title: title || validation.url.hostname,
         contentType: contentType.split(';')[0].trim(),
         markdown: clipped,
+        ...(images.length > 0 ? { images } : {}),
         truncated: bodyTruncated || charTruncated,
       };
     } catch (err) {
@@ -481,6 +735,138 @@ export async function fetchPublicUrlAsMarkdown(
           ? err.message
           : 'Failed to fetch URL.';
       return { ok: false, url: rawUrl, error: msg };
+    }
+  }
+}
+
+async function readResponseBufferWithLimit(
+  res: Response,
+  maxBytes = MAX_WEB_IMAGE_BYTES
+): Promise<{ buffer: Buffer; exceeded: boolean }> {
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      return { buffer: Buffer.alloc(0), exceeded: true };
+    }
+    return { buffer: Buffer.from(ab), exceeded: false };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { buffer: Buffer.alloc(0), exceeded: true };
+    }
+    chunks.push(value);
+  }
+
+  return { buffer: Buffer.concat(chunks.map((c) => Buffer.from(c))), exceeded: false };
+}
+
+export async function fetchPublicWebImage(
+  rawUrl: string,
+  options?: {
+    maxBytes?: number;
+    lookupFn?: LookupAllFn;
+    fetchFn?: typeof fetch;
+  }
+): Promise<WebImageProxyResult> {
+  const maxBytes = Math.max(64 * 1024, Math.min(MAX_WEB_IMAGE_BYTES, Number(options?.maxBytes || MAX_WEB_IMAGE_BYTES)));
+  const fetchFn = options?.fetchFn || fetch;
+  const lookupFn = options?.lookupFn;
+
+  let currentUrl = rawUrl.trim();
+  let redirects = 0;
+
+  while (true) {
+    const validation = await validatePublicFetchUrl(currentUrl, lookupFn);
+    if (!validation.ok) {
+      return { ok: false, status: 400, error: validation.error };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+    try {
+      const res = await fetchFn(validation.url.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': API_USER_AGENT,
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          return { ok: false, status: 502, error: `Redirect (${res.status}) missing Location header.` };
+        }
+        if (redirects >= MAX_REDIRECTS) {
+          return { ok: false, status: 502, error: 'Too many redirects.' };
+        }
+        currentUrl = new URL(location, validation.url).toString();
+        redirects += 1;
+        continue;
+      }
+
+      if (!res.ok) {
+        return { ok: false, status: 502, error: `Image server returned HTTP ${res.status}.` };
+      }
+
+      const contentTypeHeader = res.headers.get('content-type') || '';
+      const safeMime = normalizeSafeImageMime(contentTypeHeader);
+      if (!safeMime) {
+        if (res.body) await res.body.cancel().catch(() => {});
+        const reported = contentTypeHeader.split(';')[0].trim() || 'unknown';
+        return {
+          ok: false,
+          status: 415,
+          error: `Unsupported or unsafe image type (${reported}). Only raster images (PNG, JPEG, WebP, GIF, AVIF, BMP) are allowed.`,
+        };
+      }
+
+      const contentLength = Number(res.headers.get('content-length') || '0');
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        if (res.body) await res.body.cancel().catch(() => {});
+        return { ok: false, status: 413, error: `Image exceeds maximum size of ${Math.round(maxBytes / (1024 * 1024))} MB.` };
+      }
+
+      const { buffer, exceeded } = await readResponseBufferWithLimit(res, maxBytes);
+      if (exceeded) {
+        return { ok: false, status: 413, error: `Image exceeds maximum size of ${Math.round(maxBytes / (1024 * 1024))} MB.` };
+      }
+      if (buffer.byteLength === 0) {
+        return { ok: false, status: 502, error: 'Empty image response.' };
+      }
+      if (looksLikeHtmlOrSvgPayload(buffer)) {
+        return { ok: false, status: 415, error: 'Upstream response did not contain safe raster image data.' };
+      }
+
+      return {
+        ok: true,
+        finalUrl: validation.url.toString(),
+        contentType: safeMime,
+        buffer,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      const msg =
+        (err as Error)?.name === 'AbortError'
+          ? 'Image request timed out after 10s.'
+          : err instanceof Error
+          ? err.message
+          : 'Failed to fetch web image.';
+      return { ok: false, status: 502, error: msg };
     }
   }
 }
@@ -1165,5 +1551,286 @@ export async function searchWebFree(
     query,
     results: [],
     error: 'Search providers are unreachable offline or temporarily unavailable.',
+  };
+}
+
+interface ImageProviderBucket {
+  provider: string;
+  ok: boolean;
+  images: WebImageResult[];
+}
+
+function cleanCommonsFileTitle(rawTitle: string): string {
+  return rawTitle
+    .replace(/^File:/i, '')
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function searchWikipediaPageImages(
+  encoded: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ImageProviderBucket> {
+  const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encoded}&gsrlimit=${Math.min(
+    10,
+    limit + 4
+  )}&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1200&inprop=url&format=json`;
+  const data = await fetchApiJson<{
+    query?: {
+      pages?: Record<
+        string,
+        {
+          index?: number;
+          title?: string;
+          fullurl?: string;
+          thumbnail?: { source?: string; width?: number; height?: number };
+          original?: { source?: string; width?: number; height?: number };
+        }
+      >;
+    };
+  }>(url, fetchFn, 6000);
+  if (!data) return { provider: 'wikipedia-images', ok: false, images: [] };
+
+  const pages = Object.values(data.query?.pages || {}).sort(
+    (a, b) => (a.index ?? 999) - (b.index ?? 999)
+  );
+  const images: WebImageResult[] = [];
+  for (const page of pages) {
+    if (images.length >= limit) break;
+    const thumb = page.thumbnail;
+    const orig = page.original;
+    const chosenUrl =
+      (thumb?.source && !isLikelyUnsafeOrNonRasterImageUrl(thumb.source) ? thumb.source : null) ||
+      (orig?.source && !isLikelyUnsafeOrNonRasterImageUrl(orig.source) ? orig.source : null);
+    if (!chosenUrl) continue;
+    const safeImg = resolveSafeHttpUrl(chosenUrl);
+    if (!safeImg) continue;
+    const w = thumb?.source === chosenUrl ? thumb.width : orig?.width;
+    const h = thumb?.source === chosenUrl ? thumb.height : orig?.height;
+    if ((w && w < 120) || (h && h < 90)) continue;
+
+    const title = sanitizeMarkdownAlt(page.title, deriveImageTitleFromUrl(safeImg));
+    const sourceUrl =
+      resolveSafeHttpUrl(page.fullurl || '') ||
+      `https://en.wikipedia.org/wiki/${encodeURIComponent((page.title || '').replace(/ /g, '_'))}`;
+    images.push({
+      title,
+      imageUrl: safeImg,
+      thumbnailUrl: thumb?.source ? resolveSafeHttpUrl(thumb.source) || safeImg : safeImg,
+      sourceUrl,
+      width: w,
+      height: h,
+      attribution: 'Wikipedia',
+      provider: 'wikipedia-images',
+    });
+  }
+  return { provider: 'wikipedia-images', ok: true, images };
+}
+
+async function searchWikimediaCommonsImages(
+  encoded: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ImageProviderBucket> {
+  const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encoded}&gsrlimit=${Math.min(
+    12,
+    limit + 6
+  )}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=1200&format=json`;
+  const data = await fetchApiJson<{
+    query?: {
+      pages?: Record<
+        string,
+        {
+          index?: number;
+          title?: string;
+          imageinfo?: Array<{
+            url?: string;
+            thumburl?: string;
+            descriptionurl?: string;
+            width?: number;
+            height?: number;
+            thumbwidth?: number;
+            thumbheight?: number;
+            mime?: string;
+            extmetadata?: {
+              Artist?: { value?: string };
+              LicenseShortName?: { value?: string };
+              ImageDescription?: { value?: string };
+            };
+          }>;
+        }
+      >;
+    };
+  }>(url, fetchFn, 6500);
+  if (!data) return { provider: 'wikimedia-commons', ok: false, images: [] };
+
+  const pages = Object.values(data.query?.pages || {}).sort(
+    (a, b) => (a.index ?? 999) - (b.index ?? 999)
+  );
+  const images: WebImageResult[] = [];
+  for (const page of pages) {
+    if (images.length >= limit) break;
+    const info = page.imageinfo?.[0];
+    if (!info) continue;
+    if (!normalizeSafeImageMime(info.mime)) continue;
+    const rawImage =
+      (info.width && info.width > 1600 && info.thumburl ? info.thumburl : info.url) || info.thumburl;
+    if (!rawImage) continue;
+    const safeImg = resolveSafeHttpUrl(rawImage);
+    if (!safeImg || isLikelyUnsafeOrNonRasterImageUrl(safeImg)) continue;
+    const w = rawImage === info.thumburl ? info.thumbwidth || info.width : info.width;
+    const h = rawImage === info.thumburl ? info.thumbheight || info.height : info.height;
+    if ((w && w < 180) || (h && h < 120)) continue;
+
+    const cleanTitle = sanitizeMarkdownAlt(
+      cleanCommonsFileTitle(page.title || ''),
+      deriveImageTitleFromUrl(safeImg)
+    );
+    const artist = stripTags(info.extmetadata?.Artist?.value || '').slice(0, 60);
+    const license = stripTags(info.extmetadata?.LicenseShortName?.value || '').slice(0, 40);
+    const attribution = [artist, license].filter(Boolean).join(' · ') || 'Wikimedia Commons';
+
+    images.push({
+      title: cleanTitle,
+      imageUrl: safeImg,
+      thumbnailUrl: info.thumburl ? resolveSafeHttpUrl(info.thumburl) || safeImg : safeImg,
+      sourceUrl: resolveSafeHttpUrl(info.descriptionurl || '') || safeImg,
+      width: w,
+      height: h,
+      attribution,
+      provider: 'wikimedia-commons',
+    });
+  }
+  return { provider: 'wikimedia-commons', ok: true, images };
+}
+
+async function searchOpenverseImages(
+  encoded: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ImageProviderBucket> {
+  const url = `https://api.openverse.org/v1/images/?q=${encoded}&page_size=${Math.min(
+    10,
+    limit + 2
+  )}&mature=false`;
+  const data = await fetchApiJson<{
+    results?: Array<{
+      title?: string;
+      url?: string;
+      thumbnail?: string;
+      foreign_landing_url?: string;
+      width?: number;
+      height?: number;
+      creator?: string;
+      license?: string;
+      source?: string;
+    }>;
+  }>(url, fetchFn, 5000);
+  if (!data) return { provider: 'openverse', ok: false, images: [] };
+
+  const images: WebImageResult[] = [];
+  for (const item of data.results || []) {
+    if (images.length >= limit) break;
+    const safeImg = resolveSafeHttpUrl(item.url || '');
+    if (!safeImg || isLikelyUnsafeOrNonRasterImageUrl(safeImg)) continue;
+    if ((item.width && item.width < 180) || (item.height && item.height < 120)) continue;
+
+    const title = sanitizeMarkdownAlt(item.title, deriveImageTitleFromUrl(safeImg));
+    const attribution =
+      [item.creator, item.license ? item.license.toUpperCase() : '', item.source]
+        .filter(Boolean)
+        .join(' · ') || 'Openverse';
+    images.push({
+      title,
+      imageUrl: safeImg,
+      thumbnailUrl: item.thumbnail ? resolveSafeHttpUrl(item.thumbnail) || safeImg : safeImg,
+      sourceUrl: resolveSafeHttpUrl(item.foreign_landing_url || '') || safeImg,
+      width: item.width,
+      height: item.height,
+      attribution,
+      provider: 'openverse',
+    });
+  }
+  return { provider: 'openverse', ok: true, images };
+}
+
+export function interleaveImageResults(
+  buckets: Array<{ provider: string; images: WebImageResult[] }>,
+  limit: number
+): { images: WebImageResult[]; providers: string[] } {
+  const nonEmpty = buckets.filter((b) => b.images.length > 0);
+  const seenUrls = new Set<string>();
+  const merged: WebImageResult[] = [];
+  const usedProviders = new Set<string>();
+  const cursors = nonEmpty.map(() => 0);
+
+  let progressed = true;
+  while (merged.length < limit && progressed) {
+    progressed = false;
+    for (let i = 0; i < nonEmpty.length && merged.length < limit; i++) {
+      const bucket = nonEmpty[i];
+      while (cursors[i] < bucket.images.length) {
+        const candidate = bucket.images[cursors[i]++];
+        const normKey = candidate.imageUrl.replace(/#.*$/, '').toLowerCase();
+        if (seenUrls.has(normKey)) continue;
+        seenUrls.add(normKey);
+        merged.push(candidate);
+        usedProviders.add(bucket.provider);
+        progressed = true;
+        break;
+      }
+    }
+  }
+
+  return { images: merged, providers: Array.from(usedProviders) };
+}
+
+export async function searchWebImagesFree(
+  rawQuery: string,
+  maxResults = 6,
+  fetchFn: typeof fetch = fetch
+): Promise<WebImageSearchResponse> {
+  const query = rawQuery.trim();
+  const limit = Math.max(1, Math.min(10, Number(maxResults || 6)));
+  if (!query) {
+    return { ok: false, query: '', images: [], error: 'Image search query is required.' };
+  }
+
+  const encoded = encodeURIComponent(query);
+  const buckets = await Promise.all([
+    searchWikipediaPageImages(encoded, limit, fetchFn),
+    searchWikimediaCommonsImages(encoded, limit, fetchFn),
+    searchOpenverseImages(encoded, limit, fetchFn),
+  ]);
+
+  const anySucceeded = buckets.some((b) => b.ok);
+  const { images, providers } = interleaveImageResults(buckets, limit);
+
+  if (images.length > 0) {
+    return {
+      ok: true,
+      query,
+      provider: providers.join('+'),
+      images,
+    };
+  }
+
+  if (anySucceeded) {
+    return {
+      ok: true,
+      query,
+      provider: 'web-images',
+      images: [],
+    };
+  }
+
+  return {
+    ok: false,
+    query,
+    images: [],
+    error: 'Image search providers are unreachable offline or temporarily unavailable.',
   };
 }

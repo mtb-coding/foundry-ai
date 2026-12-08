@@ -121,6 +121,16 @@ function summarizeStepArgs(step: AgentToolStep): string {
     const target = typeof args.target === 'string' ? args.target.trim() : '';
     return target ? `/${target.replace(/^\/+/, '')}` : '';
   }
+  if (step.name === 'write_artifact') {
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    const artId =
+      typeof args.id === 'string' && args.id.trim()
+        ? args.id.trim()
+        : typeof args.artifact === 'string' && args.artifact.trim()
+        ? args.artifact.trim()
+        : '';
+    return title || (artId ? `artifact:${artId}` : 'artifact');
+  }
   if (step.name === 'read_artifact' || step.name === 'patch_artifact') {
     const artId =
       typeof args.id === 'string' && args.id.trim()
@@ -939,7 +949,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     className="flex items-center gap-3 min-w-0 flex-1 text-left"
                   >
                     <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1B202C] border border-slate-200 dark:border-slate-700/80 flex items-center justify-center shrink-0">
-                      {art.type === 'latex' || art.type === 'document' || art.type === 'markdown' ? (
+                      {art.isStreaming ? (
+                        <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />
+                      ) : art.type === 'latex' || art.type === 'document' || art.type === 'markdown' ? (
                         <FileText className="w-4 h-4 text-blue-500" />
                       ) : (
                         <Layers className="w-4 h-4 text-blue-500" />
@@ -957,10 +969,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             ? 'LaTeX Document'
                             : art.type === 'document'
                             ? 'Printable Document'
+                            : art.type === 'code' && art.language
+                            ? art.language.toLowerCase() === 'python'
+                              ? 'Python 3'
+                              : `${art.language.toUpperCase()} Code`
                             : art.type.toUpperCase()}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{art.isStreaming ? 'Streaming...' : `${lineCount} lines`}</span>
+                        <span className={art.isStreaming ? 'text-blue-500' : ''}>
+                          {art.isStreaming
+                            ? `Writing (${lineCount} ${lineCount === 1 ? 'line' : 'lines'})...`
+                            : `${lineCount} lines`}
+                        </span>
                       </div>
                     </div>
                   </button>
@@ -1327,12 +1347,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         })}
 
         {isStreaming &&
-          parsed.segments.length === 0 &&
-          !thinkingText &&
+          !isThinkingNow &&
+          !parsed.segments.some(
+            (seg) =>
+              (seg.kind === 'artifact' && seg.artifact.isStreaming) ||
+              (seg.kind === 'file' && seg.file.isStreaming) ||
+              (seg.kind === 'patch' && seg.patch.isStreaming) ||
+              (seg.kind === 'memory' && seg.memory.isStreaming)
+          ) &&
           !allSteps.some((s) => s.status === 'running' || s.status === 'awaiting_approval') && (
             <LiveStreamStatus
               label={
-                allSteps.length > 0
+                allSteps.length > 0 || parsed.segments.length > 0 || Boolean(thinkingText)
                   ? 'Agent working on next step (preparing tool call or edits)...'
                   : 'Waiting for model response or tool call...'
               }

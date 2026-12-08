@@ -442,9 +442,146 @@ def _resolve_safe_http_url(href: str, base_url: str | None = None) -> str | None
         return None
 
 
-def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tuple[str, str]:
+WEB_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+SAFE_RASTER_IMAGE_MIMES = frozenset(
+    {
+        "image/jpeg",
+        "image/jpg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "image/bmp",
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+    }
+)
+
+
+def normalize_safe_image_mime(raw_content_type: str | None) -> str | None:
+    mime = (raw_content_type or "").lower().split(";")[0].strip()
+    if mime not in SAFE_RASTER_IMAGE_MIMES:
+        return None
+    return "image/jpeg" if mime == "image/jpg" else mime
+
+
+def _sanitize_markdown_alt(raw: str | None, fallback: str = "Web image") -> str:
+    cleaned = html_mod.unescape(raw or "")
+    cleaned = re.sub(r"[\r\n\t]+", " ", cleaned)
+    cleaned = re.sub(r"[\[\]()]", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return (cleaned or fallback)[:140]
+
+
+def _derive_image_title_from_url(raw_url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(raw_url)
+        parts = [p for p in parsed.path.split("/") if p]
+        segment = urllib.parse.unquote(parts[-1]) if parts else ""
+        stem = re.sub(r"\.[a-z0-9]{2,5}$", "", segment, flags=re.I)
+        stem = re.sub(r"[_+-]+", " ", stem).strip()
+        if len(stem) >= 2:
+            return _sanitize_markdown_alt(stem, parsed.hostname or "Web image")
+        return parsed.hostname or "Web image"
+    except Exception:
+        return "Web image"
+
+
+def _is_likely_unsafe_or_non_raster_image_url(url: str) -> bool:
+    path_part = re.split(r"[?#]", url.lower(), maxsplit=1)[0]
+    return bool(re.search(r"\.(?:svg|svgz|tif|tiff|pdf|ogg|ogv|webm|mp4|mp3|wav|ico)$", path_part, flags=re.I))
+
+
+def _is_likely_decorative_or_tracking_image(
+    url: str, width_attr: str | None = None, height_attr: str | None = None
+) -> bool:
+    if _is_likely_unsafe_or_non_raster_image_url(url):
+        return True
+    if re.search(
+        r"(?:1x1|spacer|pixel|beacon|blank\.gif|transparent\.gif|doubleclick\.net|googlesyndication|facebook\.com/tr|analytics|tracking|gravatar\.com/avatar|emoji|twemoji|s\.w\.org/images/core/emoji)",
+        url,
+        flags=re.I,
+    ):
+        return True
+    for dim in (width_attr, height_attr):
+        if dim:
+            m = re.match(r"^(\d+(?:\.\d+)?)(?:px)?$", dim.strip(), flags=re.I)
+            if m and float(m.group(1)) < 48:
+                return True
+    return False
+
+
+def _extract_attr_value(attrs: str, name: str) -> str | None:
+    m = re.search(
+        rf'(?:^|\s){re.escape(name)}\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))',
+        attrs,
+        flags=re.I,
+    )
+    if not m:
+        return None
+    val = m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))
+    return html_mod.unescape(val or "").strip()
+
+
+def _pick_url_from_srcset(srcset: str | None, source_url: str | None = None) -> str | None:
+    if not srcset:
+        return None
+    candidates: list[tuple[float, str]] = []
+    for part in srcset.split(","):
+        tokens = part.strip().split()
+        if not tokens:
+            continue
+        raw = tokens[0]
+        descriptor = tokens[1] if len(tokens) > 1 else ""
+        w_match = re.match(r"^(\d+)w$", descriptor, flags=re.I)
+        d_match = re.match(r"^(\d+(?:\.\d+)?)x$", descriptor, flags=re.I)
+        score = float(w_match.group(1)) if w_match else (float(d_match.group(1)) * 600.0 if d_match else 400.0)
+        candidates.append((abs(score - 1000.0), raw))
+    candidates.sort(key=lambda item: item[0])
+    for _dist, raw in candidates:
+        resolved = _resolve_safe_http_url(raw, source_url)
+        if resolved and not _is_likely_unsafe_or_non_raster_image_url(resolved):
+            return resolved
+    return None
+
+
+def _extract_best_img_src(attrs: str, source_url: str | None = None) -> str | None:
+    for attr in ("data-src", "data-original", "data-lazy-src", "src"):
+        val = _extract_attr_value(attrs, attr)
+        if not val or re.match(r"^data:", val, flags=re.I):
+            continue
+        resolved = _resolve_safe_http_url(val, source_url)
+        if resolved and not _is_likely_unsafe_or_non_raster_image_url(resolved):
+            return resolved
+    srcset = _extract_attr_value(attrs, "data-srcset") or _extract_attr_value(attrs, "srcset")
+    return _pick_url_from_srcset(srcset, source_url)
+
+
+def _extract_og_image(raw_html: str, source_url: str | None = None) -> dict[str, str] | None:
+    for match in re.finditer(r"<meta\b([^>]+)>", raw_html, flags=re.I):
+        attrs = match.group(1) or ""
+        prop = (_extract_attr_value(attrs, "property") or _extract_attr_value(attrs, "name") or "").lower()
+        if prop in ("og:image", "og:image:secure_url", "twitter:image"):
+            content = _extract_attr_value(attrs, "content")
+            if not content:
+                continue
+            resolved = _resolve_safe_http_url(content, source_url)
+            if resolved and not _is_likely_decorative_or_tracking_image(resolved):
+                return {"url": resolved, "alt": _derive_image_title_from_url(resolved)}
+    return None
+
+
+def _looks_like_html_or_svg_payload(data: bytes) -> bool:
+    head = data[:512].decode("utf-8", errors="ignore").lstrip().lower()
+    return head.startswith(("<svg", "<?xml", "<!doctype", "<html", "<script"))
+
+
+def html_to_clean_markdown_with_images(
+    raw_html: str, source_url: str | None = None
+) -> tuple[str, str, list[dict[str, str]]]:
     title_match = re.search(r"<title[^>]*>([\s\S]*?)</title>", raw_html, flags=re.I)
     title = _strip_html_tags(title_match.group(1)) if title_match else ""
+    og_image = _extract_og_image(raw_html, source_url)
 
     working = raw_html
     body_match = re.search(r"<body[^>]*>([\s\S]*?)</body>", raw_html, flags=re.I)
@@ -474,11 +611,38 @@ def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tupl
         code_blocks.append(f"```{lang}\n{code_text}\n```")
         return f"\n\n{token}\n\n"
 
+    extracted_images: list[dict[str, str]] = []
+    seen_img_urls: set[str] = set()
+    image_blocks: list[str] = []
+
+    def _stash_image(match: re.Match[str]) -> str:
+        if len(extracted_images) >= 10:
+            return ""
+        attrs = match.group(1) or ""
+        resolved = _extract_best_img_src(attrs, source_url)
+        if not resolved:
+            return ""
+        width_attr = _extract_attr_value(attrs, "width")
+        height_attr = _extract_attr_value(attrs, "height")
+        if _is_likely_decorative_or_tracking_image(resolved, width_attr, height_attr):
+            return ""
+        dedupe_key = resolved.split("#", 1)[0]
+        if dedupe_key in seen_img_urls:
+            return ""
+        seen_img_urls.add(dedupe_key)
+        raw_alt = _extract_attr_value(attrs, "alt") or _extract_attr_value(attrs, "title") or ""
+        alt = _sanitize_markdown_alt(raw_alt, _derive_image_title_from_url(resolved))
+        extracted_images.append({"url": resolved, "alt": alt})
+        token = f"__FOUNDRY_IMG_BLOCK_{len(image_blocks)}__"
+        image_blocks.append(f"![{alt}]({resolved})")
+        return f"\n\n{token}\n\n"
+
     def _replace_inline_code(match: re.Match[str]) -> str:
         txt = _strip_html_tags(match.group(1)).replace("`", "'")
         return f"`{txt}`" if txt else ""
 
     working = re.sub(r"<pre\b[^>]*>([\s\S]*?)</pre>", _stash_code, working, flags=re.I)
+    working = re.sub(r"<img\b([^>]*?)/?>", _stash_image, working, flags=re.I)
     working = re.sub(r"<code\b[^>]*>([\s\S]*?)</code>", _replace_inline_code, working, flags=re.I)
 
     for level in range(1, 7):
@@ -491,11 +655,14 @@ def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tupl
         )
 
     def _replace_link(match: re.Match[str]) -> str:
-        label = _strip_html_tags(match.group(2))
+        inner = match.group(2)
+        img_tokens = re.findall(r"__FOUNDRY_IMG_BLOCK_\d+__", inner)
+        label = _strip_html_tags(re.sub(r"__FOUNDRY_IMG_BLOCK_\d+__", "", inner))
+        img_part = f"\n\n{'\n\n'.join(img_tokens)}\n\n" if img_tokens else ""
         if not label:
-            return ""
+            return img_part
         resolved = _resolve_safe_http_url(match.group(1), source_url)
-        return f"[{label}]({resolved})" if resolved else label
+        return f"{img_part}[{label}]({resolved})" if resolved else f"{img_part}{label}"
 
     working = re.sub(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>([\s\S]*?)</a>', _replace_link, working, flags=re.I)
     working = re.sub(
@@ -519,7 +686,7 @@ def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tupl
     )
     working = re.sub(r"<hr\b[^>]*/?>", "\n\n---\n\n", working, flags=re.I)
     working = re.sub(r"<br\b[^>]*/?>", "\n", working, flags=re.I)
-    working = re.sub(r"</(?:p|div|section|header|ul|ol|table|dl|dt|dd)>", "\n\n", working, flags=re.I)
+    working = re.sub(r"</(?:p|div|section|header|ul|ol|table|dl|dt|dd|figure|figcaption)>", "\n\n", working, flags=re.I)
     working = re.sub(r"<[^>]+>", "", working)
     working = html_mod.unescape(working).replace("\r\n", "\n")
 
@@ -528,9 +695,24 @@ def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tupl
 
     for idx, block in enumerate(code_blocks):
         working = working.replace(f"__FOUNDRY_CODE_BLOCK_{idx}__", block)
+    for idx, img_md in enumerate(image_blocks):
+        working = working.replace(f"__FOUNDRY_IMG_BLOCK_{idx}__", img_md)
+
+    if not extracted_images and og_image:
+        extracted_images.append(
+            {
+                "url": og_image["url"],
+                "alt": _sanitize_markdown_alt(title or og_image["alt"], "Page preview image"),
+            }
+        )
 
     final_md = f"# {title}\n\n{working}" if title and not working.startswith("#") else working
-    return title, re.sub(r"\n{3,}", "\n\n", final_md).strip()
+    return title, re.sub(r"\n{3,}", "\n\n", final_md).strip(), extracted_images
+
+
+def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tuple[str, str]:
+    title, markdown, _images = html_to_clean_markdown_with_images(raw_html, source_url)
+    return title, markdown
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -560,6 +742,22 @@ def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
             with opener.open(req, timeout=10.0) as res:
                 content_type = (res.headers.get("Content-Type") or "text/plain").lower()
                 mime_type = content_type.split(";")[0].strip()
+
+                safe_img_mime = normalize_safe_image_mime(mime_type)
+                if safe_img_mime:
+                    img_title = _derive_image_title_from_url(validated_or_err)
+                    return {
+                        "ok": True,
+                        "url": raw_url,
+                        "finalUrl": validated_or_err,
+                        "title": img_title,
+                        "contentType": safe_img_mime,
+                        "isImage": True,
+                        "markdown": f"![{img_title}]({validated_or_err})\n\nDirect web image ({safe_img_mime}).",
+                        "images": [{"url": validated_or_err, "alt": img_title}],
+                        "truncated": False,
+                    }
+
                 if re.match(r"^(?:image|audio|video|font)/", mime_type) or re.match(
                     r"^application/(?:octet-stream|pdf|zip|gzip|x-tar|wasm|vnd\.)", mime_type
                 ):
@@ -567,14 +765,15 @@ def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
                         "ok": False,
                         "url": raw_url,
                         "finalUrl": validated_or_err,
-                        "error": f"Unsupported binary content type ({mime_type}). Only HTML, Markdown, JSON, and plain text pages can be fetched.",
+                        "error": f"Unsupported binary content type ({mime_type}). Only HTML, Markdown, JSON, plain text, and raster image URLs can be fetched.",
                     }
                 raw_bytes = res.read(WEB_MAX_BYTES + 1)
                 body_truncated = len(raw_bytes) > WEB_MAX_BYTES
                 text = raw_bytes[:WEB_MAX_BYTES].decode("utf-8", errors="replace")
                 title = ""
+                extracted_images: list[dict[str, str]] = []
                 if "text/html" in content_type or "application/xhtml" in content_type:
-                    title, markdown = html_to_clean_markdown(text, validated_or_err)
+                    title, markdown, extracted_images = html_to_clean_markdown_with_images(text, validated_or_err)
                 elif "application/json" in content_type:
                     try:
                         markdown = f"```json\n{json.dumps(json.loads(text), indent=2)}\n```"
@@ -586,7 +785,7 @@ def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
                 char_truncated = len(markdown) > limit
                 clipped = f"{markdown[:limit]}\n\n...[truncated at {limit} chars]" if char_truncated else markdown
                 host = urllib.parse.urlparse(validated_or_err).hostname or validated_or_err
-                return {
+                result_payload: dict[str, object] = {
                     "ok": True,
                     "url": raw_url,
                     "finalUrl": validated_or_err,
@@ -595,6 +794,9 @@ def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
                     "markdown": clipped,
                     "truncated": body_truncated or char_truncated,
                 }
+                if extracted_images:
+                    result_payload["images"] = extracted_images
+                return result_payload
         except urllib.error.HTTPError as err:
             if 300 <= err.code < 400:
                 location = err.headers.get("Location")
@@ -1176,6 +1378,273 @@ def search_web_free(
     }
 
 
+def fetch_public_web_image(raw_url: str, max_bytes: int = WEB_IMAGE_MAX_BYTES) -> dict:
+    limit = max(64 * 1024, min(WEB_IMAGE_MAX_BYTES, int(max_bytes or WEB_IMAGE_MAX_BYTES)))
+    current_url = (raw_url or "").strip()
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+
+    for _ in range(WEB_MAX_REDIRECTS + 1):
+        ok, validated_or_err = validate_public_fetch_url(current_url)
+        if not ok:
+            return {"ok": False, "status": 400, "error": validated_or_err}
+
+        req = urllib.request.Request(
+            validated_or_err,
+            headers={
+                "User-Agent": WEB_API_USER_AGENT,
+                "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
+            },
+            method="GET",
+        )
+        try:
+            with opener.open(req, timeout=10.0) as res:
+                ct_header = res.headers.get("Content-Type") or ""
+                safe_mime = normalize_safe_image_mime(ct_header)
+                if not safe_mime:
+                    reported = ct_header.split(";")[0].strip() or "unknown"
+                    return {
+                        "ok": False,
+                        "status": 415,
+                        "error": f"Unsupported or unsafe image type ({reported}). Only raster images are allowed.",
+                    }
+                cl_raw = res.headers.get("Content-Length")
+                if cl_raw and cl_raw.isdigit() and int(cl_raw) > limit:
+                    return {"ok": False, "status": 413, "error": f"Image exceeds maximum size of {round(limit / (1024 * 1024))} MB."}
+
+                data = res.read(limit + 1)
+                if len(data) > limit:
+                    return {"ok": False, "status": 413, "error": f"Image exceeds maximum size of {round(limit / (1024 * 1024))} MB."}
+                if not data:
+                    return {"ok": False, "status": 502, "error": "Empty image response."}
+                if _looks_like_html_or_svg_payload(data):
+                    return {"ok": False, "status": 415, "error": "Upstream response did not contain safe raster image data."}
+
+                return {
+                    "ok": True,
+                    "finalUrl": validated_or_err,
+                    "contentType": safe_mime,
+                    "bytes": data,
+                }
+        except urllib.error.HTTPError as err:
+            if 300 <= err.code < 400:
+                location = err.headers.get("Location")
+                if not location:
+                    return {"ok": False, "status": 502, "error": f"Redirect ({err.code}) missing Location header."}
+                current_url = urllib.parse.urljoin(validated_or_err, location)
+                continue
+            return {"ok": False, "status": 502, "error": f"Image server returned HTTP {err.code}."}
+        except Exception as err:
+            return {"ok": False, "status": 502, "error": str(err) or "Failed to fetch web image."}
+
+    return {"ok": False, "status": 502, "error": "Too many redirects."}
+
+
+def _clean_commons_file_title(raw_title: str) -> str:
+    cleaned = re.sub(r"^File:", "", raw_title or "", flags=re.I)
+    cleaned = re.sub(r"\.[a-z0-9]{2,5}$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"[_]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _search_wikipedia_page_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    url = (
+        f"https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={encoded}"
+        f"&gsrlimit={min(10, limit + 4)}&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1200&inprop=url&format=json"
+    )
+    data = _fetch_api_json(url, timeout=6.0)
+    if not isinstance(data, dict):
+        return ("wikipedia-images", False, [])
+    pages_dict = (data.get("query") or {}).get("pages") or {}
+    pages = sorted(pages_dict.values(), key=lambda p: p.get("index", 999))
+    images: list[dict] = []
+    for page in pages:
+        if len(images) >= limit:
+            break
+        thumb = page.get("thumbnail") or {}
+        orig = page.get("original") or {}
+        thumb_src = thumb.get("source")
+        orig_src = orig.get("source")
+        chosen = (
+            thumb_src
+            if thumb_src and not _is_likely_unsafe_or_non_raster_image_url(thumb_src)
+            else (orig_src if orig_src and not _is_likely_unsafe_or_non_raster_image_url(orig_src) else None)
+        )
+        if not chosen:
+            continue
+        safe_img = _resolve_safe_http_url(chosen)
+        if not safe_img:
+            continue
+        w = thumb.get("width") if chosen == thumb_src else orig.get("width")
+        h = thumb.get("height") if chosen == thumb_src else orig.get("height")
+        if (w and w < 120) or (h and h < 90):
+            continue
+        title = _sanitize_markdown_alt(page.get("title"), _derive_image_title_from_url(safe_img))
+        source_url = _resolve_safe_http_url(page.get("fullurl") or "") or (
+            f"https://en.wikipedia.org/wiki/{urllib.parse.quote((page.get('title') or '').replace(' ', '_'))}"
+        )
+        images.append(
+            {
+                "title": title,
+                "imageUrl": safe_img,
+                "thumbnailUrl": _resolve_safe_http_url(thumb_src or "") or safe_img,
+                "sourceUrl": source_url,
+                "width": w,
+                "height": h,
+                "attribution": "Wikipedia",
+                "provider": "wikipedia-images",
+            }
+        )
+    return ("wikipedia-images", True, images)
+
+
+def _search_wikimedia_commons_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    url = (
+        f"https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch={encoded}"
+        f"&gsrlimit={min(12, limit + 6)}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=1200&format=json"
+    )
+    data = _fetch_api_json(url, timeout=6.5)
+    if not isinstance(data, dict):
+        return ("wikimedia-commons", False, [])
+    pages_dict = (data.get("query") or {}).get("pages") or {}
+    pages = sorted(pages_dict.values(), key=lambda p: p.get("index", 999))
+    images: list[dict] = []
+    for page in pages:
+        if len(images) >= limit:
+            break
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0] or {}
+        if not normalize_safe_image_mime(info.get("mime")):
+            continue
+        raw_img = (
+            info.get("thumburl")
+            if (info.get("width") and info.get("width") > 1600 and info.get("thumburl"))
+            else info.get("url")
+        ) or info.get("thumburl")
+        if not raw_img:
+            continue
+        safe_img = _resolve_safe_http_url(raw_img)
+        if not safe_img or _is_likely_unsafe_or_non_raster_image_url(safe_img):
+            continue
+        use_thumb = raw_img == info.get("thumburl")
+        w = info.get("thumbwidth") or info.get("width") if use_thumb else info.get("width")
+        h = info.get("thumbheight") or info.get("height") if use_thumb else info.get("height")
+        if (w and w < 180) or (h and h < 120):
+            continue
+        title = _sanitize_markdown_alt(_clean_commons_file_title(page.get("title") or ""), _derive_image_title_from_url(safe_img))
+        meta = info.get("extmetadata") or {}
+        artist = _strip_html_tags((meta.get("Artist") or {}).get("value") or "")[:60]
+        lic = _strip_html_tags((meta.get("LicenseShortName") or {}).get("value") or "")[:40]
+        attribution = " · ".join(p for p in (artist, lic) if p) or "Wikimedia Commons"
+        images.append(
+            {
+                "title": title,
+                "imageUrl": safe_img,
+                "thumbnailUrl": _resolve_safe_http_url(info.get("thumburl") or "") or safe_img,
+                "sourceUrl": _resolve_safe_http_url(info.get("descriptionurl") or "") or safe_img,
+                "width": w,
+                "height": h,
+                "attribution": attribution,
+                "provider": "wikimedia-commons",
+            }
+        )
+    return ("wikimedia-commons", True, images)
+
+
+def _search_openverse_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    url = f"https://api.openverse.org/v1/images/?q={encoded}&page_size={min(10, limit + 2)}&mature=false"
+    data = _fetch_api_json(url, timeout=5.0)
+    if not isinstance(data, dict):
+        return ("openverse", False, [])
+    images: list[dict] = []
+    for item in data.get("results") or []:
+        if len(images) >= limit:
+            break
+        safe_img = _resolve_safe_http_url(item.get("url") or "")
+        if not safe_img or _is_likely_unsafe_or_non_raster_image_url(safe_img):
+            continue
+        w = item.get("width")
+        h = item.get("height")
+        if (w and w < 180) or (h and h < 120):
+            continue
+        title = _sanitize_markdown_alt(item.get("title"), _derive_image_title_from_url(safe_img))
+        lic = (item.get("license") or "").upper()
+        attribution = " · ".join(p for p in (item.get("creator") or "", lic, item.get("source") or "") if p) or "Openverse"
+        images.append(
+            {
+                "title": title,
+                "imageUrl": safe_img,
+                "thumbnailUrl": _resolve_safe_http_url(item.get("thumbnail") or "") or safe_img,
+                "sourceUrl": _resolve_safe_http_url(item.get("foreign_landing_url") or "") or safe_img,
+                "width": w,
+                "height": h,
+                "attribution": attribution,
+                "provider": "openverse",
+            }
+        )
+    return ("openverse", True, images)
+
+
+def interleave_image_results(
+    buckets: list[tuple[str, list[dict]]], limit: int
+) -> tuple[list[dict], list[str]]:
+    non_empty = [(name, items) for name, items in buckets if items]
+    seen: set[str] = set()
+    merged: list[dict] = []
+    providers: list[str] = []
+    cursors = [0] * len(non_empty)
+
+    progressed = True
+    while len(merged) < limit and progressed:
+        progressed = False
+        for i, (name, items) in enumerate(non_empty):
+            if len(merged) >= limit:
+                break
+            while cursors[i] < len(items):
+                candidate = items[cursors[i]]
+                cursors[i] += 1
+                key = str(candidate.get("imageUrl") or "").split("#", 1)[0].lower()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                merged.append(candidate)
+                if name not in providers:
+                    providers.append(name)
+                progressed = True
+                break
+    return merged, providers
+
+
+def search_web_images_free(raw_query: str, max_results: int = 6) -> dict:
+    query = (raw_query or "").strip()
+    limit = max(1, min(10, int(max_results or 6)))
+    if not query:
+        return {"ok": False, "query": "", "images": [], "error": "Image search query is required."}
+
+    encoded = urllib.parse.quote(query)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = [
+            executor.submit(_search_wikipedia_page_images, encoded, limit),
+            executor.submit(_search_wikimedia_commons_images, encoded, limit),
+            executor.submit(_search_openverse_images, encoded, limit),
+        ]
+        outcomes = [f.result() for f in futures]
+
+    any_ok = any(ok for _name, ok, _items in outcomes)
+    images, providers = interleave_image_results([(name, items) for name, _ok, items in outcomes], limit)
+    if images:
+        return {"ok": True, "query": query, "provider": "+".join(providers), "images": images}
+    if any_ok:
+        return {"ok": True, "query": query, "provider": "web-images", "images": []}
+    return {
+        "ok": False,
+        "query": query,
+        "images": [],
+        "error": "Image search providers are unreachable offline or temporarily unavailable.",
+    }
+
+
 LATEX_ENGINES = ("tectonic", "xelatex", "pdflatex", "lualatex")
 MAX_LATEX_SOURCE_BYTES = 512 * 1024
 LATEX_COMPILE_TIMEOUT_SEC = 25
@@ -1417,6 +1886,10 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_web_fetch()
         elif parsed.path == "/api/web/search":
             self._handle_web_search()
+        elif parsed.path == "/api/web/images":
+            self._handle_web_images()
+        elif parsed.path == "/api/web/image":
+            self._handle_web_image()
         elif parsed.path == "/api/latex/compile":
             self._handle_latex_compile()
         else:
@@ -1653,14 +2126,30 @@ class FoundryHandler(BaseHTTPRequestHandler):
                         target.write_text(str(content), encoding="utf-8")
             self._run_subprocess(command, tmp_dir)
 
+    @staticmethod
+    def _resolve_python3_command(command: str) -> str:
+        stripped = command.lstrip()
+        if not re.match(r"^python3(?:\s|$)", stripped, re.IGNORECASE):
+            return command
+        py3_path = shutil.which("python3")
+        is_windows_stub = (
+            os.name == "nt"
+            and (not py3_path or "windowsapps" in py3_path.lower())
+        )
+        if not py3_path or is_windows_stub:
+            exe = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+            return re.sub(r"^python3(?=\s|$)", lambda _m: exe, stripped, count=1, flags=re.IGNORECASE)
+        return command
+
     def _run_subprocess(self, command: str, cwd: str) -> None:
         try:
+            resolved_command = self._resolve_python3_command(command)
             extra_kwargs: dict[str, object] = {}
             create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if os.name == "nt" and create_no_window:
                 extra_kwargs["creationflags"] = create_no_window
             proc = subprocess.run(
-                command,
+                resolved_command,
                 cwd=cwd,
                 shell=True,
                 stdin=subprocess.DEVNULL,
@@ -1703,6 +2192,36 @@ class FoundryHandler(BaseHTTPRequestHandler):
         recency = raw_recency if raw_recency in _DDG_RECENCY_MAP else None
         result = search_web_free(query, max_results, topic=topic, recency=recency)
         self._send_json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_GATEWAY, result)
+
+    def _handle_web_images(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        query = str(data.get("query") or "").strip()
+        max_results = int(data.get("maxResults") or 6)
+        result = search_web_images_free(query, max_results)
+        self._send_json(HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_GATEWAY, result)
+
+    def _handle_web_image(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        raw_url = str(data.get("url") or "").strip()
+        if not raw_url:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Image URL is required."})
+            return
+        result = fetch_public_web_image(raw_url)
+        if not result.get("ok"):
+            self._send_json(int(result.get("status") or 502), {"ok": False, "error": result.get("error") or "Image fetch failed."})
+            return
+        img_bytes = result["bytes"]
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", str(result["contentType"]))
+        self.send_header("Content-Length", str(len(img_bytes)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=300")
+        self.end_headers()
+        self.wfile.write(img_bytes)
 
     def _handle_latex_compile(self) -> None:
         data = self._read_json_body()

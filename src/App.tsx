@@ -46,7 +46,7 @@ import type {
   UploadedAttachment,
   WorkspaceFile,
 } from './types/harness';
-import { inferLanguageFromPath, parseAssistantResponse } from './utils/harnessParser';
+import { getExtensionForArtifact, inferLanguageFromPath, parseAssistantResponse } from './utils/harnessParser';
 import { normalizeFilePath } from './utils/workspaceTree';
 import {
   checkOllamaHealth,
@@ -1664,6 +1664,8 @@ export default function App() {
     }
   }, [activeModel, compacting, isStreaming, settings, updateActiveSession]);
 
+  const pendingDiskWritesRef = useRef<Set<Promise<unknown>>>(new Set());
+
   const handleUpsertFile = useCallback(
     (rawPath: string, content: string, createdBy: WorkspaceFile['createdBy'] = 'user') => {
       const path = normalizeFilePath(rawPath);
@@ -1682,7 +1684,12 @@ export default function App() {
               : prev?.previousContent,
         };
         if (sess.diskRoot && createdBy !== 'disk') {
-          writeDiskFile(sess.diskRoot, path, content).catch(() => {});
+          const writePromise = writeDiskFile(sess.diskRoot, path, content)
+            .catch(() => {})
+            .finally(() => {
+              pendingDiskWritesRef.current.delete(writePromise);
+            });
+          pendingDiskWritesRef.current.add(writePromise);
         }
         return {
           ...sess,
@@ -2595,7 +2602,12 @@ export default function App() {
               handleUpsertFile(path, content, 'model');
             },
             onPatchArtifact: handlePatchArtifactTool,
-            execCommand: execWorkspaceCommand,
+            execCommand: async (command, wsFiles, diskRoot) => {
+              if (pendingDiskWritesRef.current.size > 0) {
+                await Promise.allSettled(Array.from(pendingDiskWritesRef.current));
+              }
+              return execWorkspaceCommand(command, wsFiles, diskRoot);
+            },
             requestPatchApproval: (_targetLabel, stepId) =>
               new Promise<boolean>((resolve) => {
                 pendingCommandApprovalsRef.current[stepId] = resolve;
@@ -3180,24 +3192,9 @@ export default function App() {
   };
 
   const handleSaveArtifactToWorkspace = (art: ParsedArtifact) => {
-    const ext =
-      art.type === 'react'
-        ? 'tsx'
-        : art.type === 'html'
-        ? 'html'
-        : art.type === 'svg'
-        ? 'svg'
-        : art.type === 'mermaid'
-        ? 'mmd'
-        : art.type === 'latex'
-        ? 'tex'
-        : art.type === 'markdown'
-        ? 'md'
-        : art.type === 'document'
-        ? isHtmlDocumentContent(art.content)
-          ? 'html'
-          : 'md'
-        : art.language || 'txt';
+    const ext = getExtensionForArtifact(art, {
+      isHtmlDoc: art.type === 'document' && isHtmlDocumentContent(art.content),
+    });
     const path = `src/artifacts/${art.id}.${ext}`;
     handleUpsertFile(path, art.content, 'model');
     setSelectedFilePath(path);

@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { ChatMessage, InferenceSettings, WorkspaceFile } from '../types/harness';
 import {
   alreadyRanSameVerifyAfterLastEdit,
   buildAutoVerifyFeedbackMessage,
+  checkPythonSyntaxStatic,
+  getAutoVerifyFallbackCommands,
   hasWorkspaceMutationSince,
+  isMissingCommandError,
   resolveAutoVerifyPlan,
   truncateVerifyOutput,
   verifyWorkspaceStatic,
@@ -490,5 +495,183 @@ test('runLiveOllamaAgentLoop auto-verifies <foundry_file> and React <artifact> a
   assert.equal(verifySteps[0].status, 'error');
   assert.equal(verifySteps[1].status, 'completed');
   assert.match(result.text, /<span>fixed<\/span>/);
+});
+
+test('checkPythonSyntaxStatic and verifyWorkspaceStatic validate real Python 3 code (including backend.py) with zero false positives and catch real syntax errors', () => {
+  const backendSource = fs.readFileSync(path.resolve('backend.py'), 'utf-8');
+  assert.deepEqual(checkPythonSyntaxStatic(backendSource, 'backend.py'), []);
+
+  // Python 3.12+ nested quotes inside f-string expressions and raw strings
+  const modernPy = `
+from __future__ import annotations
+data = {"key": "val"}
+msg = f"hello {data["key"]} {{escaped}}"
+raw_pat = r'"(?:[^\\\\"]|\\\\.)*"'
+doc = """multi
+line 'docstring' with (unbalanced in string
+"""
+def add(a: int, b: int) -> int:
+    return (a + b)
+`;
+  assert.deepEqual(checkPythonSyntaxStatic(modernPy, 'modern.py'), []);
+
+  const brokenPy = `def bad(x:\n    return (x + 1\n`;
+  const brokenErrors = checkPythonSyntaxStatic(brokenPy, 'broken.py');
+  assert.ok(brokenErrors.length > 0);
+  assert.match(brokenErrors[0], /Unclosed '\('/);
+
+  const okRes = verifyWorkspaceStatic(
+    {
+      'scripts/main.py': {
+        path: 'scripts/main.py',
+        content: modernPy,
+        language: 'python',
+        updatedAt: 1,
+        createdBy: 'model',
+      },
+    },
+    [
+      {
+        id: 'py-art',
+        title: 'Python Helper',
+        type: 'code',
+        language: 'python',
+        content: 'def square(n: int) -> int:\n    return n * n\n',
+        isStreaming: false,
+      },
+    ]
+  );
+  assert.equal(okRes.exitCode, 0);
+  assert.match(okRes.stdout, /Verified 2 files/);
+
+  assert.deepEqual(
+    resolveAutoVerifyPlan('auto', {}, undefined, [
+      {
+        id: 'py-art',
+        title: 'Python Helper',
+        type: 'code',
+        language: 'python',
+        content: 'print("ok")',
+        isStreaming: false,
+      },
+    ]),
+    { mode: 'static', command: 'static syntax & import check' }
+  );
+});
+
+test('auto-verify falls back cleanly when python3 is missing (Windows) and flushes files before diskRoot exec', async () => {
+  assert.equal(isMissingCommandError(9009, '', "'python3' is not recognized as an internal or external command"), true);
+  assert.equal(isMissingCommandError(127, '', '/bin/sh: 1: python3: not found'), true);
+  assert.equal(isMissingCommandError(1, '', 'Python was not found; run without arguments to install'), true);
+  assert.equal(isMissingCommandError(1, '', 'SyntaxError: invalid syntax'), false);
+
+  const pyFiles: Record<string, WorkspaceFile> = {
+    'src/calc.py': {
+      path: 'src/calc.py',
+      content: 'def add(a, b):\n    return a + b\n',
+      language: 'python',
+      updatedAt: 1,
+      createdBy: 'model',
+    },
+  };
+  const fallbacks = getAutoVerifyFallbackCommands('python3 -m py_compile src/calc.py', pyFiles);
+  assert.deepEqual(fallbacks, ['python -m py_compile src/calc.py', 'py -3 -m py_compile src/calc.py']);
+
+  // 1) Windows: python3 missing -> transparently retries `python -m py_compile` and succeeds, flushing file before exec
+  const eventOrder: string[] = [];
+  let turn1 = 0;
+  const resWindows = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5-coder:32b',
+    messages: [{ id: 'u-py1', role: 'user', content: 'Write calc.py', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, autoVerifyEnabled: true, autoVerifyCommand: 'auto' },
+    workspaceFiles: {},
+    diskRoot: '/fake/project',
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: (p) => {
+      eventOrder.push(`upsert:${p}`);
+    },
+    execCommand: async (command) => {
+      eventOrder.push(`exec:${command}`);
+      if (command.startsWith('python3 ')) {
+        return { exitCode: 9009, stdout: '', stderr: "'python3' is not recognized as an internal or external command" };
+      }
+      if (command.startsWith('python ')) {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    },
+    streamTurn: async () => {
+      turn1 += 1;
+      return {
+        text: 'Done:\n<foundry_file path="src/calc.py">\ndef add(a: int, b: int) -> int:\n    return a + b\n</foundry_file>',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+  assert.equal(turn1, 1);
+  assert.equal(eventOrder[0], 'upsert:src/calc.py');
+  assert.equal(eventOrder[1], 'exec:python3 -m py_compile src/calc.py');
+  assert.equal(eventOrder[2], 'exec:python -m py_compile src/calc.py');
+  const vStepWin = resWindows.steps.find((s) => s.name === 'auto_verify');
+  assert.equal(vStepWin?.status, 'completed');
+  assert.equal(vStepWin?.arguments.command, 'python -m py_compile src/calc.py');
+
+  // 2) No python binary at all on host -> falls back to built-in static checker and passes valid Python without false error
+  let turn2 = 0;
+  const resNoPy = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5-coder:32b',
+    messages: [{ id: 'u-py2', role: 'user', content: 'Write hello.py', createdAt: 2 }],
+    settings: { ...BASE_SETTINGS, autoVerifyEnabled: true, autoVerifyCommand: 'auto' },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({
+      exitCode: 127,
+      stdout: '',
+      stderr: '/bin/sh: 1: command not found',
+    }),
+    streamTurn: async () => {
+      turn2 += 1;
+      return {
+        text: 'Created:\n<foundry_file path="hello.py">\nprint("hello world")\n</foundry_file>',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+  assert.equal(turn2, 1);
+  const vStepNoPy = resNoPy.steps.find((s) => s.name === 'auto_verify');
+  assert.equal(vStepNoPy?.status, 'completed');
+  assert.equal(vStepNoPy?.arguments.command, 'static syntax & import check');
+
+  // 3) Standalone Python3 <artifact> is verified cleanly and never compiled as React TSX
+  let turn3 = 0;
+  const resPyArt = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5-coder:32b',
+    messages: [{ id: 'u-py3', role: 'user', content: 'Write a Python script artifact', createdAt: 3 }],
+    settings: { ...BASE_SETTINGS, autoVerifyEnabled: true, autoVerifyCommand: 'auto' },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 1, stdout: '', stderr: 'should not shell-exec' }),
+    streamTurn: async () => {
+      turn3 += 1;
+      return {
+        text: '<artifact id="fib" type="python3" title="Fibonacci">\ndef fib(n: int) -> int:\n    return n if n < 2 else fib(n - 1) + fib(n - 2)\n</artifact>',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+  assert.equal(turn3, 1);
+  const vStepArt = resPyArt.steps.find((s) => s.name === 'auto_verify');
+  assert.equal(vStepArt?.status, 'completed');
 });
 

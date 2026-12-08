@@ -9,7 +9,7 @@ import type {
   SkillEntry,
   WorkspaceFile,
 } from '../types/harness';
-import { estimateTokens, parseAssistantResponse, inferLanguageFromPath } from './harnessParser';
+import { estimateTokens, isPythonLanguage, parseAssistantResponse, inferLanguageFromPath } from './harnessParser';
 import { extractInvokedSkills, findSkillByTarget } from './skillStore';
 import { executeWorkspaceTool, resolveArtifactVersionEntry, type ToolExecutionContext } from './agentRunner';
 import { applySurgicalPatch } from './surgicalPatch';
@@ -1055,9 +1055,28 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
     const liveSteps: AgentToolStep[] = [];
     if (
       agentMode &&
-      (partialText.includes('<foundry_file') || partialText.includes('<foundry_patch'))
+      (partialText.includes('<artifact') ||
+        partialText.includes('<foundry_file') ||
+        partialText.includes('<foundry_patch'))
     ) {
       const parsedPartial = parseAssistantResponse(partialText, { isFinal: false });
+      parsedPartial.artifacts.forEach((a, idx) => {
+        const lines = a.content ? a.content.split('\n').length : 0;
+        liveSteps.push({
+          id: `demo-stream-artifact-${idx}`,
+          name: 'write_artifact',
+          arguments: {
+            id: a.id,
+            title: a.title,
+            type: a.type,
+            ...(a.isStreaming
+              ? { _liveProgress: `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...` }
+              : {}),
+          },
+          status: a.isStreaming ? 'running' : 'completed',
+          output: a.isStreaming ? undefined : `Wrote artifact "${a.title}" (${lines} lines).`,
+        });
+      });
       parsedPartial.files.forEach((f, idx) => {
         const lines = f.content ? f.content.split('\n').length : 0;
         liveSteps.push({
@@ -1092,6 +1111,17 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
 
   const parsedFinalDemo = parseAssistantResponse(fullResponse, { isFinal: true });
   if (agentMode) {
+    parsedFinalDemo.artifacts.forEach((a, idx) => {
+      const lines = a.content ? a.content.split('\n').length : 0;
+      steps.push({
+        id: `demo-stream-artifact-${idx}`,
+        name: 'write_artifact',
+        arguments: { id: a.id, title: a.title, type: a.type },
+        status: 'completed',
+        durationMs: 18,
+        output: `Wrote artifact "${a.title}" (${lines} lines).`,
+      });
+    });
     parsedFinalDemo.files.forEach((f, idx) => {
       const lines = f.content ? f.content.split('\n').length : 0;
       steps.push({
@@ -1121,7 +1151,9 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
   const demoGeneratedCode =
     parsedFinalDemo.files.length > 0 ||
     parsedFinalDemo.patches.length > 0 ||
-    parsedFinalDemo.artifacts.some((a) => a.type === 'react');
+    parsedFinalDemo.artifacts.some(
+      (a) => a.type === 'react' || (a.type === 'code' && isPythonLanguage(a.language))
+    );
 
   if (agentMode && autoVerifyEnabled && demoGeneratedCode) {
     const rawCmd = (autoVerifyCommand || 'auto').trim() || 'auto';

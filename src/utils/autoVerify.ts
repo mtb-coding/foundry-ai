@@ -1,5 +1,6 @@
 import { transform } from 'sucrase';
 import type { AgentToolStep, ParsedArtifact, WorkspaceFile } from '../types/harness';
+import { isPythonLanguage } from './harnessParser';
 import { normalizeFilePath } from './workspaceTree';
 
 export const AUTO_VERIFY_PRESETS = [
@@ -23,6 +24,7 @@ const WORKSPACE_MUTATING_TOOLS = new Set([
 ]);
 const STATIC_CODE_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs|json)$/i;
 const JS_TS_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs)$/i;
+const PYTHON_EXT_RE = /\.(py|pyw|pyi)$/i;
 
 /**
  * Returns true if any completed tool step modified workspace files since `sinceStepIndex`.
@@ -119,11 +121,181 @@ function extractRelativeImports(code: string): Array<{ specifier: string; line: 
   return results;
 }
 
+const PY_STRING_PREFIX_RE = /^(?:[rRbBuUfF]{1,2})$/;
+const PY_OPEN_BRACKETS = new Set(['(', '[', '{']);
+const PY_MATCHING_OPEN: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+
 /**
- * Fast, deterministic built-in verification for JS/TS/JSX/TSX/JSON workspace files and React artifacts:
+ * Zero-false-positive static Python 3 lexer check:
+ * Validates balanced brackets (), [], {} and properly terminated single/triple-quoted strings
+ * (including raw strings, byte strings, and Python 3.12+ nested quotes inside f-string `{...}` expressions).
+ */
+export function checkPythonSyntaxStatic(code: string, label: string): string[] {
+  const errors: string[] = [];
+  const src = code.replace(/\r\n/g, '\n');
+  const len = src.length;
+  let i = 0;
+  let line = 1;
+  const bracketStack: Array<{ ch: string; line: number }> = [];
+
+  const isWordChar = (c: string) => /[A-Za-z0-9_]/.test(c);
+
+  const scanString = (quote: string, triple: boolean, isFString: boolean): boolean => {
+    const startLine = line;
+    i += triple ? 3 : 1;
+    while (i < len) {
+      const ch = src[i];
+      if (ch === '\\') {
+        if (i + 1 < len && src[i + 1] === '\n') {
+          line += 1;
+        }
+        i += 2;
+        continue;
+      }
+      if (!triple && ch === '\n') {
+        errors.push(`${label}:${startLine}: Syntax error — Unterminated string literal`);
+        line += 1;
+        i += 1;
+        return false;
+      }
+      if (isFString && ch === '{') {
+        if (src[i + 1] === '{') {
+          i += 2;
+          continue;
+        }
+        i += 1;
+        // Scan nested expression inside f-string `{ ... }` until matching `}`
+        let exprDepth = 1;
+        while (i < len && exprDepth > 0) {
+          const ec = src[i];
+          if (ec === '\n') {
+            line += 1;
+            i += 1;
+            continue;
+          }
+          if (ec === '#') {
+            while (i < len && src[i] !== '\n') i += 1;
+            continue;
+          }
+          if (ec === '{') {
+            exprDepth += 1;
+            i += 1;
+            continue;
+          }
+          if (ec === '}') {
+            exprDepth -= 1;
+            i += 1;
+            continue;
+          }
+          if (ec === '"' || ec === "'") {
+            let prefix = '';
+            let pIdx = i - 1;
+            while (pIdx >= 0 && isWordChar(src[pIdx]) && prefix.length < 3) {
+              prefix = src[pIdx] + prefix;
+              pIdx -= 1;
+            }
+            const nestedIsF =
+              PY_STRING_PREFIX_RE.test(prefix) &&
+              (pIdx < 0 || !isWordChar(src[pIdx])) &&
+              /[fF]/.test(prefix);
+            const nestedTriple = src.slice(i, i + 3) === ec.repeat(3);
+            if (!scanString(ec, nestedTriple, nestedIsF)) return false;
+            continue;
+          }
+          i += 1;
+        }
+        if (exprDepth > 0) {
+          errors.push(`${label}:${startLine}: Syntax error — Unclosed '{' inside f-string`);
+          return false;
+        }
+        continue;
+      }
+      if (ch === '\n') {
+        line += 1;
+        i += 1;
+        continue;
+      }
+      if (triple) {
+        if (src.slice(i, i + 3) === quote.repeat(3)) {
+          i += 3;
+          return true;
+        }
+      } else if (ch === quote) {
+        i += 1;
+        return true;
+      }
+      i += 1;
+    }
+    errors.push(
+      `${label}:${startLine}: Syntax error — Unterminated ${triple ? 'triple-quoted ' : ''}string literal`
+    );
+    return false;
+  };
+
+  while (i < len) {
+    const ch = src[i];
+    if (ch === '\n') {
+      line += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      while (i < len && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let prefix = '';
+      let pIdx = i - 1;
+      while (pIdx >= 0 && isWordChar(src[pIdx]) && prefix.length < 3) {
+        prefix = src[pIdx] + prefix;
+        pIdx -= 1;
+      }
+      const hasValidPrefix =
+        PY_STRING_PREFIX_RE.test(prefix) && (pIdx < 0 || !isWordChar(src[pIdx]));
+      const isFString = hasValidPrefix && /[fF]/.test(prefix);
+      const triple = src.slice(i, i + 3) === ch.repeat(3);
+      if (!scanString(ch, triple, isFString)) break;
+      continue;
+    }
+    if (PY_OPEN_BRACKETS.has(ch)) {
+      bracketStack.push({ ch, line });
+      i += 1;
+      continue;
+    }
+    if (ch in PY_MATCHING_OPEN) {
+      const expected = PY_MATCHING_OPEN[ch];
+      const top = bracketStack[bracketStack.length - 1];
+      if (!top) {
+        errors.push(`${label}:${line}: Syntax error — Unmatched closing '${ch}'`);
+        break;
+      }
+      if (top.ch !== expected) {
+        errors.push(
+          `${label}:${line}: Syntax error — Closing '${ch}' does not match '${top.ch}' opened at line ${top.line}`
+        );
+        break;
+      }
+      bracketStack.pop();
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+
+  if (errors.length === 0 && bracketStack.length > 0) {
+    const unclosed = bracketStack[bracketStack.length - 1];
+    errors.push(`${label}:${unclosed.line}: Syntax error — Unclosed '${unclosed.ch}'`);
+  }
+
+  return errors;
+}
+
+/**
+ * Fast, deterministic built-in verification for JS/TS/JSX/TSX/JSON/Python workspace files and artifacts:
  * - Compiles every JS/TS/JSX/TSX module with Sucrase to catch syntax & JSX tag errors
  * - Parses every JSON file to catch malformed JSON
  * - Validates relative workspace imports so missing/mistyped module paths are caught immediately
+ * - Lexes Python 3 (.py/.pyw/.pyi) files and Python code artifacts for bracket and string syntax errors
  */
 export function verifyWorkspaceStatic(
   files: Record<string, WorkspaceFile>,
@@ -138,6 +310,12 @@ export function verifyWorkspaceStatic(
   let checkedCount = 0;
 
   for (const [path, file] of normalizedMap.entries()) {
+    if (PYTHON_EXT_RE.test(path)) {
+      checkedCount += 1;
+      errors.push(...checkPythonSyntaxStatic(file.content, path));
+      continue;
+    }
+
     if (!STATIC_CODE_EXT_RE.test(path)) continue;
     checkedCount += 1;
 
@@ -180,6 +358,13 @@ export function verifyWorkspaceStatic(
   }
 
   for (const art of artifacts) {
+    if (art.type === 'code' && isPythonLanguage(art.language)) {
+      checkedCount += 1;
+      errors.push(
+        ...checkPythonSyntaxStatic(art.content, `Artifact "${art.title}" (${art.id})`)
+      );
+      continue;
+    }
     if (art.type !== 'react') continue;
     checkedCount += 1;
     const virtualPath = `src/__artifact_${art.id}.tsx`;
@@ -222,12 +407,81 @@ export function verifyWorkspaceStatic(
   };
 }
 
+function formatPyCompileArgs(normalizedPaths: string[]): string {
+  return normalizedPaths
+    .filter((p) => PYTHON_EXT_RE.test(p))
+    .slice(0, 12)
+    .filter((p) => /^[a-zA-Z0-9._/ -]+$/.test(p))
+    .map((p) => (p.includes(' ') ? `"${p}"` : p))
+    .join(' ');
+}
+
+/**
+ * Returns true when a shell command failed because the executable/tool itself is missing
+ * (e.g., `python3` missing on Windows, Windows Store alias exit code 9009, or `pytest` not installed),
+ * rather than because the user's source code has a bug.
+ */
+export function isMissingCommandError(
+  exitCode: number,
+  stdout: string,
+  stderr: string
+): boolean {
+  if (exitCode === 0) return false;
+  if (exitCode === 127 || exitCode === 9009) return true;
+  const combined = `${stdout}\n${stderr}`;
+  return (
+    /'[^']+'\s+is not recognized as an internal or external command/i.test(combined) ||
+    /is not recognized as the name of a cmdlet/i.test(combined) ||
+    /command not found/i.test(combined) ||
+    /:\s*not found\s*$/im.test(combined) ||
+    /Python was not found/i.test(combined) ||
+    /No module named ['"]?pytest['"]?/i.test(combined) ||
+    /The system cannot find the file specified/i.test(combined)
+  );
+}
+
+/**
+ * Generates cross-platform fallback commands when an auto-detected Python/pytest command
+ * fails because `python3` or `pytest` is not available on PATH (common on Windows).
+ */
+export function getAutoVerifyFallbackCommands(
+  command: string,
+  files: Record<string, WorkspaceFile>
+): string[] {
+  const trimmed = command.trim();
+  const candidates: string[] = [];
+  const normalizedPaths = Object.keys(files).map((p) => normalizeFilePath(p));
+  const safePyArgs = formatPyCompileArgs(normalizedPaths);
+
+  if (/^python3\s+/i.test(trimmed)) {
+    const rest = trimmed.replace(/^python3\s+/i, '');
+    candidates.push(`python ${rest}`, `py -3 ${rest}`);
+  } else if (/^pytest(?:\s|$)/i.test(trimmed)) {
+    const rest = trimmed.replace(/^pytest\b/i, '').trim();
+    const suffix = rest ? ` ${rest}` : '';
+    candidates.push(
+      `python3 -m pytest${suffix}`,
+      `python -m pytest${suffix}`,
+      `py -3 -m pytest${suffix}`
+    );
+    if (safePyArgs) {
+      candidates.push(
+        `python3 -m py_compile ${safePyArgs}`,
+        `python -m py_compile ${safePyArgs}`,
+        `py -3 -m py_compile ${safePyArgs}`
+      );
+    }
+  }
+
+  return Array.from(new Set(candidates)).filter((c) => c !== trimmed);
+}
+
 /**
  * Resolves what verification step to run after the model finishes writing code.
  * - Explicit user command (anything other than 'auto') always runs via shell.
  * - 'auto' inspects the workspace to pick the best project command (package.json scripts,
  *   pytest/py_compile, cargo, go) or falls back to Foundry's built-in syntax & import checker
- *   for virtual JS/TS/React/JSON workspaces.
+ *   for virtual JS/TS/React/JSON/Python workspaces and artifacts.
  */
 export function resolveAutoVerifyPlan(
   configuredCommand: string,
@@ -280,15 +534,9 @@ export function resolveAutoVerifyPlan(
     return { mode: 'command', command: 'pytest' };
   }
 
-  const pyFiles = normalizedPaths.filter((p) => p.endsWith('.py'));
-  if (pyFiles.length > 0) {
-    const safePyArgs = pyFiles
-      .slice(0, 12)
-      .filter((p) => /^[a-zA-Z0-9._/-]+$/.test(p))
-      .join(' ');
-    if (safePyArgs) {
-      return { mode: 'command', command: `python3 -m py_compile ${safePyArgs}` };
-    }
+  const safePyArgs = formatPyCompileArgs(normalizedPaths);
+  if (safePyArgs) {
+    return { mode: 'command', command: `python3 -m py_compile ${safePyArgs}` };
   }
 
   if (normalizedPaths.includes('Cargo.toml')) {
@@ -300,8 +548,12 @@ export function resolveAutoVerifyPlan(
   }
 
   const hasStaticVerifiableCode =
-    normalizedPaths.some((p) => STATIC_CODE_EXT_RE.test(p) || JS_TS_EXT_RE.test(p)) ||
-    artifacts.some((a) => a.type === 'react');
+    normalizedPaths.some(
+      (p) => STATIC_CODE_EXT_RE.test(p) || JS_TS_EXT_RE.test(p) || PYTHON_EXT_RE.test(p)
+    ) ||
+    artifacts.some(
+      (a) => a.type === 'react' || (a.type === 'code' && isPythonLanguage(a.language))
+    );
 
   if (hasStaticVerifiableCode) {
     return { mode: 'static', command: 'static syntax & import check' };
