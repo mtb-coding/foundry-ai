@@ -6,7 +6,91 @@ import { html } from '@codemirror/lang-html';
 import { css } from '@codemirror/lang-css';
 import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
-import { oneDark } from '@codemirror/theme-one-dark';
+import { syntaxHighlighting } from '@codemirror/language';
+import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark';
+
+const obsidianDarkTheme = EditorView.theme(
+  {
+    '&': {
+      color: '#E4E4E7',
+      backgroundColor: '#0E0E11',
+    },
+    '.cm-scroller': {
+      backgroundColor: '#0E0E11',
+    },
+    '.cm-content': {
+      caretColor: '#F4F4F5',
+    },
+    '.cm-cursor, .cm-dropCursor': {
+      borderLeftColor: '#F4F4F5',
+    },
+    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
+      {
+        backgroundColor: 'rgba(255, 255, 255, 0.14)',
+      },
+    '.cm-panels': {
+      backgroundColor: '#141418',
+      color: '#E4E4E7',
+    },
+    '.cm-panels.cm-panels-top': {
+      borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+    },
+    '.cm-panels.cm-panels-bottom': {
+      borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+    },
+    '.cm-searchMatch': {
+      backgroundColor: 'rgba(255, 255, 255, 0.12)',
+      outline: '1px solid rgba(255, 255, 255, 0.25)',
+    },
+    '.cm-searchMatch.cm-searchMatch-selected': {
+      backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    },
+    '.cm-activeLine': {
+      backgroundColor: 'rgba(255, 255, 255, 0.03)',
+    },
+    '.cm-selectionMatch': {
+      backgroundColor: 'rgba(255, 255, 255, 0.09)',
+    },
+    '&.cm-focused .cm-matchingBracket, &.cm-focused .cm-nonmatchingBracket': {
+      backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    },
+    '.cm-gutters': {
+      backgroundColor: '#0E0E11',
+      color: '#52525B',
+      border: 'none',
+      borderRight: '1px solid rgba(255, 255, 255, 0.06)',
+    },
+    '.cm-activeLineGutter': {
+      backgroundColor: 'rgba(255, 255, 255, 0.04)',
+      color: '#A1A1AA',
+    },
+    '.cm-foldPlaceholder': {
+      backgroundColor: '#18181B',
+      border: '1px solid rgba(255, 255, 255, 0.1)',
+      color: '#A1A1AA',
+    },
+    '.cm-tooltip': {
+      border: '1px solid rgba(255, 255, 255, 0.1)',
+      backgroundColor: '#18181B',
+      color: '#E4E4E7',
+    },
+    '.cm-tooltip .cm-tooltip-arrow:before': {
+      borderTopColor: 'transparent',
+      borderBottomColor: 'transparent',
+    },
+    '.cm-tooltip .cm-tooltip-arrow:after': {
+      borderTopColor: '#18181B',
+      borderBottomColor: '#18181B',
+    },
+    '.cm-tooltip-autocomplete': {
+      '& > ul > li[aria-selected]': {
+        backgroundColor: '#27272A',
+        color: '#FAFAFA',
+      },
+    },
+  },
+  { dark: true }
+);
 
 interface CodeEditorProps {
   value: string;
@@ -104,7 +188,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     ];
 
     if (theme === 'dark') {
-      extensions.push(oneDark);
+      extensions.push(obsidianDarkTheme, syntaxHighlighting(oneDarkHighlightStyle));
     }
 
     const view = new EditorView({
@@ -135,7 +219,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     <div
       ref={hostRef}
       aria-label={ariaLabel}
-      className="h-full w-full overflow-hidden bg-white dark:bg-[#0B0D12]"
+      className="h-full w-full overflow-hidden bg-white dark:bg-[#0E0E11]"
     />
   );
 };

@@ -76,7 +76,7 @@ function renderRichSegments(text: string, keyPrefix: string): React.ReactNode[] 
           href={tok.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-blue-600 dark:text-blue-400 underline underline-offset-2 hover:text-blue-500 break-words"
+          className="text-blue-600 dark:text-blue-400 underline underline-offset-3 decoration-blue-500/40 hover:decoration-blue-400 break-words"
         >
           {tok.label}
         </a>
@@ -102,14 +102,14 @@ function renderInline(text: string): React.ReactNode[] {
       parts.push(
         <code
           key={key++}
-          className="px-1.5 py-0.5 mx-0.5 rounded bg-slate-200/80 dark:bg-slate-800/90 text-slate-900 dark:text-slate-200 font-mono text-[12.5px]"
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-mono text-[13px]"
         >
           {token.slice(1, -1)}
         </code>
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(
-        <strong key={key++} className="font-semibold text-slate-900 dark:text-white">
+        <strong key={key++} className="font-semibold text-zinc-900 dark:text-zinc-50">
           {renderRichSegments(token.slice(2, -2), `b${key}`)}
         </strong>
       );
@@ -153,21 +153,21 @@ function CodeFenceBlock({
   };
 
   return (
-    <div className="my-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1016] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#131720]">
+    <div className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#141418] overflow-hidden">
+      <div className="flex items-center justify-between px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-100/70 dark:bg-[#1A1A20]">
         <div className="flex items-center gap-2">
-          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+          <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
             {language || (detectedKind ?? 'code')}
           </span>
           {detectedKind && detectedKind !== 'markdown' && (
-            <div className="inline-flex p-0.5 rounded bg-slate-200/70 dark:bg-[#1A1F2B]">
+            <div className="inline-flex p-0.5 rounded-md bg-zinc-200/70 dark:bg-white/[0.06]">
               <button
                 type="button"
                 onClick={() => setMode('preview')}
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
                   mode === 'preview'
-                    ? 'bg-white dark:bg-[#252C3B] text-slate-900 dark:text-white'
-                    : 'text-slate-500'
+                    ? 'bg-white dark:bg-white/[0.14] text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-500 dark:text-zinc-400'
                 }`}
               >
                 <Eye className="w-2.5 h-2.5" />
@@ -178,8 +178,8 @@ function CodeFenceBlock({
                 onClick={() => setMode('code')}
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
                   mode === 'code'
-                    ? 'bg-white dark:bg-[#252C3B] text-slate-900 dark:text-white'
-                    : 'text-slate-500'
+                    ? 'bg-white dark:bg-white/[0.14] text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-500 dark:text-zinc-400'
                 }`}
               >
                 <Code2 className="w-2.5 h-2.5" />
@@ -191,7 +191,7 @@ function CodeFenceBlock({
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+          className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
         >
           {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
           {copied ? 'Copied' : 'Copy'}
@@ -206,7 +206,7 @@ function CodeFenceBlock({
           compact
         />
       ) : (
-        <pre className="p-3 text-[12.5px] leading-relaxed font-mono text-slate-800 dark:text-slate-200 overflow-x-auto">
+        <pre className="p-3.5 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 overflow-x-auto">
           <code>{code}</code>
         </pre>
       )}
@@ -252,14 +252,14 @@ function MarkdownTable({
   };
 
   return (
-    <div className="my-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0D1016] overflow-hidden">
-      <div className="flex items-center justify-end gap-0.5 px-2 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#131720]">
+    <div className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden">
+      <div className="flex items-center justify-end gap-0.5 px-2.5 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-50 dark:bg-[#1A1A20]">
         <button
           type="button"
           onClick={handleCopy}
           aria-label="Copy CSV"
           title={copied ? 'Copied' : 'Copy CSV'}
-          className="inline-flex items-center justify-center p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+          className="inline-flex items-center justify-center p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
         >
           {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
         </button>
@@ -268,19 +268,19 @@ function MarkdownTable({
           onClick={handleDownload}
           aria-label="Download CSV"
           title="Download CSV"
-          className="inline-flex items-center justify-center p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+          className="inline-flex items-center justify-center p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
         >
           <Download className="w-3 h-3" />
         </button>
       </div>
       <div className="overflow-x-auto">
-        <table className="min-w-full border-collapse text-[13.5px] leading-relaxed text-slate-700 dark:text-slate-300">
+        <table className="min-w-full border-collapse text-[13.5px] leading-relaxed text-zinc-700 dark:text-zinc-300">
           <thead>
-            <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#131720]">
+            <tr className="border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-[#1A1A20]">
               {headers.map((cell, i) => (
                 <th
                   key={i}
-                  className={`px-3 py-2 font-semibold whitespace-nowrap text-slate-900 dark:text-white ${ALIGN_CLASS[alignments[i] || 'left']}`}
+                  className={`px-3.5 py-2.5 font-semibold whitespace-nowrap text-zinc-900 dark:text-zinc-100 ${ALIGN_CLASS[alignments[i] || 'left']}`}
                 >
                   {renderInline(cell)}
                 </th>
@@ -291,12 +291,12 @@ function MarkdownTable({
             {rows.map((row, r) => (
               <tr
                 key={r}
-                className="border-b border-slate-200 last:border-b-0 dark:border-slate-800"
+                className="border-b border-zinc-200/70 last:border-b-0 dark:border-white/[0.05]"
               >
                 {row.map((cell, c) => (
                   <td
                     key={c}
-                    className={`px-3 py-2 whitespace-nowrap ${ALIGN_CLASS[alignments[c] || 'left']}`}
+                    className={`px-3.5 py-2 whitespace-nowrap ${ALIGN_CLASS[alignments[c] || 'left']}`}
                   >
                     {renderInline(cell)}
                   </td>
@@ -333,13 +333,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
   }
 
   return (
-    <div className="space-y-2.5 text-[14.5px] leading-[1.65] text-slate-700 dark:text-slate-300">
+    <div className="space-y-3 text-[15px] leading-[1.72] text-zinc-700 dark:text-zinc-200">
       {blocks.map((block, idx) => {
         if (block.kind === 'raw_svg') {
           return (
             <div
               key={idx}
-              className="my-3 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden"
+              className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] overflow-hidden"
             >
               <InlineRenderablePreview kind="svg" content={block.content} theme={theme} compact />
             </div>
@@ -451,21 +451,21 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                 if (trimmed.startsWith('### ')) {
                   flushList(`${prefix}-${lIdx}`);
                   elements.push(
-                    <h3 key={lIdx} className="text-[15px] font-semibold text-slate-900 dark:text-white pt-1">
+                    <h3 key={lIdx} className="text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5">
                       {renderInline(trimmed.slice(4))}
                     </h3>
                   );
                 } else if (trimmed.startsWith('## ')) {
                   flushList(`${prefix}-${lIdx}`);
                   elements.push(
-                    <h2 key={lIdx} className="text-[16px] font-semibold text-slate-900 dark:text-white pt-1.5">
+                    <h2 key={lIdx} className="text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
                       {renderInline(trimmed.slice(3))}
                     </h2>
                   );
                 } else if (trimmed.startsWith('# ')) {
                   flushList(`${prefix}-${lIdx}`);
                   elements.push(
-                    <h1 key={lIdx} className="text-[18px] font-semibold text-slate-900 dark:text-white pt-1.5">
+                    <h1 key={lIdx} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
                       {renderInline(trimmed.slice(2))}
                     </h1>
                   );

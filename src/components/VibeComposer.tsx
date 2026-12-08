@@ -58,6 +58,7 @@ interface VibeComposerProps {
   onStop: () => void;
   numCtx: number;
   hasActiveArtifact: boolean;
+  hideRefinements?: boolean;
   demoMode: boolean;
   agentMode: boolean;
   onToggleAgentMode: () => void;
@@ -116,6 +117,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onStop,
   numCtx,
   hasActiveArtifact,
+  hideRefinements = false,
   demoMode,
   agentMode,
   onToggleAgentMode,
@@ -429,7 +431,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     }
   };
 
-  const showRefinements = hasActiveArtifact && !isStreaming;
+  const showRefinements = hasActiveArtifact && !hideRefinements && !isStreaming;
   const showCompactBtn = canCompactContext && Boolean(onCompactContext);
 
   return (
@@ -437,15 +439,15 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       {queuedPrompts.length > 0 && (
         <div
           data-testid="prompt-queue-tray"
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#111520] overflow-hidden"
+          className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] overflow-hidden"
         >
-          <div className="px-3 py-1.5 flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800/80">
+          <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
             <div className="flex items-center gap-2 min-w-0">
-              <ListPlus className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              <ListPlus className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+              <span className="text-[11.5px] font-semibold text-zinc-700 dark:text-zinc-200 whitespace-nowrap">
                 Queued ({queuedPrompts.length})
               </span>
-              <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+              <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
                 {queuePaused
                   ? 'Paused'
                   : isStreaming
@@ -461,10 +463,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   onClick={onToggleQueuePause}
                   aria-label={queuePaused ? 'Resume queued prompts' : 'Pause queued prompts'}
                   title={queuePaused ? 'Resume auto-drain' : 'Pause auto-drain'}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
                     queuePaused
                       ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   {queuePaused ? (
@@ -485,7 +487,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   type="button"
                   data-testid="queue-run-next-btn"
                   onClick={onRunNextQueued}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-[11px] font-medium transition-colors whitespace-nowrap"
                 >
                   <Play className="w-2.5 h-2.5 fill-current" />
                   Run next
@@ -496,7 +498,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   type="button"
                   data-testid="queue-clear-btn"
                   onClick={onClearQueue}
-                  className="px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+                  className="px-1.5 py-0.5 rounded-lg text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                 >
                   Clear
                 </button>
@@ -504,7 +506,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             </div>
           </div>
 
-          <div className="max-h-36 overflow-y-auto divide-y divide-slate-200/60 dark:divide-slate-800/60">
+          <div className="max-h-36 overflow-y-auto divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
             {queuedPrompts.map((item, idx) => {
               const label =
                 item.text ||
@@ -515,16 +517,16 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 <div
                   key={item.id}
                   data-testid="queued-prompt-item"
-                  className="px-3 py-1.5 flex items-center gap-2 text-xs hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors"
+                  className="px-3.5 py-2 flex items-center gap-2 text-xs hover:bg-zinc-50 dark:hover:bg-white/[0.03] transition-colors"
                 >
-                  <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums w-4 shrink-0">
+                  <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums w-4 shrink-0">
                     {idx + 1}.
                   </span>
-                  <span className="flex-1 min-w-0 truncate text-slate-700 dark:text-slate-200">
+                  <span className="flex-1 min-w-0 truncate text-zinc-700 dark:text-zinc-200">
                     {label}
                   </span>
                   {(item.attachments.length > 0 || item.quotes.length > 0) && (
-                    <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                    <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
                       {[
                         item.attachments.length > 0 ? `${item.attachments.length}f` : '',
                         item.quotes.length > 0 ? `${item.quotes.length}q` : '',
@@ -540,7 +542,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         onClick={() => onMoveQueuedPromptUp(item.id)}
                         aria-label="Move queued prompt up"
                         title="Move up"
-                        className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors"
+                        className="p-1 rounded text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
                       >
                         <ChevronUp className="w-3 h-3" />
                       </button>
@@ -551,7 +553,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         onClick={() => onMoveQueuedPromptDown(item.id)}
                         aria-label="Move queued prompt down"
                         title="Move down"
-                        className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors"
+                        className="p-1 rounded text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
                       >
                         <ChevronDown className="w-3 h-3" />
                       </button>
@@ -562,7 +564,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         onClick={() => onEditQueuedPrompt(item.id)}
                         aria-label="Edit queued prompt"
                         title="Move back to input to edit"
-                        className="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700/60 transition-colors"
+                        className="p-1 rounded text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
                       >
                         <Pencil className="w-3 h-3" />
                       </button>
@@ -573,7 +575,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         onClick={() => onRemoveQueuedPrompt(item.id)}
                         aria-label="Remove queued prompt"
                         title="Remove from queue"
-                        className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition-colors"
+                        className="p-1 rounded text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -585,6 +587,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           </div>
         </div>
       )}
+
       {(showRefinements || showCompactBtn) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {showRefinements &&
@@ -593,7 +596,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 key={chip}
                 type="button"
                 onClick={() => onSubmit(chip)}
-                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131720] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-xs text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0"
+                className="px-3 py-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.15] text-xs text-zinc-600 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
               >
                 {chip}
               </button>
@@ -605,7 +608,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               data-testid="composer-compact-btn"
               disabled={isStreaming || compacting}
               onClick={onCompactContext}
-              className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131720] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-40 text-xs text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap shrink-0"
+              className="ml-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.15] disabled:opacity-40 text-xs text-zinc-600 dark:text-zinc-300 transition-colors whitespace-nowrap shrink-0"
             >
               <Archive className="w-3 h-3" />
               {compacting ? 'Compacting...' : 'Compact Context'}
@@ -627,21 +630,21 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             onUploadFiles(e.dataTransfer.files);
           }
         }}
-        className={`relative rounded-xl border transition-colors bg-white dark:bg-[#13161E] ${
+        className={`relative rounded-[22px] border transition-all bg-white dark:bg-[#18181B] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/40 ${
           dragging
             ? 'border-blue-500 ring-2 ring-blue-500/20'
-            : 'border-slate-200 dark:border-slate-800 focus-within:border-slate-400 dark:focus-within:border-slate-600'
+            : 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2]'
         }`}
       >
         {/* @ Mention Autocomplete Menu (files or @url) */}
         {(mentionMatches.length > 0 || (mentionUrlCandidate && onFetchUrl)) && (
-          <div className="absolute bottom-full left-3 mb-2 w-80 max-w-[90vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1 z-30">
+          <div className="absolute bottom-full left-3 mb-2 w-80 max-w-[90vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-30">
             {mentionUrlCandidate && onFetchUrl ? (
               <button
                 type="button"
                 disabled={fetchingUrl}
                 onClick={() => handleSubmitFetchUrl(mentionUrlCandidate)}
-                className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-500 flex items-center gap-2"
+                className="w-full px-3 py-2 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2"
               >
                 <Globe className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                 <span className="truncate font-mono">
@@ -650,7 +653,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               </button>
             ) : (
               <>
-                <div className="px-3 py-1 text-[11px] font-medium text-slate-400">
+                <div className="px-3 py-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                   Attach workspace file
                 </div>
                 {mentionMatches.map((f) => (
@@ -658,10 +661,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     key={f.path}
                     type="button"
                     onClick={() => handleSelectMention(f)}
-                    className="w-full px-3 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-500 flex items-center justify-between gap-2"
+                    className="w-full px-3 py-1.5 text-left text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2"
                   >
                     <span className="truncate">{f.path}</span>
-                    <span className="text-[11px] text-slate-400 shrink-0">
+                    <span className="text-[11px] text-zinc-400 shrink-0">
                       {f.content.split('\n').length}L
                     </span>
                   </button>
@@ -675,9 +678,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         {slashSkillMatches.length > 0 && mentionMatches.length === 0 && !mentionUrlCandidate && (
           <div
             data-testid="composer-skill-menu"
-            className="absolute bottom-full left-3 mb-2 w-96 max-w-[90vw] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1 z-30"
+            className="absolute bottom-full left-3 mb-2 w-96 max-w-[90vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-30"
           >
-            <div className="px-3 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400">
+            <div className="px-3.5 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
               <span>Invoke Skill</span>
               {onOpenSkills && (
                 <button
@@ -695,19 +698,19 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 type="button"
                 data-testid={`composer-skill-option-${skill.slug}`}
                 onClick={() => handleSelectSlashSkill(skill)}
-                className="w-full px-3 py-1.5 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 flex items-start gap-2"
+                className="w-full px-3.5 py-1.5 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-start gap-2"
               >
-                <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                <BookMarked className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
                       /{skill.slug}
                     </span>
-                    <span className="text-slate-600 dark:text-slate-300 truncate">
+                    <span className="text-zinc-600 dark:text-zinc-300 truncate">
                       {skill.name}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                     {skill.description}
                   </div>
                 </div>
@@ -718,9 +721,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
 
         {/* Inline Fetch URL Bar */}
         {urlBarOpen && onFetchUrl && (
-          <div className="px-3 pt-2.5 pb-1 border-b border-slate-200/70 dark:border-slate-800/70 space-y-1.5">
-            <div className="flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+          <div className="px-4 pt-3 pb-2 border-b border-zinc-200/70 dark:border-white/[0.06] space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <input
                 type="url"
                 aria-label="Documentation URL to fetch"
@@ -739,13 +742,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   }
                 }}
                 placeholder="https://docs.example.com/api (converted to Markdown)"
-                className="flex-1 px-2.5 py-1 text-xs font-mono bg-slate-50 dark:bg-[#0D1017] border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                className="flex-1 px-2.5 py-1 text-xs font-mono bg-zinc-50 dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
               <button
                 type="button"
                 disabled={fetchingUrl || !urlDraft.trim()}
                 onClick={() => handleSubmitFetchUrl()}
-                className="px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white whitespace-nowrap shrink-0"
+                className="px-3 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 whitespace-nowrap shrink-0"
               >
                 {fetchingUrl ? 'Fetching...' : 'Fetch'}
               </button>
@@ -756,7 +759,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   setUrlBarOpen(false);
                   setUrlError(null);
                 }}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded"
+                className="p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-white rounded-lg"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -769,21 +772,21 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
 
         {/* Quoted Excerpts Bar */}
         {quotes.length > 0 && (
-          <div className="px-3.5 pt-3 space-y-1.5">
+          <div className="px-4 pt-3 space-y-1.5">
             {quotes.map((q) => (
               <div
                 key={q.id}
                 data-testid="composer-quote-card"
-                className="flex items-start justify-between gap-2.5 pl-2.5 pr-2 py-2 rounded-lg border border-slate-200 dark:border-slate-700/80 border-l-2 border-l-blue-500 bg-slate-50/90 dark:bg-[#181C27]"
+                className="flex items-start justify-between gap-2.5 px-3 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-white/[0.03]"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
-                    <Quote className="w-3 h-3 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    <Quote className="w-3 h-3 text-blue-400 shrink-0" />
                     <span className="truncate">
                       {q.model ? `Quoted from ${q.model}` : 'Quoted excerpt'}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-700 dark:text-slate-300 line-clamp-2 whitespace-pre-wrap leading-relaxed">
+                  <div className="text-xs text-zinc-700 dark:text-zinc-300 line-clamp-2 whitespace-pre-wrap leading-relaxed">
                     {q.text}
                   </div>
                 </div>
@@ -792,7 +795,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     type="button"
                     onClick={() => onRemoveQuote(q.id)}
                     aria-label="Remove quoted excerpt"
-                    className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white rounded shrink-0"
+                    className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded shrink-0"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -804,7 +807,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
 
         {/* Uploaded Attachments Bar */}
         {(attachments.length > 0 || uploadFeedback) && (
-          <div className="px-3.5 pt-3 space-y-2">
+          <div className="px-4 pt-3 space-y-2">
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {attachments.map((att) => (
@@ -817,7 +820,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         ? 'composer-image-attachment'
                         : 'composer-file-attachment'
                     }
-                    className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#191D27] text-xs"
+                    className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-white/[0.04] text-xs"
                   >
                     {att.kind === 'image' && att.dataUrl ? (
                       <img
@@ -827,27 +830,27 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         className="w-5 h-5 rounded object-cover"
                       />
                     ) : att.kind === 'image' ? (
-                      <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
+                      <ImageIcon className="w-3.5 h-3.5 text-blue-400" />
                     ) : (
                       <FileText
                         className={`w-3.5 h-3.5 ${
                           att.documentType === 'pdf'
-                            ? 'text-red-500'
+                            ? 'text-red-400'
                             : att.documentType === 'docx'
-                            ? 'text-blue-500'
-                            : 'text-slate-500'
+                            ? 'text-blue-400'
+                            : 'text-zinc-400'
                         }`}
                       />
                     )}
                     {att.documentType && (
-                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-700 dark:text-zinc-200">
                         {att.documentType}
                       </span>
                     )}
-                    <span className="font-mono text-slate-800 dark:text-slate-200 max-w-[140px] truncate">
+                    <span className="font-mono text-zinc-800 dark:text-zinc-200 max-w-[140px] truncate">
                       {att.name}
                     </span>
-                    <span className="text-[11px] text-slate-400 tabular-nums">
+                    <span className="text-[11px] text-zinc-400 tabular-nums">
                       {att.pageCount
                         ? `${att.pageCount}p`
                         : att.wordCount
@@ -858,7 +861,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                       type="button"
                       onClick={() => onRemoveAttachment(att.id)}
                       aria-label={`Remove ${att.name}`}
-                      className="p-0.5 text-slate-400 hover:text-slate-900 dark:hover:text-white rounded"
+                      className="p-0.5 text-zinc-400 hover:text-zinc-900 dark:hover:text-white rounded"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -882,7 +885,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             {showVisionWarning && (
               <div
                 data-testid="vision-model-warning"
-                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/8 text-[11px] text-amber-800 dark:text-amber-200"
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-amber-500/25 bg-amber-500/8 text-[11px] text-amber-800 dark:text-amber-200"
               >
                 <span className="inline-flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -907,16 +910,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         {(dictating || dictationError) && (
           <div
             data-testid="composer-dictation-status"
-            className={`px-3.5 pt-2.5 flex items-center justify-between gap-2 text-xs ${
+            className={`px-4 pt-3 flex items-center justify-between gap-2 text-xs ${
               dictationError
                 ? 'text-red-500 dark:text-red-400'
                 : 'text-rose-600 dark:text-rose-400'
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              {dictating && (
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
-              )}
+              {dictating && <Mic className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
               <span className="truncate">
                 {dictationError
                   ? dictationError
@@ -941,7 +942,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         <textarea
           ref={textareaRef}
           aria-label="Prompt input"
-          rows={3}
+          rows={2}
           value={prompt}
           onChange={(e) => onPromptChange(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -949,9 +950,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           placeholder={
             isStreaming
               ? 'Type a follow-up to queue it while Foundry responds...'
-              : 'Describe what to build, drop images/PDFs/DOCX, type @ for files or / for skills...'
+              : 'Message Foundry... (@ files, / skills, or drop images & docs)'
           }
-          className="w-full px-3.5 pt-3 pb-2 bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none focus:outline-none leading-relaxed"
+          className="w-full min-h-[56px] max-h-[200px] px-4 pt-3.5 pb-2 bg-transparent text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 resize-none focus:outline-none leading-relaxed"
         />
 
         {/* Hidden file & folder inputs */}
@@ -982,24 +983,24 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-y-2 gap-x-2 px-3 pb-2.5 pt-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-1 min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-0.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               aria-label="Upload files"
               title="Upload images, PDFs, Word (.docx), or code files"
-              className="inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
             >
-              <Paperclip className="w-3.5 h-3.5" />
+              <Paperclip className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={() => folderInputRef.current?.click()}
               aria-label="Upload folder"
               title="Import local folder"
-              className="inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
             >
-              <FolderUp className="w-3.5 h-3.5" />
+              <FolderUp className="w-4 h-4" />
             </button>
 
             {onFetchUrl && (
@@ -1012,13 +1013,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 aria-pressed={urlBarOpen}
                 aria-label="Fetch URL"
                 title="Fetch public docs URL as Markdown"
-                className={`inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 ${
                   urlBarOpen
-                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/30'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
                 }`}
               >
-                <Globe className="w-3.5 h-3.5" />
+                <Globe className="w-4 h-4" />
               </button>
             )}
 
@@ -1029,24 +1030,26 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               aria-pressed={dictating}
               aria-label={dictating ? 'Stop voice dictation' : 'Start voice dictation'}
               title={dictating ? 'Stop voice dictation' : 'Voice dictation'}
-              className={`inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 ${
                 dictating
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/40'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
               }`}
             >
-              {dictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
             </button>
+
+            <div className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-1 shrink-0" />
 
             <button
               type="button"
               onClick={onToggleAgentMode}
               aria-pressed={agentMode}
               title="Toggle autonomous agent tools & surgical patching"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
                 agentMode
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
               }`}
             >
               <Bot className="w-3.5 h-3.5" />
@@ -1065,10 +1068,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     ? `Auto-verify ON (${autoVerifyCommand === 'auto' || !autoVerifyCommand ? 'auto-detect' : autoVerifyCommand}) — verifies changes automatically after code is written`
                     : `Auto-verify OFF (${autoVerifyCommand === 'auto' || !autoVerifyCommand ? 'auto-detect' : autoVerifyCommand}) — click to auto-verify changes after code is written`
                 }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
                   autoVerifyEnabled
-                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/30'
-                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -1083,31 +1086,29 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 aria-pressed={thinkEnabled}
                 aria-label="Thinking"
                 title="Thinking"
-                className={`inline-flex items-center justify-center p-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 ${
                   thinkEnabled
-                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/30'
-                    : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                 }`}
               >
-                <Brain className="w-3.5 h-3.5" />
+                <Brain className="w-4 h-4" />
               </button>
             )}
-
-            <div className="hidden 2xl:block h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0" />
 
             <select
               aria-label="Active model"
               value={selectedModel}
               onChange={(e) => onSelectModel(e.target.value)}
-              className="text-xs font-mono bg-slate-100 dark:bg-[#191D27] border border-slate-200 dark:border-slate-700/80 rounded-lg px-2 py-1.5 text-slate-800 dark:text-slate-200 min-w-[96px] max-w-[155px] truncate focus:outline-none focus:border-blue-500"
+              className="text-xs font-mono bg-transparent hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-xl px-2 py-1.5 text-zinc-700 dark:text-zinc-300 min-w-[90px] max-w-[165px] truncate focus:outline-none focus:bg-zinc-100 dark:focus:bg-white/[0.08] cursor-pointer transition-colors"
             >
               {models.map((m) => (
                 <option
                   key={m.name}
                   value={m.name}
-                  className="bg-white dark:bg-[#161B26] text-slate-900 dark:text-slate-100"
+                  className="bg-white dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100"
                 >
-                  {m.name} {m.parameterSize !== 'Unknown' ? `(${m.parameterSize})` : ''}
+                  {m.name}
                 </option>
               ))}
             </select>
@@ -1121,16 +1122,16 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   aria-expanded={profileMenuOpen}
                   data-testid="composer-profile-select"
                   onClick={() => setProfileMenuOpen((open) => !open)}
-                  className={`inline-flex items-center gap-1.5 bg-slate-100 dark:bg-[#191D27] border rounded-lg px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 transition-colors max-w-[155px] ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white transition-colors max-w-[148px] ${
                     profileMenuOpen
-                      ? 'border-blue-500 ring-2 ring-blue-500/15'
-                      : 'border-slate-200 dark:border-slate-700/80'
+                      ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
+                      : 'hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Sliders className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <Sliders className="w-3 h-3 text-zinc-400 shrink-0" />
                   <span className="truncate">{activeProfileObj?.name || 'Profile'}</span>
                   <ChevronDown
-                    className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${
+                    className={`w-3 h-3 text-zinc-400 shrink-0 transition-transform ${
                       profileMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -1141,12 +1142,12 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     role="listbox"
                     aria-label="Model profiles"
                     data-testid="composer-profile-menu"
-                    className="absolute bottom-full left-0 mb-2 w-64 max-w-[85vw] rounded-xl border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#141923] shadow-xl py-1.5 z-40"
+                    className="absolute bottom-full left-0 mb-2 w-64 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-40"
                   >
-                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                       Persona / Profile
                     </div>
-                    <div className="max-h-64 overflow-y-auto px-1 space-y-0.5">
+                    <div className="max-h-64 overflow-y-auto px-1.5 space-y-0.5">
                       {profiles.map((p) => {
                         const selected = p.id === activeProfileId;
                         return (
@@ -1159,10 +1160,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                               onSelectProfile(p.id);
                               setProfileMenuOpen(false);
                             }}
-                            className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-start justify-between gap-2 ${
+                            className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 ${
                               selected
-                                ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300'
-                                : 'text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                                ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
+                                : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
                             }`}
                           >
                             <div className="min-w-0">
@@ -1170,13 +1171,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                                 {p.name}
                               </div>
                               {p.description && (
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5 line-clamp-2">
+                                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5 line-clamp-2">
                                   {p.description}
                                 </div>
                               )}
                             </div>
                             {selected && (
-                              <Check className="w-3.5 h-3.5 text-blue-500 shrink-0 mt-0.5" />
+                              <Check className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
                             )}
                           </button>
                         );
@@ -1195,15 +1196,17 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 onClick={onOpenCommandPalette}
                 aria-label="Open command palette"
                 title="Command Palette (Ctrl+K)"
-                className="hidden md:inline-flex items-center gap-0.5 px-2 py-1 rounded-md text-[11px] font-mono text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-800 shrink-0"
+                className="hidden md:inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0 transition-colors"
               >
                 <Command className="w-3 h-3" />K
               </button>
             )}
 
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums hidden 2xl:inline whitespace-nowrap">
-              {demoMode ? 'Demo · ' : ''}{promptTokenCount}/{Math.round(numCtx / 1024)}K
-            </span>
+            {promptTokenCount > 0 && (
+              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums hidden 2xl:inline whitespace-nowrap">
+                {demoMode ? 'Demo · ' : ''}{promptTokenCount}/{Math.round(numCtx / 1024)}K
+              </span>
+            )}
 
             {isStreaming ? (
               <div className="flex items-center gap-1.5 shrink-0">
@@ -1215,7 +1218,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Queue follow-up prompt"
                     title="Queue follow-up prompt (Enter)"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                   >
                     <ListPlus className="w-3.5 h-3.5" />
                     Queue
@@ -1225,10 +1228,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   type="button"
                   onClick={onStop}
                   aria-label="Stop generation"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap shrink-0"
+                  title="Stop generation"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors shrink-0"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  Stop
                 </button>
               </div>
             ) : (
@@ -1240,10 +1243,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 }}
                 disabled={!hasDraftInput}
                 aria-label="Send prompt"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                title="Send prompt (Enter)"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-25 disabled:pointer-events-none text-white dark:text-zinc-950 transition-all shrink-0"
               >
-                <ArrowUp className="w-3.5 h-3.5" />
-                Run
+                <ArrowUp className="w-4 h-4 stroke-[2.25]" />
               </button>
             )}
           </div>

@@ -280,7 +280,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-black/55 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
@@ -289,24 +289,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         aria-label="Command palette"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
-        className="w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+        <div className="flex items-center gap-3 px-4 py-3 border-b border-zinc-200/80 dark:border-white/[0.07]">
+          <Search className="w-4 h-4 text-zinc-400 shrink-0" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search files, models, artifacts, sessions, or actions..."
             aria-label="Command palette search"
-            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+            className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
           />
-          <span className="text-[11px] font-mono text-slate-400">ESC</span>
+          <span className="text-[11px] font-mono text-zinc-400">ESC</span>
         </div>
 
-        <div className="max-h-80 overflow-y-auto py-2">
+        <div className="max-h-80 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-slate-500">
+            <div className="px-4 py-8 text-center text-xs text-zinc-500">
               No matching commands or workspace items.
             </div>
           ) : (
@@ -321,17 +321,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     item.onSelect();
                     onClose();
                   }}
-                  className={`w-full px-4 py-2 flex items-center justify-between gap-3 text-left transition-colors ${
+                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-3 text-left transition-colors ${
                     active
-                      ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                      ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-50'
+                      : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100/70 dark:hover:bg-white/[0.04]'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     {getIcon(item)}
                     <span className="text-xs font-medium truncate">{item.label}</span>
                   </div>
-                  <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                  <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
                     {item.hint || item.category}
                   </span>
                 </button>

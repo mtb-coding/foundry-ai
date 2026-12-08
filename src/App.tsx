@@ -27,6 +27,7 @@ import {
   Server,
   SlidersHorizontal,
   Sparkles,
+  SquarePen,
   Sun,
   Trash2,
   X,
@@ -393,7 +394,7 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
   const [studioTab, setStudioTab] = useState<'artifact' | 'files'>('artifact');
-  const [layoutMode, setLayoutMode] = useState<'split' | 'chat' | 'studio'>('split');
+  const [layoutMode, setLayoutMode] = useState<'split' | 'chat' | 'studio'>('chat');
   const [mobileTab, setMobileTab] = useState<'chat' | 'studio'>('chat');
   const [splitPercent, setSplitPercent] = useState(DEFAULT_SPLIT_PERCENT);
   const [isResizing, setIsResizing] = useState(false);
@@ -2474,6 +2475,7 @@ export default function App() {
           autoOpenedKeyRef.current = autoKey;
           setActiveArtifactId(latest.id);
           setStudioTab('artifact');
+          setLayoutMode((m) => (m === 'chat' ? 'split' : m));
           setSelectedVersionMap((prev) => {
             const copy = { ...prev };
             delete copy[latest.id];
@@ -2484,6 +2486,7 @@ export default function App() {
         const latestArtId = patchedArtifactIds[patchedArtifactIds.length - 1];
         setActiveArtifactId(latestArtId);
         setStudioTab('artifact');
+        setLayoutMode((m) => (m === 'chat' ? 'split' : m));
         setSelectedVersionMap((prev) => {
           const copy = { ...prev };
           delete copy[latestArtId];
@@ -3884,67 +3887,75 @@ export default function App() {
   );
 
   const workspaceFileCount = Object.keys(activeSession.files).length;
+  const lastSessionMessage = activeSession.messages[activeSession.messages.length - 1];
+  const latestAssistantHasFollowUps = Boolean(
+    lastSessionMessage &&
+      lastSessionMessage.role === 'assistant' &&
+      !isStreaming &&
+      lastSessionMessage.followUps &&
+      lastSessionMessage.followUps.length > 0
+  );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#F8FAFC] dark:bg-[#0B0D11] text-slate-900 dark:text-[#F4F5F7]">
+    <div className="h-screen w-screen overflow-hidden flex bg-[#FAFAFA] dark:bg-[#111113] text-zinc-900 dark:text-[#EDEDEF]">
       {/* Mobile backdrop when sidebar drawer is open */}
       {sidebarOpen && (
         <div
           aria-hidden="true"
           onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-[2px] lg:hidden"
         />
       )}
 
       {/* Left Collapsible Sessions Sidebar */}
       {sidebarOpen && (
-        <aside className="fixed inset-y-0 left-0 z-40 lg:static w-64 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F1218] flex flex-col">
-          <div className="h-14 px-3.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800/90">
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+        <aside className="fixed inset-y-0 left-0 z-40 lg:static w-[264px] shrink-0 border-r border-zinc-200/80 dark:border-white/[0.06] bg-[#F4F4F5] dark:bg-[#0B0B0D] flex flex-col">
+          <div className="h-14 px-3.5 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0 pl-1">
               Foundry
             </span>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 data-testid="new-incognito-btn"
                 onClick={handleNewIncognitoSession}
                 aria-label="New temporary incognito chat"
-                title="Temporary incognito chat (not saved to history or memory)"
-                className="inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-violet-600 dark:text-slate-400 dark:hover:text-violet-300 hover:border-violet-500/40 hover:bg-violet-500/8 transition-colors shrink-0"
+                title="Temporary chat (not saved to history or memory)"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-zinc-500 hover:text-violet-600 dark:text-zinc-400 dark:hover:text-violet-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors shrink-0"
               >
-                <EyeOff className="w-3.5 h-3.5" />
+                <EyeOff className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={handleNewSession}
                 aria-label="New session"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                title="New chat"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-zinc-600 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
-                New
+                <SquarePen className="w-4 h-4" />
               </button>
             </div>
           </div>
 
           {/* Sidebar Session Search */}
-          <div className="px-2.5 pt-2.5 pb-1">
+          <div className="px-3 pb-2 shrink-0">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={sessionSearchQuery}
                 onChange={(e) => setSessionSearchQuery(e.target.value)}
                 data-testid="sidebar-session-search"
                 aria-label="Search sessions, files, and artifacts"
-                placeholder="Search chats, files, artifacts..."
-                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#141822] text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                placeholder="Search chats..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-transparent bg-zinc-200/60 dark:bg-white/[0.04] hover:bg-zinc-200/80 dark:hover:bg-white/[0.06] text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:bg-white dark:focus:bg-[#161619] focus:border-zinc-300 dark:focus:border-white/[0.12] transition-colors"
               />
               {sessionSearchQuery && (
                 <button
                   type="button"
                   onClick={() => setSessionSearchQuery('')}
                   aria-label="Clear session search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-100"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -3952,10 +3963,10 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+          <div className="flex-1 overflow-y-auto px-2.5 py-1 space-y-4">
             {/* Projects Section */}
-            <div data-testid="sidebar-projects-section" className="space-y-0.5 pb-1.5 border-b border-slate-200/70 dark:border-slate-800/70">
-              <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            <div data-testid="sidebar-projects-section" className="space-y-0.5">
+              <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
                 <span className="inline-flex items-center gap-1.5">
                   <FolderKanban className="w-3 h-3" />
                   Projects
@@ -3966,7 +3977,7 @@ export default function App() {
                   onClick={() => setProjectModalState({ open: true, project: null })}
                   aria-label="Create new project"
                   title="New project"
-                  className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  className="p-0.5 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
@@ -3977,14 +3988,14 @@ export default function App() {
                     type="button"
                     data-testid="sidebar-project-all"
                     onClick={() => setActiveProjectId(null)}
-                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs transition-colors ${
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] transition-colors ${
                       activeProjectId === null
-                        ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white font-medium'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
+                        ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-medium'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
                     <span className="truncate">All Chats</span>
-                    <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                       {sessions.length}
                     </span>
                   </button>
@@ -3995,16 +4006,16 @@ export default function App() {
                       <div
                         key={proj.id}
                         data-testid={`sidebar-project-${proj.id}`}
-                        className={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                        className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 transition-colors ${
                           projSelected
-                            ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white font-medium'
-                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
+                            ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-medium'
+                            : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
                         <button
                           type="button"
                           onClick={() => setActiveProjectId(projSelected ? null : proj.id)}
-                          className="flex-1 min-w-0 flex items-center gap-2 text-left text-xs"
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left text-[12.5px]"
                         >
                           <span
                             className={`w-2 h-2 rounded-full shrink-0 ${
@@ -4014,7 +4025,7 @@ export default function App() {
                           <span className="truncate">{proj.name}</span>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
-                          <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                          <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                             {count}
                           </span>
                           <button
@@ -4023,7 +4034,7 @@ export default function App() {
                             onClick={() => setProjectModalState({ open: true, project: proj })}
                             aria-label={`Edit project ${proj.name}`}
                             title="Edit project instructions & files"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white transition-opacity"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-opacity"
                           >
                             <Pencil className="w-3 h-3" />
                           </button>
@@ -4036,177 +4047,185 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setProjectModalState({ open: true, project: null })}
-                  className="w-full px-2 py-1.5 rounded-lg text-left text-[11.5px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-[#151922] transition-colors"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] transition-colors flex items-center gap-1.5"
                 >
-                  + Create a project for shared files & instructions
+                  <Plus className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <span className="truncate">New project</span>
                 </button>
               )}
             </div>
 
-            <div className="space-y-1">
-            <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              <span>
-                {sessionSearchQuery.trim()
-                  ? 'Matching Sessions'
-                  : activeProjectId
-                  ? projects.find((p) => p.id === activeProjectId)?.name || 'Project Chats'
-                  : 'Sessions'}
-              </span>
-              <span className="font-mono tabular-nums">{filteredSessions.length}</span>
-            </div>
-            {filteredSessions.length === 0 ? (
-              <div className="px-2.5 py-6 text-center text-xs text-slate-400 dark:text-slate-500">
-                {sessionSearchQuery.trim()
-                  ? `No sessions match "${sessionSearchQuery.trim()}".`
-                  : 'No chats in this project yet. Click New to start one.'}
+            {/* Chats List */}
+            <div className="space-y-0.5">
+              <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                <span className="truncate">
+                  {sessionSearchQuery.trim()
+                    ? 'Matching Chats'
+                    : activeProjectId
+                    ? projects.find((p) => p.id === activeProjectId)?.name || 'Project Chats'
+                    : 'Recent'}
+                </span>
+                <span className="font-mono tabular-nums">{filteredSessions.length}</span>
               </div>
-            ) : (
-              filteredSessions.map(({ session: sess, matchLabel }) => {
-                const isSelected = activeView === 'chat' && sess.id === activeSession.id;
-                const fCount = Object.keys(sess.files).length;
-                const queuedCount = getSessionQueue(promptQueues, sess.id).length;
-                const isEditingSidebar =
-                  editingTitleSessionId === sess.id && editingTitleTarget === 'sidebar';
-                return (
-                  <div
-                    key={sess.id}
-                    data-testid={`sidebar-session-${sess.id}`}
-                    className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
-                      isSelected
-                        ? 'bg-slate-100 dark:bg-[#191E28] text-slate-900 dark:text-white'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-[#151922]'
-                    }`}
-                  >
-                    {isEditingSidebar ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          handleCommitRenameSession();
-                        }}
-                        className="flex-1 min-w-0 flex items-center gap-1"
-                      >
-                        <input
-                          type="text"
-                          autoFocus
-                          value={titleDraft}
-                          onChange={(e) => setTitleDraft(e.target.value)}
-                          onBlur={handleCommitRenameSession}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              handleCancelRenameSession();
-                            }
+              {filteredSessions.length === 0 ? (
+                <div className="px-2.5 py-6 text-center text-xs text-zinc-400 dark:text-zinc-500">
+                  {sessionSearchQuery.trim()
+                    ? `No chats match "${sessionSearchQuery.trim()}".`
+                    : 'No chats in this project yet.'}
+                </div>
+              ) : (
+                filteredSessions.map(({ session: sess, matchLabel }) => {
+                  const isSelected = activeView === 'chat' && sess.id === activeSession.id;
+                  const fCount = Object.keys(sess.files).length;
+                  const queuedCount = getSessionQueue(promptQueues, sess.id).length;
+                  const isEditingSidebar =
+                    editingTitleSessionId === sess.id && editingTitleTarget === 'sidebar';
+                  const hasMetaSubtitle = Boolean(matchLabel || fCount > 0 || queuedCount > 0);
+                  return (
+                    <div
+                      key={sess.id}
+                      data-testid={`sidebar-session-${sess.id}`}
+                      className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
+                        isSelected
+                          ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-100'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {isEditingSidebar ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleCommitRenameSession();
                           }}
-                          aria-label="Rename session"
-                          data-testid="sidebar-rename-input"
-                          className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-white dark:bg-[#0D1016] text-xs font-medium text-slate-900 dark:text-white focus:outline-none"
-                        />
-                      </form>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveSessionId(sess.id);
-                          setActiveArtifactId(null);
-                          setSelectedFilePath(null);
-                          setQuotes([]);
-                          setActiveView('chat');
-                        }}
-                        onDoubleClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
-                        className="flex-1 min-w-0 text-left"
-                      >
-                        <div className="text-xs font-medium truncate flex items-center gap-1.5">
-                          {sess.incognito && (
-                            <EyeOff
-                              data-testid="session-incognito-icon"
-                              className="w-3 h-3 text-violet-500 shrink-0"
-                            />
-                          )}
-                          {!sess.incognito && !activeProjectId && sess.projectId && (() => {
-                            const proj = projects.find((p) => p.id === sess.projectId);
-                            return proj ? (
-                              <span
-                                title={`Project: ${proj.name}`}
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  PROJECT_COLOR_DOT_CLASSES[proj.color]
-                                }`}
+                          className="flex-1 min-w-0 flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={titleDraft}
+                            onChange={(e) => setTitleDraft(e.target.value)}
+                            onBlur={handleCommitRenameSession}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                handleCancelRenameSession();
+                              }
+                            }}
+                            aria-label="Rename session"
+                            data-testid="sidebar-rename-input"
+                            className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-white dark:bg-[#141418] text-xs font-medium text-zinc-900 dark:text-white focus:outline-none"
+                          />
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSessionId(sess.id);
+                            setActiveArtifactId(null);
+                            setSelectedFilePath(null);
+                            setQuotes([]);
+                            setActiveView('chat');
+                          }}
+                          onDoubleClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <div className="text-[13px] font-medium truncate flex items-center gap-1.5">
+                            {sess.incognito && (
+                              <EyeOff
+                                data-testid="session-incognito-icon"
+                                className="w-3.5 h-3.5 text-violet-400 shrink-0"
                               />
-                            ) : null;
-                          })()}
-                          {sess.pinned && (
-                            <Pin
-                              data-testid="session-pinned-icon"
-                              className="w-3 h-3 text-blue-500 shrink-0"
-                            />
+                            )}
+                            {!sess.incognito && !activeProjectId && sess.projectId && (() => {
+                              const proj = projects.find((p) => p.id === sess.projectId);
+                              return proj ? (
+                                <span
+                                  title={`Project: ${proj.name}`}
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    PROJECT_COLOR_DOT_CLASSES[proj.color]
+                                  }`}
+                                />
+                              ) : null;
+                            })()}
+                            {sess.pinned && (
+                              <Pin
+                                data-testid="session-pinned-icon"
+                                className="w-3 h-3 text-blue-400 shrink-0"
+                              />
+                            )}
+                            {sess.parentSessionId && (
+                              <GitBranch className="w-3 h-3 text-zinc-400 shrink-0" />
+                            )}
+                            <span className="truncate">{sess.title}</span>
+                          </div>
+                          {hasMetaSubtitle && (
+                            <div className="text-[11px] text-zinc-400 dark:text-zinc-500 font-mono tabular-nums mt-0.5 truncate flex items-center gap-1.5">
+                              {matchLabel ? (
+                                <span className="truncate">{matchLabel}</span>
+                              ) : fCount > 0 ? (
+                                <span className="truncate">{fCount} {fCount === 1 ? 'file' : 'files'}</span>
+                              ) : null}
+                              {queuedCount > 0 && (
+                                <span
+                                  data-testid="sidebar-session-queued-badge"
+                                  className="px-1 py-0 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-medium shrink-0"
+                                >
+                                  {queuedCount} queued
+                                </span>
+                              )}
+                            </div>
                           )}
-                          {sess.parentSessionId && (
-                            <GitBranch className="w-3 h-3 text-blue-500 shrink-0" />
-                          )}
-                          <span className="truncate">{sess.title}</span>
+                        </button>
+                      )}
+                      {!isEditingSidebar && (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="session-rename-btn"
+                            onClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
+                            aria-label={`Rename ${sess.title}`}
+                            title="Rename session"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 rounded transition-opacity"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="session-pin-btn"
+                            onClick={() => handleTogglePinSession(sess.id)}
+                            aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
+                            title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
+                            className={`p-1 rounded transition-opacity ${
+                              sess.pinned
+                                ? 'text-blue-400 hover:text-zinc-500 opacity-100'
+                                : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-blue-400'
+                            }`}
+                          >
+                            {sess.pinned ? (
+                              <PinOff className="w-3 h-3" />
+                            ) : (
+                              <Pin className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSession(sess.id)}
+                            aria-label={`Delete ${sess.title}`}
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-red-400 rounded transition-opacity"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
                         </div>
-                        <div className="text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums mt-0.5 truncate flex items-center gap-1.5">
-                          <span className="truncate">
-                            {matchLabel ? matchLabel : `${sess.messages.length} msgs · ${fCount} files`}
-                          </span>
-                          {queuedCount > 0 && (
-                            <span
-                              data-testid="sidebar-session-queued-badge"
-                              className="px-1 py-0 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-medium shrink-0"
-                            >
-                              {queuedCount} queued
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    )}
-                    {!isEditingSidebar && (
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          data-testid="session-rename-btn"
-                          onClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
-                          aria-label={`Rename ${sess.title}`}
-                          title="Rename session"
-                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 rounded transition-opacity"
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="session-pin-btn"
-                          onClick={() => handleTogglePinSession(sess.id)}
-                          aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
-                          title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
-                          className={`p-1 rounded transition-opacity ${
-                            sess.pinned
-                              ? 'text-blue-500 hover:text-slate-500 opacity-100'
-                              : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-slate-400 hover:text-blue-500'
-                          }`}
-                        >
-                          {sess.pinned ? (
-                            <PinOff className="w-3.5 h-3.5" />
-                          ) : (
-                            <Pin className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSession(sess.id)}
-                          aria-label={`Delete ${sess.title}`}
-                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-slate-400 hover:text-red-500 rounded transition-opacity"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
-          <div className="p-3 border-t border-slate-200 dark:border-slate-800/90 space-y-1.5">
+          {/* Compact Workspace Nav & Bottom Utility Dock */}
+          <div className="p-2.5 border-t border-zinc-200/80 dark:border-white/[0.06] space-y-1 shrink-0">
             <button
               type="button"
               data-testid="sidebar-routines-btn"
@@ -4214,25 +4233,25 @@ export default function App() {
                 setActiveView((v) => (v === 'routines' ? 'chat' : 'routines'));
                 if (window.innerWidth < 1024) setSidebarOpen(false);
               }}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                 activeView === 'routines'
-                  ? 'bg-blue-600/12 text-blue-600 dark:text-blue-400'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26]'
+                  ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
               }`}
             >
               <span className="inline-flex items-center gap-2">
-                <CalendarClock className="w-3.5 h-3.5 text-blue-500" />
+                <CalendarClock className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
                 Routines
               </span>
               {unreadRoutineCount > 0 ? (
                 <span
                   data-testid="sidebar-routines-unread"
-                  className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10.5px] font-mono font-semibold tabular-nums"
+                  className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-mono font-semibold tabular-nums"
                 >
                   {unreadRoutineCount} new
                 </span>
               ) : (
-                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                   {routines.some((r) => typeof r.queuedAt === 'number')
                     ? `${routines.filter((r) => typeof r.queuedAt === 'number').length} queued`
                     : routines.filter((r) => r.enabled).length}
@@ -4244,13 +4263,13 @@ export default function App() {
               type="button"
               data-testid="sidebar-skills-btn"
               onClick={() => setSkillsOpen(true)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
+              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] transition-colors"
             >
               <span className="inline-flex items-center gap-2">
-                <BookMarked className="w-3.5 h-3.5 text-blue-500" />
+                <BookMarked className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
                 Skills
               </span>
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                 {skills.filter((s) => s.enabled).length}
               </span>
             </button>
@@ -4258,80 +4277,93 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMemoryOpen(true)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
+              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] transition-colors"
             >
               <span className="inline-flex items-center gap-2">
-                <Brain className="w-3.5 h-3.5 text-blue-500" />
+                <Brain className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
                 Memory
               </span>
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                 {activeSessionMemories.length}
               </span>
             </button>
 
-            <button
-              type="button"
-              data-testid="sidebar-backup-btn"
-              onClick={() => setBackupOpen(true)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
-            >
-              <span className="inline-flex items-center gap-2">
-                <HardDriveDownload className="w-3.5 h-3.5 text-slate-500" />
-                Backup & Restore
-              </span>
-            </button>
+            <div className="pt-1.5 mt-1 border-t border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between gap-1">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="flex-1 min-w-0 inline-flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.05] transition-colors text-left"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    settings.demoMode
+                      ? 'bg-amber-400'
+                      : connectionStatus.ok
+                      ? 'bg-emerald-400'
+                      : 'bg-zinc-500'
+                  }`}
+                />
+                <span className="truncate">
+                  {settings.demoMode
+                    ? 'Demo Mode'
+                    : connectionStatus.ok
+                    ? 'Ollama Online'
+                    : 'Ollama Offline'}
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Server className="w-3.5 h-3.5 text-slate-500" />
-                {settings.demoMode
-                  ? 'Demo Mode'
-                  : connectionStatus.ok
-                  ? 'Ollama Connected'
-                  : 'Ollama Offline'}
-              </span>
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-            </button>
+              <button
+                type="button"
+                data-testid="sidebar-backup-btn"
+                onClick={() => setBackupOpen(true)}
+                aria-label="Backup and restore"
+                title="Backup & Restore"
+                className="p-1.5 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+              >
+                <HardDriveDownload className="w-3.5 h-3.5" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              aria-label="Toggle theme"
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#181C26] transition-colors"
-            >
-              <span className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                aria-label="Toggle theme"
+                title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="p-1.5 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+              >
                 {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                {theme === 'dark' ? 'Light Appearance' : 'Dark Appearance'}
-              </span>
-            </button>
+              </button>
+            </div>
           </div>
         </aside>
       )}
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar (3-zone, single-line controls) */}
-        <header className="h-14 shrink-0 px-4 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0D1016] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Top Bar (airy 3-zone header) */}
+        <header
+          className={`relative z-30 h-14 shrink-0 px-4 sm:px-5 bg-[#FAFAFA]/85 dark:bg-[#111113]/85 backdrop-blur-md flex items-center justify-between gap-4 border-b transition-colors ${
+            layoutMode === 'chat' && activeView === 'chat' && activeSession.messages.length === 0
+              ? 'border-transparent'
+              : 'border-zinc-200/70 dark:border-white/[0.06]'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
               aria-label="Toggle sessions sidebar"
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.06] transition-colors"
             >
               <PanelLeft className="w-4 h-4" />
             </button>
             {!sidebarOpen && (
-              <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+              <span className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
                 Foundry
               </span>
             )}
             {activeView === 'routines' ? (
-              <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate max-w-[140px] sm:max-w-[260px]">
+              <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[140px] sm:max-w-[260px]">
                 Scheduled Routines
               </span>
             ) : editingTitleSessionId === activeSession.id && editingTitleTarget === 'header' ? (
@@ -4355,7 +4387,7 @@ export default function App() {
                   }}
                   aria-label="Edit session title"
                   data-testid="header-rename-input"
-                  className="w-44 sm:w-64 px-2 py-0.5 rounded-md border border-blue-500 bg-white dark:bg-[#141822] text-sm font-medium text-slate-900 dark:text-white focus:outline-none"
+                  className="w-44 sm:w-64 px-2 py-0.5 rounded-md border border-blue-500 bg-white dark:bg-[#18181B] text-sm font-medium text-zinc-900 dark:text-white focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -4369,7 +4401,7 @@ export default function App() {
                   type="button"
                   onClick={handleCancelRenameSession}
                   aria-label="Cancel renaming"
-                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -4392,7 +4424,7 @@ export default function App() {
                     handleStartRenameSession(activeSession.id, activeSession.title, 'header')
                   }
                   title="Click to rename session"
-                  className="text-sm font-medium text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white truncate max-w-[140px] sm:max-w-[220px] text-left transition-colors"
+                  className="text-sm font-medium text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white truncate max-w-[160px] sm:max-w-[260px] text-left transition-colors"
                 >
                   {activeSession.title}
                 </button>
@@ -4404,7 +4436,7 @@ export default function App() {
                   }
                   aria-label="Rename active session"
                   title="Rename session"
-                  className="p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all shrink-0"
+                  className="p-1 rounded-md text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-all shrink-0"
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
@@ -4416,7 +4448,7 @@ export default function App() {
                     onClick={() => void handleRegenerateSessionTitle(activeSession.id)}
                     aria-label="Regenerate session title"
                     title="Auto-generate title from conversation"
-                    className={`p-1 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all shrink-0 ${
+                    className={`p-1 rounded-md text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-all shrink-0 ${
                       regeneratingTitleSessionId === activeSession.id
                         ? 'opacity-100 text-blue-500'
                         : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
@@ -4447,11 +4479,13 @@ export default function App() {
                     onChange={(e) =>
                       handleAssignSessionProject(activeSession.id, e.target.value || undefined)
                     }
-                    className="hidden xl:block text-[11px] bg-slate-100 dark:bg-[#161A23] border border-slate-200 dark:border-slate-800 rounded-md px-2 py-1 text-slate-600 dark:text-slate-300 max-w-[130px] truncate focus:outline-none focus:border-blue-500"
+                    className="hidden xl:block text-[11px] bg-zinc-200/60 dark:bg-white/[0.05] border border-transparent hover:border-zinc-300 dark:hover:border-white/[0.1] rounded-lg px-2 py-1 text-zinc-600 dark:text-zinc-300 max-w-[130px] truncate focus:outline-none focus:border-blue-500"
                   >
-                    <option value="">No Project</option>
+                    <option value="" className="bg-white dark:bg-[#18181B]">
+                      No Project
+                    </option>
                     {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
+                      <option key={p.id} value={p.id} className="bg-white dark:bg-[#18181B]">
                         {p.name}
                       </option>
                     ))}
@@ -4464,7 +4498,7 @@ export default function App() {
           {/* Center: Layout Mode Switcher (Desktop) & Mobile View Switcher (Chat view only) */}
           {activeView === 'chat' ? (
             <div className="flex items-center gap-2 shrink-0">
-              <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
+              <div className="hidden lg:inline-flex items-center p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.06]">
                 <button
                   type="button"
                   onClick={() => {
@@ -4472,10 +4506,10 @@ export default function App() {
                     setMobileTab('chat');
                   }}
                   aria-pressed={layoutMode === 'chat'}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     layoutMode === 'chat'
-                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
@@ -4485,10 +4519,10 @@ export default function App() {
                   type="button"
                   onClick={() => setLayoutMode('split')}
                   aria-pressed={layoutMode === 'split'}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     layoutMode === 'split'
-                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <Columns2 className="w-3.5 h-3.5" />
@@ -4501,10 +4535,10 @@ export default function App() {
                     setMobileTab('studio');
                   }}
                   aria-pressed={layoutMode === 'studio'}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     layoutMode === 'studio'
-                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
@@ -4512,14 +4546,14 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="inline-flex lg:hidden items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
+              <div className="inline-flex lg:hidden items-center p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.06]">
                 <button
                   type="button"
                   onClick={() => setMobileTab('chat')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 ${
                     mobileTab === 'chat'
-                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white'
-                      : 'text-slate-500'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100'
+                      : 'text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
                   Chat
@@ -4527,10 +4561,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMobileTab('studio')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 ${
                     mobileTab === 'studio'
-                      ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white'
-                      : 'text-slate-500'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100'
+                      : 'text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
                   Studio
@@ -4542,7 +4576,7 @@ export default function App() {
           )}
 
           {/* Right: Turn Jump List & Engine Settings */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {activeView === 'chat' && userTurns.length > 0 && (
               <div ref={turnJumpRef} className="relative">
                 <button
@@ -4552,15 +4586,15 @@ export default function App() {
                   aria-haspopup="menu"
                   onClick={() => setTurnJumpOpen((v) => !v)}
                   title="Quick jump to any conversation turn"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     turnJumpOpen
-                      ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151922] hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200'
+                      ? 'bg-zinc-200/80 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   <ListTree className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">Turns</span>
-                  <span className="font-mono tabular-nums text-[11px] opacity-80">
+                  <span className="font-mono tabular-nums text-[11px] opacity-75">
                     ({userTurns.length})
                   </span>
                 </button>
@@ -4569,13 +4603,13 @@ export default function App() {
                   <div
                     role="menu"
                     data-testid="turn-jump-menu"
-                    className="absolute right-0 top-full mt-2 w-80 max-w-[88vw] rounded-xl border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#141923] shadow-xl py-1.5 z-40"
+                    className="absolute right-0 top-full mt-2 w-80 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/20 dark:shadow-black/60 py-1.5 z-40"
                   >
-                    <div className="px-3 py-1.5 flex items-center justify-between border-b border-slate-200/70 dark:border-slate-800/70">
-                      <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    <div className="px-3.5 py-2 flex items-center justify-between border-b border-zinc-200/70 dark:border-white/[0.07]">
+                      <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
                         Conversation Turns
                       </span>
-                      <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                      <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                         {userTurns.length} {userTurns.length === 1 ? 'prompt' : 'prompts'}
                       </span>
                     </div>
@@ -4587,11 +4621,11 @@ export default function App() {
                           onChange={(e) => setTurnJumpQuery(e.target.value)}
                           placeholder="Filter turns..."
                           aria-label="Filter conversation turns"
-                          className="w-full px-2.5 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1017] text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500"
                         />
                       </div>
                     )}
-                    <div className="max-h-72 overflow-y-auto p-1 space-y-0.5">
+                    <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
                       {userTurns
                         .map((turn, turnIdx) => ({ turn, turnIdx }))
                         .filter(({ turn }) =>
@@ -4611,9 +4645,9 @@ export default function App() {
                               role="menuitem"
                               data-testid="turn-jump-item"
                               onClick={() => handleJumpToTurn(turn.id)}
-                              className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-blue-500/10 text-xs text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-300 flex items-start gap-2 transition-colors"
+                              className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-xs text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white flex items-start gap-2 transition-colors"
                             >
-                              <span className="font-mono text-[10.5px] text-slate-400 tabular-nums mt-0.5 shrink-0 w-5">
+                              <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500 tabular-nums mt-0.5 shrink-0 w-5">
                                 {turnIdx + 1}.
                               </span>
                               <span className="line-clamp-2 leading-snug min-w-0 flex-1">
@@ -4631,10 +4665,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151922] hover:border-slate-300 dark:hover:border-slate-600 text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+              aria-label="Engine Settings"
+              title="Engine Settings"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 transition-colors"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Engine Settings</span>
+              <span className="hidden sm:inline">Settings</span>
             </button>
           </div>
         </header>
@@ -4692,45 +4728,45 @@ export default function App() {
               getWorkspacePaneClasses(layoutMode, mobileTab).chatClass
             } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
-            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
+            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
               {activeSession.messages.length === 0 ? (
-                <div className="h-full max-w-2xl mx-auto flex flex-col justify-center space-y-6">
-                  <div className="space-y-2">
+                <div className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-8 py-8">
+                  <div className="space-y-2.5 text-center sm:text-left">
                     {activeSession.incognito ? (
                       <>
                         <div className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-600 dark:text-violet-300">
                           <EyeOff className="w-4 h-4" />
                           Temporary Incognito Session
                         </div>
-                        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+                        <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
                           Temporary Chat
                         </h1>
-                        <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                          This session stays in memory only. It is excluded from local history, backups, and saved Memory.
+                        <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
+                          This session stays in memory only and is excluded from local history, backups, and saved Memory.
                         </p>
                       </>
                     ) : (
                       <>
                         {activeSessionProject && (
-                          <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                          <div className="inline-flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
                             <span
                               className={`w-2.5 h-2.5 rounded-full ${
                                 PROJECT_COLOR_DOT_CLASSES[activeSessionProject.color]
                               }`}
                             />
-                            <span>Project: {activeSessionProject.name}</span>
+                            <span>{activeSessionProject.name}</span>
                             {Object.keys(activeSessionProject.files).length > 0 && (
-                              <span className="text-[11px] font-mono text-slate-400">
+                              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
                                 · {Object.keys(activeSessionProject.files).length} shared files
                               </span>
                             )}
                           </div>
                         )}
-                        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
-                          Build locally with Ollama
+                        <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
+                          What are we building today?
                         </h1>
-                        <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                          Prompt local models with autonomous workspace tools, surgical patching, live multi-file React preview, Mermaid diagrams, and local folder sync.
+                        <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
+                          Local Ollama studio for live React artifacts, surgical code edits, workspace tools, and grounded research.
                         </p>
                       </>
                     )}
@@ -4742,12 +4778,12 @@ export default function App() {
                         key={card.title}
                         type="button"
                         onClick={() => handleSubmit(card.prompt)}
-                        className="text-left p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12151D] hover:border-blue-500/60 transition-colors space-y-1.5"
+                        className="group text-left p-4 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.025] hover:bg-zinc-50 dark:hover:bg-white/[0.055] hover:border-zinc-300 dark:hover:border-white/[0.15] transition-all space-y-1.5"
                       >
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                        <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-zinc-950 dark:group-hover:text-white">
                           {card.title}
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        <div className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                           {card.subtitle}
                         </div>
                       </button>
@@ -4755,21 +4791,21 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="max-w-3xl mx-auto space-y-6">
+                <div className="max-w-[780px] mx-auto space-y-8 pb-10">
                   {activeSession.compactedSummary && (
-                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] px-3.5 py-2.5 text-xs">
+                    <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] px-4 py-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           onClick={() => setCompactedBannerExpanded((v) => !v)}
-                          className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 hover:text-blue-500"
+                          className="inline-flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-200 hover:text-blue-500"
                         >
                           {compactedBannerExpanded ? (
-                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                            <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
                           ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                            <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
                           )}
-                          <Archive className="w-3.5 h-3.5 text-blue-500" />
+                          <Archive className="w-3.5 h-3.5 text-zinc-400" />
                           <span>
                             Compacted {activeSession.compactedMessageCount || 0} earlier messages into context summary
                           </span>
@@ -4784,13 +4820,13 @@ export default function App() {
                               compactedAt: undefined,
                             }))
                           }
-                          className="text-[11px] text-slate-400 hover:text-red-500 shrink-0"
+                          className="text-[11px] text-zinc-400 hover:text-red-400 shrink-0"
                         >
                           Reset
                         </button>
                       </div>
                       {compactedBannerExpanded && (
-                        <pre className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto">
+                        <pre className="mt-2.5 pt-2.5 border-t border-zinc-200/70 dark:border-white/[0.07] text-[11px] font-mono text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto">
                           {activeSession.compactedSummary}
                         </pre>
                       )}
@@ -4808,7 +4844,7 @@ export default function App() {
                         message={msg}
                         theme={theme}
                         isStreaming={isLastStreaming}
-                        activeArtifactId={currentArtifact?.id || null}
+                        activeArtifactId={layoutMode !== 'chat' ? currentArtifact?.id || null : null}
                         appliedFiles={activeSession.files}
                         appliedArtifacts={activeSession.artifactVersions}
                         appliedPatchStatuses={appliedPatchStatuses}
@@ -4848,40 +4884,8 @@ export default function App() {
               )}
             </div>
 
-            <div className="shrink-0 px-4 sm:px-6 pb-4 pt-2 bg-[#F8FAFC] dark:bg-[#0B0D11]">
-              <div className="max-w-3xl mx-auto space-y-2">
-                {settings.demoMode && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-amber-500/25 bg-amber-500/8 text-xs text-amber-700 dark:text-amber-300">
-                    <span className="truncate">
-                      Simulated Demo Mode active (no local Ollama connected)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSettingsOpen(true)}
-                      className="font-medium underline underline-offset-2 hover:opacity-80 whitespace-nowrap shrink-0"
-                    >
-                      Connect Ollama
-                    </button>
-                  </div>
-                )}
-
-                {activeSession.messages.length > 0 && (
-                  <div className="flex items-center gap-3 px-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    <span className="tabular-nums truncate">
-                      Context ~{contextPlan.estimatedTokens.toLocaleString()} / {Math.round(settings.numCtx / 1024)}K tokens
-                    </span>
-                    {settings.memoryEnabled && activeSessionMemories.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setMemoryOpen(true)}
-                        className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-                      >
-                        <Brain className="w-3 h-3" />
-                        {activeSessionMemories.length} {activeSessionMemories.length === 1 ? 'memory' : 'memories'}
-                      </button>
-                    )}
-                  </div>
-                )}
+            <div className="shrink-0 px-4 sm:px-8 pb-4 pt-3 bg-[#FAFAFA] dark:bg-[#111113]">
+              <div className="max-w-[780px] mx-auto space-y-2">
                 <VibeComposer
                   prompt={prompt}
                   onPromptChange={setPrompt}
@@ -4907,6 +4911,7 @@ export default function App() {
                   onStop={handleStop}
                   numCtx={settings.numCtx}
                   hasActiveArtifact={Boolean(currentArtifact)}
+                  hideRefinements={latestAssistantHasFollowUps}
                   demoMode={settings.demoMode}
                   agentMode={settings.agentMode}
                   onToggleAgentMode={() =>
@@ -4953,6 +4958,49 @@ export default function App() {
                   onClearQueue={handleClearQueue}
                   onRunNextQueued={handleRunNextQueued}
                 />
+
+                {/* Quiet single-line status micro-footer below composer */}
+                <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-2 text-[11px] text-zinc-400 dark:text-zinc-500">
+                  {settings.demoMode && (
+                    <>
+                      <span>Simulated demo mode</span>
+                      <button
+                        type="button"
+                        onClick={() => setSettingsOpen(true)}
+                        className="text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline underline-offset-2 transition-colors"
+                      >
+                        Connect Ollama
+                      </button>
+                    </>
+                  )}
+                  {activeSession.messages.length > 0 && (
+                    <>
+                      {settings.demoMode && <span aria-hidden="true">·</span>}
+                      <span className="font-mono tabular-nums">
+                        ~{contextPlan.estimatedTokens.toLocaleString()} / {Math.round(settings.numCtx / 1024)}K tokens
+                      </span>
+                      {settings.memoryEnabled &&
+                        !activeSession.incognito &&
+                        activeSessionMemories.length > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={() => setMemoryOpen(true)}
+                              className="inline-flex items-center gap-1 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                            >
+                              <Brain className="w-3 h-3" />
+                              {activeSessionMemories.length}{' '}
+                              {activeSessionMemories.length === 1 ? 'memory' : 'memories'}
+                            </button>
+                          </>
+                        )}
+                    </>
+                  )}
+                  {!settings.demoMode && activeSession.messages.length === 0 && (
+                    <span>Enter to send · Shift+Enter for new line · @ files · / skills</span>
+                  )}
+                </div>
               </div>
             </div>
           </main>
@@ -4989,38 +5037,31 @@ export default function App() {
                   setSplitPercent(MAX_SPLIT_PERCENT);
                 }
               }}
-              className={`hidden lg:flex items-center justify-center relative z-[51] w-1.5 shrink-0 cursor-col-resize touch-none select-none transition-colors focus:outline-none focus-visible:bg-blue-500 before:content-[''] before:absolute before:-inset-x-1.5 before:inset-y-0 before:cursor-col-resize ${
+              className={`hidden lg:flex items-center justify-center relative z-[51] w-px shrink-0 cursor-col-resize touch-none select-none transition-colors focus:outline-none focus-visible:bg-blue-500 before:content-[''] before:absolute before:-inset-x-2 before:inset-y-0 before:cursor-col-resize ${
                 isResizing
                   ? 'bg-blue-500'
-                  : 'bg-slate-200/80 dark:bg-slate-800/80 hover:bg-blue-500'
+                  : 'bg-zinc-200/80 dark:bg-white/[0.08] hover:bg-blue-500/80'
               }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`w-0.5 h-8 rounded-full transition-colors ${
-                  isResizing ? 'bg-white/90' : 'bg-slate-400/50 dark:bg-slate-600/70'
-                }`}
-              />
-            </div>
+            />
           )}
 
           {/* Right Studio Pane (Artifact Preview + Workspace Files) */}
           <section
             data-testid="studio-pane"
-            className={`h-full flex-col min-w-0 border-slate-200 dark:border-slate-800/80 ${
+            className={`h-full flex-col min-w-0 bg-white dark:bg-[#0E0E11] border-zinc-200/80 dark:border-white/[0.06] ${
               getWorkspacePaneClasses(layoutMode, mobileTab).studioClass
             } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
             {/* Studio Tab Switcher */}
-            <div className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#10131B] flex items-center justify-between">
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#181C26]">
+            <div className="shrink-0 h-12 px-4 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[#FAFAFA] dark:bg-[#0E0E11] flex items-center justify-between gap-2">
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.06]">
                 <button
                   type="button"
                   onClick={() => setStudioTab('artifact')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'artifact'
-                      ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
@@ -5029,10 +5070,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setStudioTab('files')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'files'
-                      ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <FileCode2 className="w-3.5 h-3.5" />
@@ -5040,9 +5081,24 @@ export default function App() {
                 </button>
               </div>
 
-              <span className="text-[11px] font-mono text-slate-400 tabular-nums hidden sm:inline">
-                {activeModel}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums hidden sm:inline truncate max-w-[160px]">
+                  {activeModel}
+                </span>
+                <button
+                  type="button"
+                  data-testid="close-studio-btn"
+                  onClick={() => {
+                    setLayoutMode('chat');
+                    setMobileTab('chat');
+                  }}
+                  aria-label="Close studio pane"
+                  title="Close Studio"
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 min-h-0">

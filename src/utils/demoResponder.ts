@@ -162,12 +162,12 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 p-6 font-sans">
       <div className="max-w-5xl mx-auto space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800/80 pb-4">
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-white">Sprint Board</h1>
-            <p className="text-sm text-slate-400">{tasks.length} tasks tracked · Multi-file import active</p>
+            <p className="text-sm text-zinc-400">{tasks.length} tasks tracked · Multi-file import active</p>
           </div>
           <div className="flex items-center gap-2">
             ${
@@ -175,7 +175,7 @@ export default function App() {
                 ? `<select
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value as 'All' | TaskPriority)}
-              className="px-2.5 py-1.5 text-xs bg-slate-900 border border-slate-800 rounded-lg text-slate-200"
+              className="px-2.5 py-1.5 text-xs bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200"
             >
               <option value="All">All priorities</option>
               <option value="High">High</option>
@@ -185,12 +185,12 @@ export default function App() {
                 : ''
             }
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Filter tasks..."
-                className="pl-9 pr-3 py-1.5 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                className="pl-9 pr-3 py-1.5 text-sm bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
               />
             </div>
           </div>
@@ -201,12 +201,12 @@ export default function App() {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="Add a new engineering task..."
-            className="flex-1 min-w-[220px] px-3.5 py-2 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+            className="flex-1 min-w-[220px] px-3.5 py-2 text-sm bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500"
           />
           <select
             value={priority}
             onChange={(e) => setPriority(e.target.value as TaskPriority)}
-            className="px-3 py-2 text-sm bg-slate-900 border border-slate-800 rounded-lg text-slate-200"
+            className="px-3 py-2 text-sm bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200"
           >
             <option value="High">High priority</option>
             <option value="Medium">Medium priority</option>
@@ -214,7 +214,7 @@ export default function App() {
           </select>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-zinc-100 hover:bg-white text-zinc-950 rounded-lg"
           >
             <Plus className="w-4 h-4" />
             Add Task
@@ -225,34 +225,34 @@ export default function App() {
           {COLUMNS.map((col) => {
             const colTasks = filtered.filter((t) => t.status === col.id);
             return (
-              <div key={col.id} className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 flex flex-col gap-3">
+              <div key={col.id} className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-3.5 flex flex-col gap-3">
                 <div className="flex items-center justify-between px-1">
-                  <span className="text-sm font-medium text-slate-200">{col.label}</span>
-                  <span className="text-xs font-mono text-slate-400">{colTasks.length}</span>
+                  <span className="text-sm font-medium text-zinc-200">{col.label}</span>
+                  <span className="text-xs font-mono text-zinc-400">{colTasks.length}</span>
                 </div>
                 <div className="space-y-2.5">
                   {colTasks.map((task) => (
-                    <div key={task.id} className="bg-slate-950/90 border border-slate-800/90 rounded-lg p-3 space-y-2.5">
+                    <div key={task.id} className="bg-zinc-950/90 border border-zinc-800/80 rounded-lg p-3 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-sm text-slate-100 leading-snug">{task.title}</p>
+                        <p className="text-sm text-zinc-100 leading-snug">{task.title}</p>
                         {task.status === 'done' && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />}
                       </div>
-                      <div className="flex items-center justify-between pt-1 border-t border-slate-800/70">
-                        <span className="text-xs text-slate-400">
-                          {task.tag} · <span className={task.priority === 'High' ? 'text-amber-400' : 'text-slate-400'}>{task.priority}</span>
+                      <div className="flex items-center justify-between pt-1 border-t border-zinc-800/70">
+                        <span className="text-xs text-zinc-400">
+                          {task.tag} · <span className={task.priority === 'High' ? 'text-amber-400' : 'text-zinc-400'}>{task.priority}</span>
                         </span>
                         <div className="flex items-center gap-1">
                           {col.id !== 'backlog' && (
-                            <button onClick={() => moveTask(task.id, -1)} aria-label="Move left" className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800">
+                            <button onClick={() => moveTask(task.id, -1)} aria-label="Move left" className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800">
                               <ArrowLeft className="w-3.5 h-3.5" />
                             </button>
                           )}
                           {col.id !== 'done' && (
-                            <button onClick={() => moveTask(task.id, 1)} aria-label="Move right" className="p-1 text-slate-400 hover:text-white rounded hover:bg-slate-800">
+                            <button onClick={() => moveTask(task.id, 1)} aria-label="Move right" className="p-1 text-zinc-400 hover:text-white rounded hover:bg-zinc-800">
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          <button onClick={() => setTasks((p) => p.filter((x) => x.id !== task.id))} aria-label="Delete task" className="p-1 text-slate-500 hover:text-red-400 rounded hover:bg-slate-800">
+                          <button onClick={() => setTasks((p) => p.filter((x) => x.id !== task.id))} aria-label="Delete task" className="p-1 text-zinc-500 hover:text-red-400 rounded hover:bg-zinc-800">
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
@@ -304,11 +304,11 @@ I've created a geometric **Foundry Vector Mark** SVG rendered directly below and
       <stop offset="100%" stop-color="#10B981" />
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="304" height="124" rx="18" fill="#0F172A" stroke="#1E293B" stroke-width="2" />
+  <rect x="8" y="8" width="304" height="124" rx="18" fill="#141418" stroke="#27272A" stroke-width="2" />
   <polygon points="44,98 72,38 100,98 84,98 72,70 60,98" fill="url(#fg)" />
-  <circle cx="72" cy="84" r="6" fill="#F8FAFC" />
-  <text x="122" y="68" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700">FOUNDRY</text>
-  <text x="122" y="92" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="12">LOCAL VECTOR STUDIO</text>
+  <circle cx="72" cy="84" r="6" fill="#F4F4F5" />
+  <text x="122" y="68" fill="#F4F4F5" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700">FOUNDRY</text>
+  <text x="122" y="92" fill="#A1A1AA" font-family="ui-monospace, monospace" font-size="12">LOCAL VECTOR STUDIO</text>
 </svg>
 </foundry_file>
 
@@ -320,11 +320,11 @@ I've created a geometric **Foundry Vector Mark** SVG rendered directly below and
       <stop offset="100%" stop-color="#10B981" />
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="304" height="124" rx="18" fill="#0F172A" stroke="#1E293B" stroke-width="2" />
+  <rect x="8" y="8" width="304" height="124" rx="18" fill="#141418" stroke="#27272A" stroke-width="2" />
   <polygon points="44,98 72,38 100,98 84,98 72,70 60,98" fill="url(#fg)" />
-  <circle cx="72" cy="84" r="6" fill="#F8FAFC" />
-  <text x="122" y="68" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700">FOUNDRY</text>
-  <text x="122" y="92" fill="#94A3B8" font-family="ui-monospace, monospace" font-size="12">LOCAL VECTOR STUDIO</text>
+  <circle cx="72" cy="84" r="6" fill="#F4F4F5" />
+  <text x="122" y="68" fill="#F4F4F5" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700">FOUNDRY</text>
+  <text x="122" y="92" fill="#A1A1AA" font-family="ui-monospace, monospace" font-size="12">LOCAL VECTOR STUDIO</text>
 </svg>
 </artifact>`;
 }
@@ -393,23 +393,23 @@ export default function App() {
   }, [playing, bpm, grid]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6 flex items-center justify-center">
-      <div className="w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 p-6 flex items-center justify-center">
+      <div className="w-full max-w-4xl bg-zinc-900 border border-zinc-800 rounded-xl p-6 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-lg font-semibold text-white">Pulse 16-Step Sequencer</h1>
-            <p className="text-xs text-slate-400 font-mono">{bpm} BPM · Step {step + 1}/16</p>
+            <p className="text-xs text-zinc-400 font-mono">{bpm} BPM · Step {step + 1}/16</p>
           </div>
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-2 text-xs text-slate-300">
-              <Volume2 className="w-4 h-4 text-slate-400" />
+            <label className="flex items-center gap-2 text-xs text-zinc-300">
+              <Volume2 className="w-4 h-4 text-zinc-400" />
               <span>{bpm} BPM</span>
-              <input type="range" min={70} max={160} value={bpm} onChange={(e) => setBpm(Number(e.target.value))} className="w-24 accent-blue-500" />
+              <input type="range" min={70} max={160} value={bpm} onChange={(e) => setBpm(Number(e.target.value))} className="w-24 accent-zinc-200" />
             </label>
-            <button onClick={() => setGrid(DEFAULT_GRID)} className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300" aria-label="Reset pattern">
+            <button onClick={() => setGrid(DEFAULT_GRID)} className="p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300" aria-label="Reset pattern">
               <RotateCcw className="w-4 h-4" />
             </button>
-            <button onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium">
+            <button onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-sm font-medium">
               {playing ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               {playing ? 'Stop' : 'Play'}
             </button>
@@ -418,14 +418,14 @@ export default function App() {
         <div className="space-y-2.5 overflow-x-auto">
           {TRACKS.map((track, rIdx) => (
             <div key={track.name} className="flex items-center gap-3">
-              <span className="w-16 text-xs font-medium text-slate-300 shrink-0">{track.name}</span>
+              <span className="w-16 text-xs font-medium text-zinc-300 shrink-0">{track.name}</span>
               <div className="grid grid-cols-16 gap-1.5 flex-1 min-w-[480px]">
                 {grid[rIdx].map((active, cIdx) => (
                   <button
                     key={cIdx}
                     onClick={() => setGrid((p) => p.map((r, ri) => (ri === rIdx ? r.map((v, ci) => (ci === cIdx ? !v : v)) : r)))}
                     aria-label={\`\${track.name} step \${cIdx + 1}\`}
-                    className={\`h-9 rounded-md border \${active ? \`\${track.color} border-transparent\` : 'bg-slate-950 border-slate-800'} \${playing && step === cIdx ? 'ring-2 ring-white' : ''}\`}
+                    className={\`h-9 rounded-md border \${active ? \`\${track.color} border-transparent\` : 'bg-zinc-950 border-zinc-800'} \${playing && step === cIdx ? 'ring-2 ring-white' : ''}\`}
                   />
                 ))}
               </div>
@@ -923,7 +923,7 @@ ${fact}
               aria-label="Filter by priority"
               value={priorityFilter}
               onChange={(e) => setPriorityFilter(e.target.value as 'All' | TaskPriority)}
-              className="px-2.5 py-1.5 text-xs bg-slate-900 border border-slate-800 rounded-lg text-slate-200"
+              className="px-2.5 py-1.5 text-xs bg-zinc-900 border border-zinc-800 rounded-lg text-zinc-200"
             >
               <option value="All">All priorities</option>
               <option value="High">High</option>
@@ -938,9 +938,9 @@ ${fact}
 
 <foundry_patch artifact="sprint-kanban">
 <<<<<<< SEARCH
-            <p className="text-sm text-slate-400">{tasks.length} tasks tracked · Multi-file import active</p>
+            <p className="text-sm text-zinc-400">{tasks.length} tasks tracked · Multi-file import active</p>
 =======
-            <p className="text-sm text-slate-400">{filtered.length} of {tasks.length} tasks shown · Surgical patch active</p>
+            <p className="text-sm text-zinc-400">{filtered.length} of {tasks.length} tasks shown · Surgical patch active</p>
 >>>>>>> REPLACE
 </foundry_patch>`;
     }

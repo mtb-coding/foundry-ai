@@ -191,13 +191,13 @@ const ToolStepsPanel: React.FC<{
   return (
     <div
       data-testid="agent-tool-steps-panel"
-      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]"
+      className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A]"
     >
       <button
         type="button"
         onClick={() => setManualExpanded((prev) => !(prev !== null ? prev : isStepsOpen))}
         aria-expanded={isStepsOpen}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
       >
         <span className="inline-flex items-center gap-2 font-medium flex-wrap min-w-0">
           {hasActiveStep || isStreaming ? (
@@ -232,7 +232,7 @@ const ToolStepsPanel: React.FC<{
       </button>
 
       {isStepsOpen && (
-        <div className="px-3 pb-3 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-2">
+        <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-2">
           {steps.map((step) => {
             const summary = summarizeStepArgs(step);
             const isAutoVerify = step.name === 'auto_verify';
@@ -255,7 +255,7 @@ const ToolStepsPanel: React.FC<{
                     ? 'agent-step-running'
                     : undefined
                 }
-                className={`rounded-md border px-3 py-2 space-y-1.5 ${
+                className={`rounded-xl border px-3 py-2 space-y-1.5 ${
                   isAutoVerify
                     ? step.status === 'completed'
                       ? 'border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/8'
@@ -264,7 +264,7 @@ const ToolStepsPanel: React.FC<{
                       : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
                     : isRunning
                     ? 'border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/8'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822]'
+                    : 'border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -367,7 +367,7 @@ const ToolStepsPanel: React.FC<{
                 ) : null}
 
                 {step.output && (
-                  <pre className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0E14] rounded p-2 max-h-28 overflow-auto whitespace-pre-wrap">
+                  <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-[#0E0E11] rounded-lg p-2.5 max-h-28 overflow-auto whitespace-pre-wrap">
                     {step.output}
                   </pre>
                 )}
@@ -391,12 +391,12 @@ const LiveStreamStatus: React.FC<{ label: string }> = ({ label }) => {
   return (
     <div
       data-testid="live-agent-status"
-      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-blue-500/25 bg-blue-500/5 dark:bg-blue-500/8 text-xs font-mono text-slate-600 dark:text-slate-300"
+      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/70 dark:bg-white/[0.04] text-xs font-mono text-zinc-600 dark:text-zinc-300"
     >
-      <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+      <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
       <span>{label}</span>
       {elapsedSec > 0 && (
-        <span className="text-[11px] text-slate-400 tabular-nums">{elapsedSec}s</span>
+        <span className="text-[11px] text-zinc-400 tabular-nums">{elapsedSec}s</span>
       )}
     </div>
   );
@@ -406,15 +406,15 @@ const ThinkingPanel: React.FC<{ text: string; live?: boolean }> = ({ text, live 
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B]">
+    <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A]">
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded || live}
-        className="w-full flex items-center justify-between px-3 py-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+        className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
       >
         <span className="inline-flex items-center gap-2 font-medium">
-          <Brain className="w-3.5 h-3.5 text-slate-500" />
+          <Brain className="w-3.5 h-3.5 text-zinc-400" />
           {live ? 'Thinking...' : 'Reasoning Trace'}
         </span>
         {expanded || live ? (
@@ -424,7 +424,7 @@ const ThinkingPanel: React.FC<{ text: string; live?: boolean }> = ({ text, live 
         )}
       </button>
       {(expanded || live) && (
-        <div className="px-3 pb-3 pt-1 border-t border-slate-200/70 dark:border-slate-800/70 text-xs font-mono leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-wrap max-h-52 overflow-y-auto">
+        <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] text-xs font-mono leading-relaxed text-zinc-600 dark:text-zinc-400 whitespace-pre-wrap max-h-52 overflow-y-auto">
           {text}
         </div>
       )}
@@ -596,7 +596,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     type="button"
                     onClick={() => setLightboxImage({ src: att.dataUrl!, name: att.name })}
                     aria-label={`Inspect image ${att.name}`}
-                    className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 hover:border-blue-500 transition-colors text-left"
+                    className="rounded-xl overflow-hidden border border-zinc-200/80 dark:border-white/[0.1] bg-zinc-100 dark:bg-[#16161A] hover:border-zinc-400 dark:hover:border-white/[0.2] transition-colors text-left"
                   >
                     <img
                       src={att.dataUrl}
@@ -604,7 +604,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       referrerPolicy="no-referrer"
                       className="w-28 h-20 object-cover"
                     />
-                    <div className="px-2 py-1 text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate max-w-[112px]">
+                    <div className="px-2 py-1 text-[11px] font-mono text-zinc-600 dark:text-zinc-400 truncate max-w-[112px]">
                       {att.name}
                     </div>
                   </button>
@@ -612,7 +612,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   <div
                     key={att.id}
                     data-testid={att.documentType ? `sent-doc-attachment-${att.documentType}` : undefined}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#161922] text-xs text-slate-700 dark:text-slate-300"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100 dark:bg-[#16161A] text-xs text-zinc-700 dark:text-zinc-300"
                   >
                     <FileText
                       className={`w-3.5 h-3.5 shrink-0 ${
@@ -620,16 +620,16 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                           ? 'text-red-500'
                           : att.documentType === 'docx'
                           ? 'text-blue-500'
-                          : 'text-slate-500'
+                          : 'text-zinc-500'
                       }`}
                     />
                     {att.documentType && (
-                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-700 dark:text-zinc-200">
                         {att.documentType}
                       </span>
                     )}
                     <span className="font-mono truncate max-w-[180px]">{att.name}</span>
-                    <span className="text-slate-400 tabular-nums">
+                    <span className="text-zinc-400 tabular-nums">
                       {att.pageCount
                         ? `${att.pageCount}p`
                         : att.wordCount
@@ -676,7 +676,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           {editing ? (
             <form
               onSubmit={handleSaveEdit}
-              className="rounded-xl border border-blue-500 bg-white dark:bg-[#141821] p-3 space-y-2 min-w-[280px] sm:min-w-[400px]"
+              className="rounded-2xl border border-zinc-300 dark:border-white/[0.18] bg-white dark:bg-[#18181B] p-3.5 space-y-2.5 min-w-[280px] sm:min-w-[420px] shadow-lg"
             >
               <textarea
                 aria-label="Edit prompt message"
@@ -684,7 +684,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 autoFocus
                 value={draftContent}
                 onChange={(e) => setDraftContent(e.target.value)}
-                className="w-full text-sm bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none resize-y"
+                className="w-full text-[14.5px] bg-transparent text-zinc-900 dark:text-zinc-100 focus:outline-none resize-y leading-relaxed"
               />
               <div className="flex justify-end gap-2">
                 <button
@@ -693,13 +693,13 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     setEditing(false);
                     setDraftContent(message.content);
                   }}
-                  className="px-2.5 py-1 rounded-md text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                  className="px-3 py-1.5 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-3 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white"
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors"
                 >
                   Save & Regenerate
                 </button>
@@ -707,16 +707,16 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             </form>
           ) : (
             <>
-              <div className="rounded-2xl rounded-tr-sm px-4 py-2.5 bg-blue-600 text-white text-[14.5px] leading-relaxed shadow-sm space-y-2">
+              <div className="rounded-[20px] rounded-tr-md px-4 py-3 bg-zinc-100 dark:bg-[#222227] border border-zinc-200/70 dark:border-white/[0.06] text-zinc-900 dark:text-zinc-100 text-[15px] leading-relaxed space-y-2">
                 {message.quotes && message.quotes.length > 0 && (
                   <div className="space-y-1.5">
                     {message.quotes.map((q) => (
                       <div
                         key={q.id}
                         data-testid="sent-message-quote"
-                        className="rounded-md bg-white/12 border-l-2 border-white/80 px-2.5 py-1.5 text-xs text-blue-50/95 space-y-0.5"
+                        className="rounded-xl bg-white/80 dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] px-3 py-2 text-xs text-zinc-700 dark:text-zinc-300 space-y-0.5"
                       >
-                        <div className="flex items-center gap-1 text-[10.5px] font-medium text-blue-100/80">
+                        <div className="flex items-center gap-1 text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
                           <Quote className="w-3 h-3 shrink-0" />
                           <span>{q.model ? `Quoted from ${q.model}` : 'Quoted excerpt'}</span>
                         </div>
@@ -734,14 +734,14 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   {versionInfo && versionInfo.total > 1 && onSwitchVersion && (
                     <div
                       data-testid="message-version-switcher"
-                      className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#141822] px-1 py-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300"
+                      className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#18181B] px-1 py-0.5 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
                     >
                       <button
                         type="button"
                         disabled={versionInfo.index <= 0}
                         onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index - 1)}
                         aria-label="Previous version"
-                        className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                        className="p-0.5 rounded hover:bg-zinc-200/80 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none"
                       >
                         <ChevronLeft className="w-3 h-3" />
                       </button>
@@ -753,7 +753,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                         disabled={versionInfo.index >= versionInfo.total - 1}
                         onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index + 1)}
                         aria-label="Next version"
-                        className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                        className="p-0.5 rounded hover:bg-zinc-200/80 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none"
                       >
                         <ChevronRight className="w-3 h-3" />
                       </button>
@@ -768,7 +768,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             setDraftContent(message.content);
                             setEditing(true);
                           }}
-                          className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                         >
                           <Pencil className="w-3 h-3" />
                           Edit
@@ -778,7 +778,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                         <button
                           type="button"
                           onClick={() => onForkFromMessage(message.id)}
-                          className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                         >
                           <GitBranch className="w-3 h-3" />
                           Branch
@@ -817,8 +817,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         highlighted ? 'rounded-2xl ring-2 ring-blue-500/60 bg-blue-500/5 p-2.5 -m-2.5' : ''
       }`}
     >
-      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-        <span className="font-medium text-slate-800 dark:text-slate-200">
+      <div className="flex items-center gap-2 text-xs text-zinc-400 dark:text-zinc-500">
+        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
           {message.model || 'Ollama Model'}
         </span>
         {isStreaming && (
@@ -833,7 +833,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         {!isStreaming && message.stats && !message.stats.tokPerSec && (
           <>
             <span aria-hidden="true">·</span>
-            <span className="text-amber-600 dark:text-amber-400">Simulated Demo</span>
+            <span className="text-zinc-400 dark:text-zinc-500">Demo</span>
           </>
         )}
         {!isStreaming && message.stats?.tokPerSec && (
@@ -858,41 +858,41 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
 
       {/* Semantic RAG Context Disclosure */}
       {message.ragHits && message.ragHits.length > 0 && (
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141C]">
+        <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A]">
           <button
             type="button"
             onClick={() => setRagExpanded((v) => !v)}
             aria-expanded={ragExpanded}
-            className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+            className="w-full flex items-center justify-between px-3.5 py-2 text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
           >
             <span className="inline-flex items-center gap-2 font-medium">
-              <Database className="w-3.5 h-3.5 text-blue-500" />
+              <Database className="w-3.5 h-3.5 text-zinc-400" />
               <span>
                 Semantic Context · {message.ragHits.length} chunk{message.ragHits.length === 1 ? '' : 's'}
               </span>
               {message.ragModel && (
-                <span className="text-[11px] font-mono text-slate-400">
+                <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
                   ({message.ragModel})
                 </span>
               )}
             </span>
             {ragExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
             )}
           </button>
 
           {ragExpanded && (
-            <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 space-y-1.5">
+            <div className="px-3.5 pb-3 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-1.5">
               {message.ragHits.map((hit, idx) => (
                 <button
                   key={`${hit.path}-${hit.startLine}-${idx}`}
                   type="button"
                   onClick={() => onOpenFilePath?.(hit.path)}
-                  className="w-full text-left flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] hover:border-blue-500/50 text-xs transition-colors"
+                  className="w-full text-left flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20] hover:border-zinc-300 dark:hover:border-white/[0.16] text-xs transition-colors"
                 >
-                  <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                  <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
                     {hit.path}:{hit.startLine}-{hit.endLine}
                   </span>
                   <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0 tabular-nums">
@@ -927,9 +927,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleConfirmQuote}
             style={{ top: selectionPopover.top, left: selectionPopover.left }}
-            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white dark:bg-[#161A24] text-slate-700 dark:text-slate-200 text-[11px] leading-none font-medium shadow-md dark:shadow-black/40 border border-slate-200 dark:border-slate-700/90 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 dark:hover:bg-[#1C2230] transition-colors whitespace-nowrap"
+            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#18181B] text-zinc-700 dark:text-zinc-200 text-[11px] leading-none font-medium shadow-lg dark:shadow-black/50 border border-zinc-200 dark:border-white/[0.12] hover:border-zinc-300 dark:hover:border-white/[0.2] hover:text-zinc-950 dark:hover:text-white dark:hover:bg-[#222227] transition-colors whitespace-nowrap"
           >
-            <Quote className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+            <Quote className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
             <span>Quote</span>
           </button>
         )}
@@ -1000,10 +1000,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             return (
               <div
                 key={`${art.id}-${i}`}
-                className={`rounded-xl border overflow-hidden transition-colors ${
+                className={`rounded-2xl border overflow-hidden transition-all ${
                   isActive
-                    ? 'border-blue-500/60 bg-blue-500/8 dark:bg-blue-500/10'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#13161E] hover:border-slate-300 dark:hover:border-slate-700'
+                    ? 'border-zinc-300 dark:border-white/[0.18] bg-zinc-50 dark:bg-[#1B1B20]'
+                    : 'border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] hover:border-zinc-300 dark:hover:border-white/[0.15]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 p-3.5">
@@ -1012,20 +1012,26 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     onClick={() => onOpenArtifact(art)}
                     className="flex items-center gap-3 min-w-0 flex-1 text-left"
                   >
-                    <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1B202C] border border-slate-200 dark:border-slate-700/80 flex items-center justify-center shrink-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                        isActive
+                          ? 'bg-white dark:bg-white/[0.1] border-zinc-200 dark:border-white/[0.14]'
+                          : 'bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/70 dark:border-white/[0.08]'
+                      }`}
+                    >
                       {art.isStreaming ? (
-                        <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />
+                        <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
                       ) : art.type === 'latex' || art.type === 'document' || art.type === 'markdown' ? (
-                        <FileText className="w-4 h-4 text-blue-500" />
+                        <FileText className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
                       ) : (
-                        <Layers className="w-4 h-4 text-blue-500" />
+                        <Layers className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
                       )}
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                         {art.title}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 font-mono tabular-nums">
+                      <div className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5 font-mono tabular-nums">
                         <span>
                           {art.type === 'react'
                             ? 'React Component'
@@ -1040,7 +1046,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             : art.type.toUpperCase()}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span className={art.isStreaming ? 'text-blue-500' : ''}>
+                        <span className={art.isStreaming ? 'text-blue-400' : ''}>
                           {art.isStreaming
                             ? `Writing (${lineCount} ${lineCount === 1 ? 'line' : 'lines'})...`
                             : `${lineCount} lines`}
@@ -1057,7 +1063,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                           onClick={() => printDocument(docExportInput)}
                           aria-label={`Print ${art.title}`}
                           title="Print document"
-                          className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                         >
                           <Printer className="w-3.5 h-3.5" />
                         </button>
@@ -1068,7 +1074,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                           }}
                           aria-label={`Download ${art.title} as PDF`}
                           title="Download PDF"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#1A1F2B] text-slate-700 dark:text-slate-200 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-zinc-200 dark:border-white/[0.09] bg-zinc-50 dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.18] transition-colors"
                         >
                           <FileDown className="w-3 h-3" />
                           PDF
@@ -1078,7 +1084,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenArtifact(art)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:opacity-80 whitespace-nowrap shrink-0 pl-1"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 transition-colors"
                     >
                       {isActive ? 'Viewing' : 'Open Studio'}
                       <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1087,7 +1093,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 </div>
 
                 {showInlineArtifact && (
-                  <div className="border-t border-slate-200 dark:border-slate-800">
+                  <div className="border-t border-zinc-200/80 dark:border-white/[0.07]">
                     <InlineRenderablePreview
                       kind={art.type === 'svg' ? 'svg' : 'mermaid'}
                       content={art.content}
@@ -1115,7 +1121,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             return (
               <div
                 key={`${fileOp.path}-${i}`}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <button
@@ -1124,15 +1130,15 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80 transition-opacity"
                   >
                     {fileOp.isStreaming ? (
-                      <Loader2 className="w-4 h-4 text-blue-500 animate-spin shrink-0" />
+                      <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
                     ) : (
-                      <FileCode2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                      <FileCode2 className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
+                      <div className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
                         {fileOp.path}
                       </div>
-                      <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                      <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
                         {fileOp.isStreaming
                           ? `Writing · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'} · ${fileOp.language}`
                           : `${lineCount} lines · ${fileOp.language}`}
@@ -1140,11 +1146,11 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     </div>
                   </button>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => onOpenFile(fileOp)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors"
                     >
                       <Code2 className="w-3.5 h-3.5" />
                       Inspect
@@ -1153,10 +1159,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       <button
                         type="button"
                         onClick={() => onApplyFile(fileOp)}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
                           isApplied
                             ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
-                            : 'bg-blue-600 hover:bg-blue-500 text-white'
+                            : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
                         }`}
                       >
                         {isApplied && <Check className="w-3 h-3" />}
@@ -1167,7 +1173,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 </div>
 
                 {showInlineFile && renderableKind && (
-                  <div className="border-t border-slate-200 dark:border-slate-800">
+                  <div className="border-t border-zinc-200/80 dark:border-white/[0.07]">
                     <InlineRenderablePreview
                       kind={renderableKind}
                       content={fileOp.content}
@@ -1210,7 +1216,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               <div
                 key={patchKey}
                 data-testid={isArtifactPatch ? 'artifact-patch-card' : 'file-patch-card'}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <button
@@ -1223,19 +1229,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-80"
                   >
                     {patch.isStreaming ? (
-                      <Loader2 className="w-4 h-4 text-blue-500 animate-spin shrink-0" />
+                      <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
                     ) : isArtifactPatch ? (
-                      <Layers className="w-4 h-4 text-blue-500 shrink-0" />
+                      <Layers className="w-4 h-4 text-zinc-400 shrink-0" />
                     ) : (
-                      <FileDiff className="w-4 h-4 text-blue-500 shrink-0" />
+                      <FileDiff className="w-4 h-4 text-zinc-400 shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
+                      <div className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
                         {isArtifactPatch
                           ? `Artifact Patch: ${latestArtifact ? `${latestArtifact.title} (${targetArtifactId})` : targetArtifactId}`
                           : `Patch: ${patch.path}`}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                      <div className="text-[11px] font-mono text-zinc-500 tabular-nums">
                         {patch.isStreaming
                           ? 'Streaming patch hunks...'
                           : `${patch.hunks.length} hunk${patch.hunks.length === 1 ? '' : 's'}${
@@ -1252,7 +1258,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenArtifactById(targetArtifactId)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]"
                             >
                               <ArrowUpRight className="w-3.5 h-3.5" />
                               Inspect
@@ -1262,7 +1268,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             <button
                               type="button"
                               onClick={() => onOpenFilePath(patch.path)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]"
                             >
                               <Code2 className="w-3.5 h-3.5" />
                               Inspect
@@ -1276,7 +1282,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                               ? onRevertArtifactPatch?.(targetArtifactId)
                               : onRevertFile?.(patch.path)
                           }
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]"
                         >
                           <RotateCcw className="w-3 h-3" />
                           Revert
@@ -1291,7 +1297,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                               statusInfo.detail || 'Search block did not match target content'
                             )
                           }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors"
                         >
                           <Wrench className="w-3 h-3" />
                           Fix with model
@@ -1301,12 +1307,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                         <button
                           type="button"
                           onClick={() => onApplyPatch(patch, patchKey, message.id)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors ${
                             statusInfo?.status === 'applied'
                               ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
                               : statusInfo?.status === 'failed'
                               ? 'bg-amber-600 hover:bg-amber-500 text-white'
-                              : 'bg-blue-600 hover:bg-blue-500 text-white'
+                              : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
                           }`}
                         >
                           {statusInfo?.status === 'applied' && <Check className="w-3 h-3" />}
@@ -1324,7 +1330,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 </div>
 
                 {!patch.isStreaming && patch.hunks.length > 0 && (
-                  <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0D12] px-3 py-2 font-mono text-[11.5px] leading-5 max-h-48 overflow-auto space-y-2">
+                  <div className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#0E0E11] px-3 py-2 font-mono text-[11.5px] leading-5 max-h-48 overflow-auto space-y-2">
                     {patch.hunks.map((hunk, hIdx) => (
                       <div key={hIdx} className="space-y-0.5">
                         {hunk.search.split('\n').map((line, lIdx) => (
@@ -1356,16 +1362,16 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             return (
               <div
                 key={`mem-${mem.title}-${i}`}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141B] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Brain className="w-4 h-4 text-blue-500 shrink-0" />
+                    <Brain className="w-4 h-4 text-zinc-400 shrink-0" />
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                      <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200 truncate">
                         {mem.title}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500">
+                      <div className="text-[11px] font-mono text-zinc-500">
                         {mem.scope} memory
                       </div>
                     </div>
@@ -1374,7 +1380,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     <span
                       className={`inline-flex items-center gap-1 text-[11px] font-mono ${
                         mem.isStreaming
-                          ? 'text-blue-500'
+                          ? 'text-blue-400'
                           : memoryEnabled
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
@@ -1391,7 +1397,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       <button
                         type="button"
                         onClick={onOpenMemory}
-                        className="px-2 py-1 rounded-md text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                        className="px-2 py-1 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors"
                       >
                         Manage
                       </button>
@@ -1399,7 +1405,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   </div>
                 </div>
                 {mem.content && (
-                  <div className="border-t border-slate-200/80 dark:border-slate-800/80 px-3.5 py-2 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
+                  <div className="border-t border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-2 text-xs text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap">
                     {mem.content}
                   </div>
                 )}
@@ -1453,10 +1459,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           <div
             role={isWarning ? 'status' : 'alert'}
             data-testid="stream-interruption-notice"
-            className={`flex items-start gap-2.5 px-3 py-2.5 rounded-lg border text-xs ${
+            className={`flex items-start gap-2.5 px-3.5 py-2.5 rounded-2xl border text-xs ${
               isWarning
-                ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-                : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
+                ? 'border-amber-500/25 bg-amber-500/8 text-amber-800 dark:text-amber-200'
+                : 'border-red-500/25 bg-red-500/8 text-red-700 dark:text-red-300'
             }`}
           >
             <Icon className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1479,10 +1485,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         return (
           <div
             data-testid="turn-checkpoint-bar"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141D] px-3 py-2 text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] px-3.5 py-2.5 text-xs"
           >
-            <div className="flex items-center gap-2 font-mono text-[11.5px] text-slate-600 dark:text-slate-300">
-              <FileDiff className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            <div className="flex items-center gap-2 font-mono text-[11.5px] text-zinc-600 dark:text-zinc-300">
+              <FileDiff className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <span>
                 {summary.fileCount} workspace {summary.fileCount === 1 ? 'file' : 'files'} changed
               </span>
@@ -1499,7 +1505,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   type="button"
                   data-testid="turn-diff-btn"
                   onClick={() => onInspectTurnDiff(message.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171C28] text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200/80 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.2]"
                 >
                   <FileDiff className="w-3 h-3" />
                   View Diff
@@ -1510,7 +1516,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   type="button"
                   data-testid="turn-revert-btn"
                   onClick={() => onRevertTurnWorkspace(message.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-500/35 bg-amber-500/8 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-500/30 bg-amber-500/8 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/15"
                 >
                   <RotateCcw className="w-3 h-3" />
                   Revert Workspace
@@ -1524,16 +1530,16 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       {!isStreaming && messageSources.length > 0 && (
         <div
           data-testid="message-sources-bar"
-          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#10141D] overflow-hidden"
+          className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
         >
           <button
             type="button"
             onClick={() => setSourcesExpanded((v) => !v)}
             aria-expanded={sourcesExpanded}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <Globe className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <span className="font-medium shrink-0">
                 Sources ({messageSources.length})
               </span>
@@ -1541,29 +1547,29 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 {messageSources.slice(0, 3).map((src) => (
                   <span
                     key={src.url}
-                    className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[10.5px] font-mono text-slate-600 dark:text-slate-300 truncate max-w-[140px]"
+                    className="px-1.5 py-0.5 rounded-md bg-zinc-200/70 dark:bg-white/[0.06] text-[10.5px] font-mono text-zinc-600 dark:text-zinc-300 truncate max-w-[140px]"
                   >
                     {src.domain}
                   </span>
                 ))}
                 {messageSources.length > 3 && (
-                  <span className="text-[10.5px] text-slate-400">
+                  <span className="text-[10.5px] text-zinc-400">
                     +{messageSources.length - 3}
                   </span>
                 )}
               </div>
             </div>
             {sourcesExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             )}
           </button>
 
           {sourcesExpanded && (
             <div
               data-testid="message-sources-drawer"
-              className="px-3 pb-2.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+              className="px-3.5 pb-3 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] grid grid-cols-1 sm:grid-cols-2 gap-2"
             >
               {messageSources.map((src, idx) => (
                 <a
@@ -1571,22 +1577,22 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   href={src.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group/src flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141822] hover:border-blue-500/60 transition-colors min-w-0"
+                  className="group/src flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors min-w-0"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-slate-800 dark:text-slate-100 group-hover/src:text-blue-600 dark:group-hover/src:text-blue-400 truncate">
+                    <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100 group-hover/src:text-blue-600 dark:group-hover/src:text-blue-400 truncate">
                       {src.title}
                     </div>
-                    <div className="text-[10.5px] font-mono text-slate-400 truncate">
+                    <div className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 truncate">
                       {src.domain}
                     </div>
                     {src.snippet && (
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-snug">
                         {src.snippet}
                       </div>
                     )}
                   </div>
-                  <ExternalLink className="w-3 h-3 text-slate-400 group-hover/src:text-blue-500 shrink-0 mt-0.5" />
+                  <ExternalLink className="w-3 h-3 text-zinc-400 group-hover/src:text-blue-400 shrink-0 mt-0.5" />
                 </a>
               ))}
             </div>
@@ -1612,14 +1618,14 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             {hasVersionSwitcher && versionInfo && onSwitchVersion && (
               <div
                 data-testid="message-version-switcher"
-                className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-[#141822] px-1 py-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300"
+                className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#18181B] px-1 py-0.5 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
               >
                 <button
                   type="button"
                   disabled={versionInfo.index <= 0}
                   onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index - 1)}
                   aria-label="Previous version"
-                  className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                  className="p-0.5 rounded hover:bg-zinc-200/80 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none"
                 >
                   <ChevronLeft className="w-3 h-3" />
                 </button>
@@ -1631,13 +1637,13 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   disabled={versionInfo.index >= versionInfo.total - 1}
                   onClick={() => onSwitchVersion(versionInfo.groupId, versionInfo.index + 1)}
                   aria-label="Next version"
-                  className="p-0.5 rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none"
+                  className="p-0.5 rounded hover:bg-zinc-200/80 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none"
                 >
                   <ChevronRight className="w-3 h-3" />
                 </button>
               </div>
             )}
-            <div className="relative flex flex-wrap items-center gap-2.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <div className="relative flex flex-wrap items-center gap-3 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               {onRegenerateMessage && (
                 <div className="relative inline-flex items-center">
                   <button
@@ -1648,7 +1654,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       onRegenerateMessage(message.id);
                     }}
                     aria-label="Regenerate response"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                   >
                     <RefreshCw className="w-3 h-3" />
                     Regenerate
@@ -1660,7 +1666,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       aria-label="Regenerate with another model"
                       aria-expanded={regenMenuOpen}
                       onClick={() => setRegenMenuOpen((v) => !v)}
-                      className="ml-0.5 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                      className="ml-0.5 p-0.5 rounded text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
                     >
                       <ChevronDown className="w-3 h-3" />
                     </button>
@@ -1668,9 +1674,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   {regenMenuOpen && otherModels.length > 0 && (
                     <div
                       data-testid="assistant-regen-model-menu"
-                      className="absolute left-0 bottom-full mb-1.5 z-30 w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161A24] shadow-lg py-1"
+                      className="absolute left-0 bottom-full mb-1.5 z-30 w-56 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
                     >
-                      <div className="px-2.5 py-1 text-[10.5px] font-medium text-slate-400">
+                      <div className="px-3 py-1 text-[10.5px] font-medium text-zinc-400">
                         Regenerate with model
                       </div>
                       {otherModels.map((m) => (
@@ -1681,7 +1687,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                             setRegenMenuOpen(false);
                             onRegenerateMessage(message.id, m.name);
                           }}
-                          className="w-full px-2.5 py-1.5 text-left text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-blue-500/10 hover:text-blue-600 dark:hover:text-blue-400 truncate"
+                          className="w-full px-3 py-1.5 text-left text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] truncate"
                         >
                           {m.name}
                         </button>
@@ -1696,7 +1702,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   data-testid="assistant-branch-btn"
                   onClick={() => onForkFromMessage(message.id)}
                   aria-label="Branch conversation from this response"
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                 >
                   <GitBranch className="w-3 h-3" />
                   Branch
@@ -1712,7 +1718,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       setTimeout(() => setCopiedReply(false), 1500);
                     }}
                     aria-label="Copy response"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                   >
                     {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                     {copiedReply ? 'Copied' : 'Copy'}
@@ -1721,7 +1727,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     type="button"
                     onClick={() => printDocument(replyDoc)}
                     aria-label="Print response"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                   >
                     <Printer className="w-3 h-3" />
                     Print
@@ -1730,7 +1736,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     type="button"
                     onClick={() => downloadPdfDocument(replyDoc)}
                     aria-label="Download response as PDF"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                   >
                     <FileDown className="w-3 h-3" />
                     PDF
@@ -1739,7 +1745,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                     type="button"
                     onClick={() => downloadDocxDocument(replyDoc)}
                     aria-label="Download response as Word document"
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                   >
                     <FileText className="w-3 h-3" />
                     DOCX
@@ -1756,19 +1762,19 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         onSelectFollowUp &&
         message.followUps &&
         message.followUps.length > 0 && (
-          <div data-testid="suggested-followups" className="pt-1 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              <Sparkles className="w-3 h-3 text-blue-500" />
-              <span>Suggested follow-ups</span>
+          <div data-testid="suggested-followups" className="pt-2 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+              <Sparkles className="w-3 h-3 text-zinc-400 dark:text-zinc-500" />
+              <span>Follow-ups</span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {message.followUps.map((suggestion) => (
                 <button
                   key={suggestion}
                   type="button"
                   data-testid="suggested-followup-btn"
                   onClick={() => onSelectFollowUp(suggestion)}
-                  className="text-left px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131722] hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400 text-xs text-slate-700 dark:text-slate-200 transition-colors"
+                  className="text-left px-3.5 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.16] text-[13px] text-zinc-700 dark:text-zinc-200 transition-all"
                 >
                   {suggestion}
                 </button>

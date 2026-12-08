@@ -214,17 +214,17 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
             type="button"
             onClick={() => toggleFolder(node.path)}
             style={{ paddingLeft: `${depth * 12 + 10}px` }}
-            className="w-full flex items-center gap-1.5 py-1.5 pr-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors text-left"
+            className="w-full flex items-center gap-1.5 py-1.5 pr-2 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.04] transition-colors text-left"
           >
             {isOpen ? (
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             )}
             {isOpen ? (
-              <FolderOpen className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+              <FolderOpen className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-300 shrink-0" />
             ) : (
-              <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             )}
             <span className="truncate font-medium">{node.name}</span>
           </button>
@@ -239,8 +239,8 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
         key={node.path}
         className={`group flex items-center justify-between pr-2 ${
           isSelected
-            ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
-            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+            ? 'bg-zinc-200/70 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100'
+            : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.04]'
         }`}
       >
         <button
@@ -259,7 +259,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           type="button"
           onClick={() => onDeleteFile(node.path)}
           aria-label={`Delete ${node.path}`}
-          className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-red-500 transition-opacity"
+          className="opacity-0 group-hover:opacity-100 p-1 text-zinc-400 hover:text-red-500 transition-opacity"
         >
           <Trash2 className="w-3 h-3" />
         </button>
@@ -273,12 +273,12 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
       : [];
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-[#0D1016]">
+    <div className="h-full flex flex-col bg-white dark:bg-[#0E0E11]">
       {/* Workspace Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11141C]">
-        <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#0E0E11]">
+        <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
           <span>Workspace Files</span>
-          <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+          <span className="font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
             {fileCount}
           </span>
         </div>
@@ -301,10 +301,10 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               type="button"
               onClick={() => setSemanticOpen((v) => !v)}
               aria-expanded={semanticOpen}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
                 semanticOpen
-                  ? 'border-blue-500/50 bg-blue-500/12 text-blue-600 dark:text-blue-400'
-                  : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                  ? 'border-zinc-400 dark:border-white/25 bg-zinc-100 dark:bg-white/[0.1] text-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08]'
               }`}
             >
               <Database className="w-3.5 h-3.5" />
@@ -315,10 +315,10 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
             <button
               type="button"
               onClick={() => setBindPanelOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
                 diskRoot
                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                  : 'text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08]'
               }`}
             >
               <HardDrive className="w-3.5 h-3.5" />
@@ -328,7 +328,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           <button
             type="button"
             onClick={() => setCreatingFile((v) => !v)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 transition-colors"
           >
             <FilePlus className="w-3.5 h-3.5" />
             New File
@@ -336,7 +336,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
             Upload
@@ -346,7 +346,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               type="button"
               onClick={handleExportZip}
               aria-label="Export workspace ZIP"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 transition-colors"
             >
               <Archive className="w-3.5 h-3.5" />
               Export ZIP
@@ -357,7 +357,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
       {/* Semantic Search & Embedding Index Drawer */}
       {semanticOpen && onSemanticSearch && (
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0F1219] space-y-2.5">
+        <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/90 dark:bg-[#131317] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {onSelectEmbeddingModel && (
@@ -365,7 +365,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   aria-label="Workspace embedding model"
                   value={configuredEmbeddingModel}
                   onChange={(e) => onSelectEmbeddingModel(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-800 dark:text-slate-200 max-w-[240px] truncate"
+                  className="px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#18181B] text-zinc-800 dark:text-zinc-200 max-w-[240px] truncate"
                 >
                   <option value="auto">
                     Auto ({activeEmbeddingModel || 'no embedding model'})
@@ -397,7 +397,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   type="button"
                   disabled={isIndexing || !activeEmbeddingModel || fileCount === 0}
                   onClick={() => onReindexWorkspace()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-blue-500 disabled:opacity-40 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.09] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.09] disabled:opacity-40 whitespace-nowrap transition-colors"
                 >
                   <RefreshCw className={`w-3 h-3 ${isIndexing ? 'animate-spin' : ''}`} />
                   {isIndexing
@@ -409,7 +409,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
               )}
             </div>
 
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
               {!activeEmbeddingModel
                 ? 'Select an embedding model'
                 : vectorIndex
@@ -422,20 +422,20 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
           <form onSubmit={handleSemanticSubmit} className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 aria-label="Semantic workspace search"
                 value={semanticQuery}
                 onChange={(e) => setSemanticQuery(e.target.value)}
                 placeholder="Search workspace by meaning (e.g. task priority types, oscillator frequency)..."
                 disabled={!activeEmbeddingModel || fileCount === 0}
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 disabled:opacity-50"
               />
             </div>
             <button
               type="submit"
               disabled={!activeEmbeddingModel || !semanticQuery.trim() || semanticSearching || fileCount === 0}
-              className="px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 whitespace-nowrap transition-colors"
             >
               {semanticSearching ? 'Searching...' : 'Search'}
             </button>
@@ -450,7 +450,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           {semanticHits !== null && (
             <div className="max-h-40 overflow-y-auto space-y-1 pt-0.5">
               {semanticHits.length === 0 ? (
-                <div className="text-xs text-slate-500 py-1">
+                <div className="text-xs text-zinc-500 py-1">
                   No matching semantic chunks found.
                 </div>
               ) : (
@@ -462,13 +462,13 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                       onSelectPath(hit.path);
                       setEditorMode('edit');
                     }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#141821] hover:border-blue-500/60 transition-colors flex items-center justify-between gap-2"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#18181B] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
+                      <div className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
                         {hit.path}:{hit.startLine}-{hit.endLine}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
                         {hit.snippet}
                       </div>
                     </div>
@@ -485,12 +485,12 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
       {/* Local Disk Sync Panel / Active Link Banner */}
       {(bindPanelOpen || diskRoot || bindStatus) && onBindDiskDirectory && (
-        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F1219] space-y-2">
+        <div className="px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#131317] space-y-2">
           {diskRoot && (
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <FolderSync className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                <span className="font-mono text-zinc-700 dark:text-zinc-200 truncate">
                   {diskRoot}
                 </span>
               </div>
@@ -499,7 +499,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   type="button"
                   onClick={handleResync}
                   disabled={bindBusy}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171B24] text-slate-700 dark:text-slate-200 hover:border-slate-300"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
                 >
                   <RefreshCw className={`w-3 h-3 ${bindBusy ? 'animate-spin' : ''}`} />
                   Re-sync
@@ -511,7 +511,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                       onUnbindDisk();
                       setBindStatus(null);
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-500 hover:text-red-500"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-zinc-500 hover:text-red-500"
                   >
                     <Unlink className="w-3 h-3" />
                     Unlink
@@ -527,12 +527,12 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                 value={bindInput}
                 onChange={(e) => setBindInput(e.target.value)}
                 placeholder="Absolute local folder path (e.g. D:\Projects\my-app or /tmp/demo)"
-                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141821] text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
               />
               <button
                 type="submit"
                 disabled={bindBusy || !bindInput.trim()}
-                className="px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white whitespace-nowrap"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 whitespace-nowrap"
               >
                 {bindBusy ? 'Syncing...' : 'Sync Local Folder'}
               </button>
@@ -540,7 +540,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           )}
 
           {bindStatus && (
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
               {bindStatus}
             </div>
           )}
@@ -550,21 +550,21 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
       {/* Split Tree + Editor */}
       <div className="flex-1 min-h-0 flex">
         {/* Left Tree */}
-        <div className="w-56 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-[#0F1219] flex flex-col overflow-y-auto">
+        <div className="w-56 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/40 dark:bg-[#0B0B0D] flex flex-col overflow-y-auto">
           {creatingFile && (
-            <form onSubmit={handleCreateFile} className="p-2 border-b border-slate-200 dark:border-slate-800">
+            <form onSubmit={handleCreateFile} className="p-2 border-b border-zinc-200/80 dark:border-white/[0.07]">
               <input
                 autoFocus
                 value={newFilePath}
                 onChange={(e) => setNewFilePath(e.target.value)}
                 placeholder="src/utils/helper.ts"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#161A23] border border-blue-500 rounded text-slate-900 dark:text-white focus:outline-none"
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#18181B] border border-zinc-400 dark:border-white/25 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none"
               />
             </form>
           )}
 
           {tree.length === 0 ? (
-            <div className="p-4 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            <div className="p-4 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
               No files in workspace yet. Ask the model to create files, upload code, or link a local project folder.
             </div>
           ) : (
@@ -576,26 +576,26 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
         <div className="flex-1 min-w-0 flex flex-col">
           {activeFile ? (
             <>
-              <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1016]">
+              <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#0E0E11]">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className="text-xs font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
+                  <span className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
                     {activeFile.path}
                   </span>
-                  <span className="hidden xl:inline text-[11px] font-mono text-slate-400 shrink-0">
+                  <span className="hidden xl:inline text-[11px] font-mono text-zinc-400 shrink-0">
                     {activeFile.language || inferLanguageFromPath(activeFile.path)}
                   </span>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
                   {(activeRenderableKind || activeFile.previousContent !== undefined) && (
-                    <div className="inline-flex p-0.5 rounded-md bg-slate-100 dark:bg-[#171B24] mr-1">
+                    <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-white/[0.05] mr-1">
                       <button
                         type="button"
                         onClick={() => setEditorMode('edit')}
-                        className={`px-2 py-0.5 text-[11px] font-medium rounded ${
+                        className={`px-2 py-0.5 text-[11px] font-medium rounded-md ${
                           editorMode === 'edit'
-                            ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                            : 'text-slate-500'
+                            ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-100'
+                            : 'text-zinc-500 dark:text-zinc-400'
                         }`}
                       >
                         Editor
@@ -604,10 +604,10 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                         <button
                           type="button"
                           onClick={() => setEditorMode('preview')}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded ${
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md ${
                             editorMode === 'preview'
-                              ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                              : 'text-slate-500'
+                              ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-100'
+                              : 'text-zinc-500 dark:text-zinc-400'
                           }`}
                         >
                           <Eye className="w-3 h-3" />
@@ -618,10 +618,10 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                         <button
                           type="button"
                           onClick={() => setEditorMode('diff')}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded ${
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md ${
                             editorMode === 'diff'
-                              ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                              : 'text-slate-500'
+                              ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-100'
+                              : 'text-zinc-500 dark:text-zinc-400'
                           }`}
                         >
                           <FileDiff className="w-3 h-3" />
@@ -635,7 +635,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                     type="button"
                     onClick={() => onAttachFileToChat(activeFile)}
                     title="Attach file to prompt"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
                   >
                     <Paperclip className="w-3 h-3" />
                     Attach
@@ -644,7 +644,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                     type="button"
                     onClick={handleCopy}
                     aria-label="Copy file content"
-                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
                   >
                     {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>
@@ -652,7 +652,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                     type="button"
                     onClick={handleDownloadSingle}
                     aria-label="Download file"
-                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
                   >
                     <Download className="w-3.5 h-3.5" />
                   </button>
@@ -661,7 +661,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
               {editorMode === 'preview' && activeRenderableKind ? (
                 activeRenderableKind === 'markdown' ? (
-                  <div className="flex-1 overflow-auto p-6 bg-white dark:bg-[#0D1016]">
+                  <div className="flex-1 overflow-auto p-6 bg-white dark:bg-[#0E0E11]">
                     <div className="max-w-2xl mx-auto">
                       <MarkdownRenderer text={activeFile.content} theme={theme} />
                     </div>

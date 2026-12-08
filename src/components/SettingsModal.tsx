@@ -238,12 +238,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Ollama & Harness Settings"
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="flex items-center gap-2.5">
-            <Server className="w-4 h-4 text-blue-500" />
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            <Server className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
               Ollama Engine & Harness Settings
             </h2>
           </div>
@@ -251,7 +251,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -262,21 +262,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                   Runtime Backend
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Connect to your local Ollama daemon or use Demo Mode to explore the harness offline.
                 </p>
               </div>
-              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-[#181C26] shrink-0">
+              <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-white/[0.05] shrink-0">
                 <button
                   type="button"
                   onClick={() => update('demoMode', false)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     !settings.demoMode
-                      ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500'
+                      ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
                   Local Ollama
@@ -286,8 +286,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => update('demoMode', true)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     settings.demoMode
-                      ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-500'
+                      ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
                   Demo Mode

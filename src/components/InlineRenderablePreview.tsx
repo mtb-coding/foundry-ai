@@ -74,7 +74,7 @@ const MermaidInline: React.FC<{
 
   return (
     <div
-      className={`w-full overflow-auto flex items-center justify-center p-4 bg-white dark:bg-[#0D1016] [&_svg]:max-w-full [&_svg]:h-auto ${
+      className={`w-full overflow-auto flex items-center justify-center p-4 bg-white dark:bg-[#0E0E11] [&_svg]:max-w-full [&_svg]:h-auto ${
         compact ? 'max-h-72' : 'h-full'
       }`}
       dangerouslySetInnerHTML={{ __html: svg }}
@@ -122,8 +122,8 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
       <div
         className={`relative flex items-center justify-center p-4 transition-colors ${
           svgBackdrop === 'light'
-            ? 'bg-slate-100'
-            : 'bg-[#0B0E14]'
+            ? 'bg-zinc-100'
+            : 'bg-[#0B0B0D]'
         } ${compact ? 'min-h-[140px] max-h-80' : 'h-full min-h-[260px]'}`}
       >
         <div className="absolute top-2 right-2 flex items-center gap-1 z-10">
@@ -185,9 +185,9 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
     }
     const [headers, ...body] = csvRows;
     return (
-      <div className={`overflow-auto bg-white dark:bg-[#0B0D12] ${compact ? 'max-h-64' : 'h-full'}`}>
+      <div className={`overflow-auto bg-white dark:bg-[#0E0E11] ${compact ? 'max-h-64' : 'h-full'}`}>
         <table className="w-full text-left border-collapse text-xs font-mono">
-          <thead className="sticky top-0 bg-slate-100 dark:bg-[#141822] text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-800">
+          <thead className="sticky top-0 bg-zinc-100 dark:bg-[#18181B] text-zinc-700 dark:text-zinc-200 border-b border-zinc-200 dark:border-white/[0.08]">
             <tr>
               {headers.map((h, i) => (
                 <th key={i} className="px-3 py-2 font-semibold whitespace-nowrap">
@@ -196,9 +196,9 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70 text-slate-700 dark:text-slate-300">
+          <tbody className="divide-y divide-zinc-200/70 dark:divide-white/[0.06] text-zinc-700 dark:text-zinc-300">
             {body.map((row, rIdx) => (
-              <tr key={rIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+              <tr key={rIdx} className="hover:bg-zinc-50 dark:hover:bg-white/[0.03]">
                 {headers.map((_, cIdx) => (
                   <td key={cIdx} className="px-3 py-1.5 whitespace-nowrap">
                     {row[cIdx] ?? ''}

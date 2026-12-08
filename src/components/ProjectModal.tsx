@@ -148,7 +148,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
       onClick={onClose}
     >
       <div
@@ -157,12 +157,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
         aria-label={project ? 'Edit Project' : 'New Project'}
         data-testid="project-modal"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#12161F] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <FolderKanban className="w-4 h-4 text-blue-500" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <FolderKanban className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               {project ? 'Edit Project' : 'Create Project'}
             </h2>
           </div>
@@ -170,7 +170,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close project dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -178,14 +178,14 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
           {error && (
-            <div className="px-3 py-2 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
+            <div className="px-3 py-2 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
               {error}
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3">
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 Project Name
               </label>
               <input
@@ -195,12 +195,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Design System, Q3 Launch, Rust Rewrite"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1017] text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 Accent
               </label>
               <div className="flex items-center gap-1.5 h-[38px]">
@@ -212,7 +212,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     onClick={() => setColor(c)}
                     className={`w-6 h-6 rounded-full flex items-center justify-center transition-transform ${
                       color === c
-                        ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-[#12161F] scale-105'
+                        ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-zinc-100 dark:ring-offset-[#16161A] scale-105'
                         : 'opacity-70 hover:opacity-100'
                     }`}
                   >
@@ -224,8 +224,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Description <span className="text-slate-400 font-normal">(optional)</span>
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Description <span className="text-zinc-400 font-normal">(optional)</span>
             </label>
             <input
               type="text"
@@ -233,12 +233,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Short summary of what chats in this project are working on"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1017] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
               Shared Project Instructions
             </label>
             <textarea
@@ -247,13 +247,13 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="Automatically included in every chat inside this project (coding conventions, tone, tech stack, domain rules...)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1017] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 leading-relaxed resize-y"
+              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 leading-relaxed resize-y"
             />
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                 Shared Reference Files ({fileEntries.length})
               </label>
               <div className="flex items-center gap-1.5">
@@ -272,7 +272,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setNoteOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                 >
                   <Plus className="w-3 h-3" />
                   Add Note
@@ -280,7 +280,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500/60 hover:text-blue-600 dark:hover:text-blue-400"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                 >
                   <Upload className="w-3 h-3" />
                   Upload File
@@ -289,26 +289,26 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             </div>
 
             {noteOpen && (
-              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0E121B] space-y-2">
+              <div className="p-3 rounded-xl border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#111113] space-y-2">
                 <input
                   type="text"
                   value={noteName}
                   onChange={(e) => setNoteName(e.target.value)}
                   placeholder="Filename (e.g. architecture.md or api-spec.json)"
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141925] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
                 />
                 <textarea
                   rows={3}
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
                   placeholder="Paste reference notes, schema, or guidelines..."
-                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141925] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 resize-y"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 resize-y"
                 />
                 <div className="flex justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => setNoteOpen(false)}
-                    className="px-2.5 py-1 rounded-md text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    className="px-2.5 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
                   >
                     Cancel
                   </button>
@@ -316,7 +316,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                     type="button"
                     disabled={!noteName.trim() || !noteContent.trim()}
                     onClick={handleAddInlineNote}
-                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white"
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950"
                   >
                     Add File
                   </button>
@@ -325,18 +325,18 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             )}
 
             {fileEntries.length > 0 ? (
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800/70 max-h-36 overflow-y-auto">
+              <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] divide-y divide-zinc-200/70 dark:divide-white/[0.06] max-h-36 overflow-y-auto">
                 {fileEntries.map((file) => (
                   <div
                     key={file.path}
                     className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                      <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <span className="font-mono text-zinc-700 dark:text-zinc-200 truncate">
                         {file.path}
                       </span>
-                      <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                      <span className="text-[11px] text-zinc-400 shrink-0 tabular-nums">
                         {file.content.split('\n').length}L
                       </span>
                     </div>
@@ -350,7 +350,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                           return next;
                         })
                       }
-                      className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-500/10"
+                      className="p-1 rounded text-zinc-400 hover:text-red-500 hover:bg-red-500/10"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -358,13 +358,13 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 ))}
               </div>
             ) : (
-              <div className="text-[11px] text-slate-400 dark:text-slate-500">
+              <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
                 Files added here are automatically shared as context across all chats in this project.
               </div>
             )}
           </div>
 
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="pt-3 border-t border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2">
             {project && onDelete ? (
               <button
                 type="button"
@@ -385,14 +385,14 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 data-testid="project-save-btn"
-                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors"
               >
                 {project ? 'Save Changes' : 'Create Project'}
               </button>

@@ -142,11 +142,11 @@ const MermaidDiagramView: React.FC<{
 
   if (isStreaming) {
     return (
-      <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
-        <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono text-blue-500">
+      <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+        <div className="px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] text-xs font-mono text-zinc-500 dark:text-zinc-400">
           Streaming Mermaid diagram... SVG renders automatically on completion
         </div>
-        <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+        <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
           {code}
         </pre>
       </div>
@@ -172,7 +172,7 @@ const MermaidDiagramView: React.FC<{
             </button>
           )}
         </div>
-        <pre className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] text-[12.5px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+        <pre className="p-4 rounded-xl border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-[12.5px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
           {code}
         </pre>
       </div>
@@ -181,7 +181,7 @@ const MermaidDiagramView: React.FC<{
 
   if (!svg) {
     return (
-      <div className="w-full h-full flex items-center justify-center text-xs font-mono text-slate-400">
+      <div className="w-full h-full flex items-center justify-center text-xs font-mono text-zinc-400">
         Rendering Mermaid diagram...
       </div>
     );
@@ -191,7 +191,7 @@ const MermaidDiagramView: React.FC<{
     <div className="w-full h-full flex items-center justify-center p-6 overflow-auto">
       <div
         data-testid="mermaid-svg-container"
-        className="w-full max-w-4xl p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11141C] overflow-auto flex items-center justify-center [&_svg]:w-full [&_svg]:max-w-3xl [&_svg]:h-auto"
+        className="w-full max-w-4xl p-6 rounded-2xl border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] overflow-auto flex items-center justify-center [&_svg]:w-full [&_svg]:max-w-3xl [&_svg]:h-auto"
         dangerouslySetInnerHTML={{ __html: svg }}
       />
     </div>
@@ -896,15 +896,15 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
   if (!artifact) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-8 text-center">
-        <div className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#131720] flex items-center justify-center mb-4">
-          <Layers className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+      <div className="h-full flex flex-col items-center justify-center p-8 text-center bg-white dark:bg-[#0E0E11]">
+        <div className="w-11 h-11 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#16161A] flex items-center justify-center mb-4">
+          <Layers className="w-5 h-5 text-zinc-500 dark:text-zinc-400" />
         </div>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-1.5">
+        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-1.5">
           Artifact Studio
         </h2>
-        <p className="text-sm text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
-          Interactive multi-file React apps, HTML pages, Mermaid architecture diagrams, SVG graphics, and documents render live right here.
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-xs leading-relaxed">
+          Interactive React apps, HTML pages, Mermaid diagrams, SVG graphics, and documents render live right here.
         </p>
       </div>
     );
@@ -1097,12 +1097,12 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       return (
         <div
           data-testid="document-paper-preview"
-          className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-slate-200/70 dark:bg-[#080A0F] flex flex-col items-center"
+          className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-zinc-200/70 dark:bg-[#09090B] flex flex-col items-center"
         >
           <div
             className={`w-full ${
               pageSize === 'a4' ? 'max-w-[794px]' : 'max-w-[816px]'
-            } shrink-0 min-h-[760px] bg-white rounded-sm shadow-lg border border-slate-300/80 dark:border-slate-800 overflow-hidden flex flex-col`}
+            } shrink-0 min-h-[760px] bg-white rounded-sm shadow-lg border border-zinc-300/80 dark:border-white/[0.08] overflow-hidden flex flex-col`}
           >
             <iframe
               key={`doc-${pageSize}-${artifact.id}-${reloadNonce}`}
@@ -1117,7 +1117,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     }
     if (artifact.type === 'markdown') {
       return (
-        <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0D1016]">
+        <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0E0E11]">
           <div className="max-w-2xl mx-auto">
             <MarkdownRenderer text={effectiveContent} theme={theme} />
           </div>
@@ -1138,16 +1138,16 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   };
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-[#0D1016]">
+    <div className="h-full flex flex-col bg-white dark:bg-[#0E0E11]">
       {/* Studio Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11141C]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#0E0E11]">
         <div className="flex items-center gap-2 min-w-0">
           {allArtifacts.length > 1 ? (
             <select
               aria-label="Select artifact"
               value={artifact.id}
               onChange={(e) => onSelectArtifact(e.target.value)}
-              className="text-xs font-semibold bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded-md px-2.5 py-1.5 text-slate-900 dark:text-white max-w-[180px] truncate"
+              className="text-xs font-semibold bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-1.5 text-zinc-900 dark:text-zinc-100 max-w-[180px] truncate"
             >
               {allArtifacts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -1156,7 +1156,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               ))}
             </select>
           ) : (
-            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[200px]">
+            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[200px]">
               {artifact.title}
             </span>
           )}
@@ -1170,26 +1170,26 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 aria-label="Artifact version history"
                 aria-expanded={historyOpen}
                 onClick={() => setHistoryOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-mono border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-mono border transition-colors whitespace-nowrap shrink-0 ${
                   historyOpen
-                    ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#171B24] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                    ? 'border-zinc-400 dark:border-white/25 bg-zinc-100 dark:bg-white/[0.1] text-zinc-900 dark:text-zinc-100'
+                    : 'border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.04] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08]'
                 }`}
               >
                 <History className="w-3 h-3" />
                 <span>v{currentVersionNumber}</span>
                 {versions.length > 1 && (
-                  <span className="text-[10px] text-slate-400">({versions.length})</span>
+                  <span className="text-[10px] text-zinc-400">({versions.length})</span>
                 )}
               </button>
 
               {historyOpen && (
                 <div
                   data-testid="artifact-history-popover"
-                  className="absolute left-0 top-full mt-1.5 z-40 w-80 max-w-[88vw] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#141822] shadow-xl overflow-hidden"
+                  className="absolute left-0 top-full mt-1.5 z-40 w-80 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl overflow-hidden"
                 >
-                  <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       Version History ({versions.length})
                     </span>
                     {hasMultipleVersions && (
@@ -1199,13 +1199,13 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                           setViewTab('diff');
                           setHistoryOpen(false);
                         }}
-                        className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                        className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:underline"
                       >
                         Compare Diff
                       </button>
                     )}
                   </div>
-                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+                  <div className="max-h-64 overflow-y-auto divide-y divide-zinc-100 dark:divide-white/[0.06]">
                     {[...versions]
                       .map((v, idx) => ({ v, idx }))
                       .reverse()
@@ -1232,10 +1232,10 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                         return (
                           <div
                             key={`${v.version}-${v.timestamp}`}
-                            className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                            className={`px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors ${
                               isSelected
-                                ? 'bg-blue-500/8 dark:bg-blue-500/12'
-                                : 'hover:bg-slate-50 dark:hover:bg-[#191E2A]'
+                                ? 'bg-zinc-100 dark:bg-white/[0.07]'
+                                : 'hover:bg-zinc-50 dark:hover:bg-white/[0.04]'
                             }`}
                           >
                             <button
@@ -1247,19 +1247,19 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                               className="flex-1 min-w-0 text-left"
                             >
                               <div className="flex items-center gap-1.5 text-xs">
-                                <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                                <span className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
                                   v{v.version}
                                 </span>
-                                <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300">
                                   {v.label || sourceLabel}
                                 </span>
                                 {isLatest && (
-                                  <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                  <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                                     Latest
                                   </span>
                                 )}
                               </div>
-                              <div className="mt-0.5 flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                              <div className="mt-0.5 flex items-center gap-2 text-[11px] font-mono text-zinc-400 tabular-nums">
                                 <span>{timeLabel}</span>
                                 <span>·</span>
                                 <span>{lineCount}L</span>
@@ -1286,7 +1286,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                                   setHistoryOpen(false);
                                 }}
                                 aria-label={`Restore version ${v.version}`}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#181D29] text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 shrink-0"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] shrink-0"
                               >
                                 <RotateCcw className="w-3 h-3" />
                                 Restore
@@ -1302,14 +1302,14 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           )}
 
           {/* Preview | Split | Code | Diff segmented control */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#181C26] ml-0.5">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-200/60 dark:bg-white/[0.05] ml-0.5">
             <button
               type="button"
               onClick={() => setViewTab('preview')}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 viewTab === 'preview'
-                  ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
@@ -1322,8 +1322,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 onClick={() => setViewTab('split')}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewTab === 'split'
-                    ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
                 <Columns2 className="w-3.5 h-3.5" />
@@ -1335,8 +1335,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               onClick={() => setViewTab('code')}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 viewTab === 'code'
-                  ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
@@ -1349,8 +1349,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 onClick={() => setViewTab('diff')}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   viewTab === 'diff'
-                    ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
                 <FileDiff className="w-3.5 h-3.5" />
@@ -1367,7 +1367,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setEditDraft(null)}
-                className="px-2 py-1 rounded-md text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+                className="px-2 py-1 rounded-md text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
               >
                 Discard
               </button>
@@ -1375,7 +1375,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 type="button"
                 data-testid="artifact-save-version-btn"
                 onClick={handleCommitEdit}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors whitespace-nowrap shrink-0"
               >
                 <Save className="w-3.5 h-3.5" />
                 Save Version
@@ -1384,15 +1384,15 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           )}
 
           {viewTab === 'preview' && (artifact.type === 'react' || artifact.type === 'html') && (
-            <div className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-slate-200/70 dark:bg-[#181C26] mr-1">
+            <div className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-zinc-200/60 dark:bg-white/[0.05] mr-1">
               <button
                 type="button"
                 onClick={() => setViewport('desktop')}
                 aria-label="Desktop preview"
                 className={`p-1 rounded-md ${
                   viewport === 'desktop'
-                    ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
                 <Monitor className="w-3.5 h-3.5" />
@@ -1403,8 +1403,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 aria-label="Tablet preview"
                 className={`p-1 rounded-md ${
                   viewport === 'tablet'
-                    ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
                 <Tablet className="w-3.5 h-3.5" />
@@ -1415,8 +1415,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 aria-label="Mobile preview"
                 className={`p-1 rounded-md ${
                   viewport === 'mobile'
-                    ? 'bg-white dark:bg-[#242A38] text-slate-900 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
                 <Smartphone className="w-3.5 h-3.5" />
@@ -1429,7 +1429,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               type="button"
               onClick={handleReload}
               aria-label="Reload preview"
-              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
@@ -1441,7 +1441,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 aria-label="Page size"
                 value={pageSize}
                 onChange={(e) => setPageSize(e.target.value as DocumentPageSize)}
-                className="text-xs font-mono bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded-md px-1.5 py-1 text-slate-700 dark:text-slate-300"
+                className="text-xs font-mono bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-1.5 py-1 text-zinc-700 dark:text-zinc-300"
               >
                 <option value="letter">Letter</option>
                 <option value="a4">A4</option>
@@ -1453,7 +1453,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 onClick={handlePrint}
                 aria-label="Print document"
                 title="Print or Save as PDF via browser print"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">Print</span>
@@ -1470,7 +1470,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     ? 'Compile & download PDF (uses local TeX engine if installed, else built-in PDF)'
                     : 'Download PDF'
                 }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-60 text-white dark:text-zinc-950 transition-colors whitespace-nowrap shrink-0"
               >
                 {exportToast === 'pdf' ? (
                   <Check className="w-3.5 h-3.5" />
@@ -1486,7 +1486,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 onClick={handleDownloadDocx}
                 aria-label="Download Word document"
                 title="Download Word (.docx)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
               >
                 {exportToast === 'docx' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -1502,7 +1502,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             type="button"
             onClick={handleSaveFile}
             aria-label="Save artifact to workspace"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 bg-white dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
           >
             {savedToast ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <FolderPlus className="w-3.5 h-3.5" />}
             {savedToast ? 'Saved' : 'Save File'}
@@ -1512,7 +1512,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             type="button"
             onClick={handleCopy}
             aria-label="Copy artifact code"
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
@@ -1522,7 +1522,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             onClick={handleDownload}
             aria-label="Download artifact"
             title="Download source file"
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
           </button>
@@ -1533,7 +1533,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       {isPaginatedDocument && (viewTab === 'preview' || viewTab === 'split') && !artifact.isStreaming && (
         <div
           data-testid="document-studio-controls"
-          className="shrink-0 px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F1219] flex flex-wrap items-center justify-between gap-2 text-xs"
+          className="shrink-0 px-4 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#131317] flex flex-wrap items-center justify-between gap-2 text-xs"
         >
           <div className="flex items-center gap-1.5">
             <button
@@ -1541,7 +1541,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               onClick={() => triggerJumpToPage(pageInfo.currentPage - 1)}
               disabled={pageInfo.currentPage <= 1}
               aria-label="Previous page"
-              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 disabled:opacity-35 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
@@ -1550,7 +1550,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               data-testid="document-page-jump"
               value={pageInfo.currentPage}
               onChange={(e) => triggerJumpToPage(Number(e.target.value))}
-              className="text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-0.5 text-slate-700 dark:text-slate-200"
+              className="text-xs font-mono tabular-nums bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-0.5 text-zinc-700 dark:text-zinc-200"
             >
               {Array.from({ length: Math.max(1, pageInfo.totalPages) }, (_, idx) => (
                 <option key={idx + 1} value={idx + 1}>
@@ -1563,7 +1563,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               onClick={() => triggerJumpToPage(pageInfo.currentPage + 1)}
               disabled={pageInfo.currentPage >= pageInfo.totalPages}
               aria-label="Next page"
-              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 disabled:opacity-35 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -1574,7 +1574,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               type="button"
               onClick={() => stepZoom(-1)}
               aria-label="Zoom out"
-              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -1586,7 +1586,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 const raw = e.target.value;
                 setZoom(raw === 'fit' ? 'fit' : (Number(raw) as DocumentZoomMode));
               }}
-              className="text-xs font-mono tabular-nums bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-0.5 text-slate-700 dark:text-slate-200"
+              className="text-xs font-mono tabular-nums bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-0.5 text-zinc-700 dark:text-zinc-200"
             >
               <option value="fit">Fit</option>
               <option value="0.75">75%</option>
@@ -1598,7 +1598,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               type="button"
               onClick={() => stepZoom(1)}
               aria-label="Zoom in"
-              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -1609,11 +1609,11 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       {/* Main Viewport Body */}
       <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
         {viewTab === 'preview' && (
-          <div className="flex-1 min-h-0 flex flex-col items-center bg-slate-100 dark:bg-[#080A0F] overflow-auto">
+          <div className="flex-1 min-h-0 flex flex-col items-center bg-zinc-100 dark:bg-[#09090B] overflow-auto">
             {artifact.type === 'react' && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
                 <div
-                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                  className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
                   }`}
                 >
@@ -1621,14 +1621,14 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     ? 'Streaming React component... Preview renders automatically on completion'
                     : 'Incomplete React component — output stream was interrupted before completion'}
                 </div>
-                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
                   {effectiveContent}
                 </pre>
               </div>
             )}
 
             {artifact.type === 'react' && !artifact.isStreaming && (
-              <div className={`h-full flex-1 flex flex-col bg-white dark:bg-slate-950 ${viewportWidthClass}`}>
+              <div className={`h-full flex-1 flex flex-col bg-white dark:bg-[#0E0E11] ${viewportWidthClass}`}>
                 <iframe
                   key={`react-${reloadNonce}`}
                   ref={iframeRef}
@@ -1642,9 +1642,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {artifact.type === 'html' && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
                 <div
-                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                  className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
                   }`}
                 >
@@ -1652,7 +1652,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     ? 'Streaming HTML document... Preview renders automatically on completion'
                     : 'Incomplete HTML document — output stream was interrupted before completion'}
                 </div>
-                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
                   {effectiveContent}
                 </pre>
               </div>
@@ -1672,9 +1672,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {artifact.type === 'svg' && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
                 <div
-                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                  className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
                   }`}
                 >
@@ -1682,7 +1682,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     ? 'Streaming SVG graphic... Preview renders automatically on completion'
                     : 'Incomplete SVG graphic — output stream was interrupted before completion'}
                 </div>
-                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
                   {effectiveContent}
                 </pre>
               </div>
@@ -1690,7 +1690,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
             {artifact.type === 'svg' && !artifact.isStreaming && (
               <div className="w-full h-full flex items-center justify-center p-6 overflow-auto">
-                <div className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                <div className="w-full max-w-3xl rounded-2xl border border-zinc-200 dark:border-white/[0.08] overflow-hidden">
                   <InlineRenderablePreview
                     kind="svg"
                     content={effectiveContent}
@@ -1713,9 +1713,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {isHtmlDocArtifact && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0B0D12]">
+              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
                 <div
-                  className={`px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs font-mono ${
+                  className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
                   }`}
                 >
@@ -1723,7 +1723,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     ? 'Streaming formatted HTML document... Page preview renders automatically on completion'
                     : 'Incomplete HTML document — output stream was interrupted before completion'}
                 </div>
-                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                <pre className="flex-1 overflow-auto p-4 text-[12.5px] leading-6 font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
                   {effectiveContent}
                 </pre>
               </div>
@@ -1764,10 +1764,10 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
         {viewTab === 'split' && supportsSplitEditor && !artifact.isStreaming && (
           <div
             data-testid="document-split-editor"
-            className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden"
+            className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-zinc-200/80 dark:divide-white/[0.07] overflow-hidden"
           >
-            <div className="min-h-0 flex flex-col bg-white dark:bg-[#0B0D12] overflow-hidden">
-              <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#11141C] flex items-center justify-between text-[11px] font-mono text-slate-500">
+            <div className="min-h-0 flex flex-col bg-white dark:bg-[#0E0E11] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#131317] flex items-center justify-between text-[11px] font-mono text-zinc-500">
                 <span>
                   {isLatexArtifact ? 'LaTeX Source (live preview)' : 'Document Source (live preview)'}
                 </span>
@@ -1793,7 +1793,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
         )}
 
         {viewTab === 'code' && (
-          <div className="flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#0B0D12]">
+          <div className="flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#0E0E11]">
             <CodeEditor
               value={effectiveContent}
               language={artifact.language}
@@ -1806,16 +1806,16 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
         )}
 
         {viewTab === 'diff' && hasMultipleVersions && diffBaseVersion && diffTargetVersion && (
-          <div className="flex-1 overflow-auto bg-white dark:bg-[#0B0D12] p-4">
+          <div className="flex-1 overflow-auto bg-white dark:bg-[#0E0E11] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2 font-mono text-slate-600 dark:text-slate-300">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-zinc-600 dark:text-zinc-300">
                 <span>Compare</span>
                 <select
                   aria-label="Diff base version"
                   data-testid="diff-base-select"
                   value={safeBaseIdx}
                   onChange={(e) => setDiffBaseIdx(Number(e.target.value))}
-                  className="bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-white"
+                  className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
                 >
                   {versions.map((v, idx) => (
                     <option key={`base-${v.version}`} value={idx}>
@@ -1829,7 +1829,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   data-testid="diff-target-select"
                   value={safeTargetIdx}
                   onChange={(e) => setDiffTargetIdx(Number(e.target.value))}
-                  className="bg-slate-50 dark:bg-[#171B24] border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-slate-900 dark:text-white"
+                  className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
                 >
                   {versions.map((v, idx) => (
                     <option key={`target-${v.version}`} value={idx}>
@@ -1846,15 +1846,15 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                <div className="inline-flex p-0.5 rounded-lg bg-slate-200/80 dark:bg-[#1B202E]">
+                <div className="inline-flex p-0.5 rounded-lg bg-zinc-200/70 dark:bg-white/[0.05]">
                   <button
                     type="button"
                     data-testid="artifact-diff-split-btn"
                     onClick={() => setDiffLayout('split')}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
                       diffLayout === 'split'
-                        ? 'bg-white dark:bg-[#272F42] text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
                     <Columns2 className="w-3 h-3" />
@@ -1866,8 +1866,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     onClick={() => setDiffLayout('unified')}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
                       diffLayout === 'unified'
-                        ? 'bg-white dark:bg-[#272F42] text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
                     <List className="w-3 h-3" />
@@ -1878,7 +1878,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => onRestoreVersion(safeBaseIdx)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
                   >
                     <RotateCcw className="w-3 h-3" />
                     Restore v{diffBaseVersion.version}
@@ -1889,11 +1889,11 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             {diffLayout === 'split' ? (
               <div
                 data-testid="artifact-diff-side-by-side"
-                className="font-mono text-[12px] leading-6 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
+                className="font-mono text-[12px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-x-auto"
               >
                 <div className="min-w-[600px]">
-                  <div className="grid grid-cols-2 border-b border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-[#141824] text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    <div className="px-3 py-1 border-r border-slate-200 dark:border-slate-800">
+                  <div className="grid grid-cols-2 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#16161A] text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    <div className="px-3 py-1 border-r border-zinc-200/80 dark:border-white/[0.08]">
                       v{diffBaseVersion.version}
                     </div>
                     <div className="px-3 py-1">v{diffTargetVersion.version}</div>
@@ -1904,12 +1904,12 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   ).map((row, i) => (
                     <div key={i} className="grid grid-cols-2">
                       <div
-                        className={`flex border-r border-slate-200 dark:border-slate-800 px-2 ${
+                        className={`flex border-r border-zinc-200/80 dark:border-white/[0.07] px-2 ${
                           row.leftType === 'remove'
                             ? 'bg-red-500/12 text-red-700 dark:text-red-300'
                             : row.leftType === 'empty'
-                            ? 'bg-slate-50 dark:bg-[#0D1017] text-slate-400'
-                            : 'text-slate-600 dark:text-slate-400'
+                            ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                            : 'text-zinc-600 dark:text-zinc-400'
                         }`}
                       >
                         <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
@@ -1924,8 +1924,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                           row.rightType === 'add'
                             ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                             : row.rightType === 'empty'
-                            ? 'bg-slate-50 dark:bg-[#0D1017] text-slate-400'
-                            : 'text-slate-600 dark:text-slate-400'
+                            ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                            : 'text-zinc-600 dark:text-zinc-400'
                         }`}
                       >
                         <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
@@ -1940,7 +1940,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="font-mono text-[12.5px] leading-6 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="font-mono text-[12.5px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-hidden">
                 {diffLines.map((line, i) => (
                   <div
                     key={i}
@@ -1949,7 +1949,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                         ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                         : line.type === 'remove'
                         ? 'bg-red-500/12 text-red-700 dark:text-red-300'
-                        : 'text-slate-600 dark:text-slate-400'
+                        : 'text-zinc-600 dark:text-zinc-400'
                     }`}
                   >
                     <span className="w-6 shrink-0 select-none opacity-60">
@@ -2006,17 +2006,17 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
         {/* Runtime Error & Console Bar (React Preview) */}
         {(runtimeError || consoleLogs.length > 0) && viewTab === 'preview' && (
-          <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#11141C]">
+          <div className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#141418]">
             <div className="flex items-center justify-between px-4 py-2">
               <button
                 type="button"
                 onClick={() => setConsoleOpen((o) => !o)}
-                className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300"
+                className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
                 {runtimeError ? (
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                 ) : (
-                  <Terminal className="w-3.5 h-3.5 text-slate-400" />
+                  <Terminal className="w-3.5 h-3.5 text-zinc-400" />
                 )}
                 <span>
                   {runtimeError
@@ -2030,7 +2030,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   <button
                     type="button"
                     onClick={() => onFixErrorInChat(effectiveArtifact, runtimeError)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors"
                   >
                     <Wrench className="w-3 h-3" />
                     Fix with {modelShortName}

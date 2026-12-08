@@ -84,13 +84,13 @@ export const BackupModal: React.FC<BackupModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F131B] shadow-2xl overflow-hidden"
+        className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <HardDriveDownload className="w-4 h-4 text-blue-500" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <HardDriveDownload className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Backup & Restore
             </h2>
           </div>
@@ -98,7 +98,7 @@ export const BackupModal: React.FC<BackupModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close backup modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -106,12 +106,12 @@ export const BackupModal: React.FC<BackupModalProps> = ({
 
         <div className="p-5 space-y-5">
           {/* Export section */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#131823] p-4 space-y-3">
+          <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113] p-4 space-y-3">
             <div>
-              <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 Export Full Local Backup
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
                 Downloads a single JSON snapshot of your {sessionCount}{' '}
                 {sessionCount === 1 ? 'session' : 'sessions'}, {memoryCount}{' '}
                 {memoryCount === 1 ? 'memory' : 'memories'}, {routineCount}{' '}

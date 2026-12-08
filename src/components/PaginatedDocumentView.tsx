@@ -218,7 +218,7 @@ export const PaginatedDocumentView: React.FC<PaginatedDocumentViewProps> = ({
     <div
       ref={containerRef}
       data-testid="document-paper-preview"
-      className="relative w-full h-full overflow-auto p-5 sm:p-8 bg-slate-200/80 dark:bg-[#080A0F] flex flex-col items-center"
+      className="relative w-full h-full overflow-auto p-5 sm:p-8 bg-zinc-200/80 dark:bg-[#09090B] flex flex-col items-center"
     >
       {/* Hidden synchronized measurement stage for exact zero-flicker pagination */}
       <div
