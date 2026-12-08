@@ -6,6 +6,7 @@ import {
   MIN_SPLIT_PERCENT,
   clampSplitPercent,
   computeSplitPercentFromPointer,
+  getWorkspacePaneClasses,
   sanitizeInterruptedAgentSteps,
   stepSplitPercent,
 } from './workspaceSplit';
@@ -83,4 +84,25 @@ test('sanitizeInterruptedAgentSteps resolves stale awaiting_approval and running
   assert.match(sanitized[0].messages[0].agentSteps?.[1].output || '', /completed/i);
   assert.equal(sanitized[0].messages[0].agentSteps?.[2].status, 'completed');
   assert.equal(sanitized[0].messages[0].agentSteps?.[2].output, 'ok');
+});
+
+test('getWorkspacePaneClasses completely hides studio in chat mode and chat in studio mode on desktop', () => {
+  const chatMode = getWorkspacePaneClasses('chat', 'chat');
+  assert.match(chatMode.chatClass, /\blg:flex\b/);
+  assert.match(chatMode.chatClass, /\blg:w-full\b/);
+  assert.match(chatMode.studioClass, /\blg:hidden\b/);
+  assert.doesNotMatch(chatMode.studioClass, /\blg:flex\b/);
+
+  const studioMode = getWorkspacePaneClasses('studio', 'chat');
+  assert.match(studioMode.chatClass, /\blg:hidden\b/);
+  assert.doesNotMatch(studioMode.chatClass, /\blg:flex\b/);
+  assert.match(studioMode.studioClass, /\blg:flex\b/);
+  assert.match(studioMode.studioClass, /\blg:w-full\b/);
+
+  const splitMode = getWorkspacePaneClasses('split', 'studio');
+  assert.match(splitMode.chatClass, /\bhidden\b/);
+  assert.match(splitMode.chatClass, /\blg:flex\b/);
+  assert.match(splitMode.chatClass, /lg:w-\[var\(--split-pct\)\]/);
+  assert.match(splitMode.studioClass, /\bflex\b/);
+  assert.match(splitMode.studioClass, /\blg:flex-1\b/);
 });

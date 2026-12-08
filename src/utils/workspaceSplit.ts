@@ -33,6 +33,35 @@ export function stepSplitPercent(current: number, deltaPercent: number): number 
   return clampSplitPercent(base + delta);
 }
 
+export type LayoutMode = 'split' | 'chat' | 'studio';
+export type MobileTab = 'chat' | 'studio';
+
+export function getWorkspacePaneClasses(
+  layoutMode: LayoutMode,
+  mobileTab: MobileTab
+): { chatClass: string; studioClass: string } {
+  const chatMobile = mobileTab === 'chat' ? 'flex' : 'hidden';
+  const chatDesktop =
+    layoutMode === 'studio'
+      ? 'lg:hidden'
+      : layoutMode === 'split'
+      ? 'lg:flex lg:w-[var(--split-pct)] lg:shrink-0'
+      : 'lg:flex lg:w-full';
+
+  const studioMobile = mobileTab === 'studio' ? 'flex' : 'hidden';
+  const studioDesktop =
+    layoutMode === 'chat'
+      ? 'lg:hidden'
+      : layoutMode === 'split'
+      ? 'lg:flex lg:w-auto lg:flex-1 lg:border-l'
+      : 'lg:flex lg:w-full';
+
+  return {
+    chatClass: `${chatMobile} ${chatDesktop} w-full`,
+    studioClass: `${studioMobile} ${studioDesktop} w-full`,
+  };
+}
+
 /**
  * Normalizes any interrupted in-flight agent steps persisted in localStorage
  * so reloaded sessions never display stuck spinners or dead approval buttons.

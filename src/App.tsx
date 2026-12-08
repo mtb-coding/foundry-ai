@@ -171,6 +171,7 @@ import {
   MAX_SPLIT_PERCENT,
   MIN_SPLIT_PERCENT,
   computeSplitPercentFromPointer,
+  getWorkspacePaneClasses,
   sanitizeInterruptedAgentSteps,
   stepSplitPercent,
 } from './utils/workspaceSplit';
@@ -3586,7 +3587,11 @@ export default function App() {
               <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#161A23]">
                 <button
                   type="button"
-                  onClick={() => setLayoutMode('chat')}
+                  onClick={() => {
+                    setLayoutMode('chat');
+                    setMobileTab('chat');
+                  }}
+                  aria-pressed={layoutMode === 'chat'}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     layoutMode === 'chat'
                       ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
@@ -3599,6 +3604,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setLayoutMode('split')}
+                  aria-pressed={layoutMode === 'split'}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     layoutMode === 'split'
                       ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
@@ -3610,7 +3616,11 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setLayoutMode('studio')}
+                  onClick={() => {
+                    setLayoutMode('studio');
+                    setMobileTab('studio');
+                  }}
+                  aria-pressed={layoutMode === 'studio'}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     layoutMode === 'studio'
                       ? 'bg-white dark:bg-[#232836] text-slate-900 dark:text-white shadow-xs'
@@ -3713,10 +3723,8 @@ export default function App() {
                 ? ({ '--split-pct': `${splitPercent}%` } as React.CSSProperties)
                 : undefined
             }
-            className={`h-full flex flex-col min-w-0 ${
-              layoutMode === 'studio' ? 'hidden' : 'flex'
-            } ${mobileTab === 'studio' ? 'hidden lg:flex' : 'flex'} ${
-              layoutMode === 'split' ? 'w-full lg:w-[var(--split-pct)] lg:shrink-0' : 'w-full'
+            className={`h-full flex-col min-w-0 ${
+              getWorkspacePaneClasses(layoutMode, mobileTab).chatClass
             } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
             <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
@@ -3984,10 +3992,9 @@ export default function App() {
 
           {/* Right Studio Pane (Artifact Preview + Workspace Files) */}
           <section
-            className={`h-full flex flex-col min-w-0 border-l border-slate-200 dark:border-slate-800/80 ${
-              layoutMode === 'chat' ? 'hidden' : 'flex'
-            } ${mobileTab === 'chat' ? 'hidden lg:flex' : 'flex'} ${
-              layoutMode === 'split' ? 'w-full lg:w-auto lg:flex-1' : 'w-full'
+            data-testid="studio-pane"
+            className={`h-full flex-col min-w-0 border-slate-200 dark:border-slate-800/80 ${
+              getWorkspacePaneClasses(layoutMode, mobileTab).studioClass
             } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
             {/* Studio Tab Switcher */}
