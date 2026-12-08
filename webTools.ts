@@ -795,11 +795,13 @@ export async function fetchPublicWebImage(
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
     try {
+      const hostLower = validation.url.hostname.toLowerCase();
+      const useApiUa = hostLower.endsWith('wikimedia.org') || hostLower.endsWith('wikipedia.org');
       const res = await fetchFn(validation.url.toString(), {
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'User-Agent': API_USER_AGENT,
+          'User-Agent': useApiUa ? API_USER_AGENT : USER_AGENT,
           Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
         },
         signal: controller.signal,
@@ -1797,6 +1799,91 @@ export function interleaveImageResults(
   return { images: merged, providers: Array.from(usedProviders) };
 }
 
+export function parseBingImageResults(rawHtml: string, limit = 8): WebImageResult[] {
+  const images: WebImageResult[] = [];
+  const seen = new Set<string>();
+  const attrRegex = /\bm="(\{[^"]+\})"/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(rawHtml)) !== null && images.length < limit) {
+    try {
+      const parsed = JSON.parse(decodeHtmlEntities(match[1])) as {
+        murl?: string;
+        turl?: string;
+        purl?: string;
+        t?: string;
+        desc?: string;
+      };
+      const safeImg = resolveSafeHttpUrl(String(parsed.murl || ''));
+      if (!safeImg || isLikelyUnsafeOrNonRasterImageUrl(safeImg)) continue;
+      const key = safeImg.replace(/#.*$/, '').toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const safeThumb = resolveSafeHttpUrl(String(parsed.turl || '')) || safeImg;
+      const safeSource = resolveSafeHttpUrl(String(parsed.purl || '')) || safeImg;
+      let host = '';
+      try {
+        host = new URL(safeSource).hostname.replace(/^www\./i, '');
+      } catch {
+        host = '';
+      }
+      const title = sanitizeMarkdownAlt(
+        (parsed.t || parsed.desc || '').trim(),
+        deriveImageTitleFromUrl(safeImg)
+      );
+      images.push({
+        title,
+        imageUrl: safeImg,
+        thumbnailUrl: safeThumb,
+        sourceUrl: safeSource,
+        attribution: host ? `Bing Images · ${host}` : 'Bing Images',
+        provider: 'bing-images',
+      });
+    } catch {
+      // ignore malformed candidate
+    }
+  }
+  return images;
+}
+
+async function searchBingImages(
+  encoded: string,
+  limit: number,
+  fetchFn: typeof fetch
+): Promise<ImageProviderBucket> {
+  const count = Math.min(24, Math.max(10, limit * 2 + 6));
+  const candidates = [
+    `https://www.bing.com/images/async?q=${encoded}&first=1&count=${count}&adlt=moderate`,
+    `https://www.bing.com/images/search?q=${encoded}&form=HDRSC2&first=1`,
+  ];
+  let anyOk = false;
+  for (const url of candidates) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const res = await fetchFn(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      anyOk = true;
+      const html = await res.text();
+      const parsed = parseBingImageResults(html, limit);
+      if (parsed.length > 0) {
+        return { provider: 'bing-images', ok: true, images: parsed };
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return { provider: 'bing-images', ok: anyOk, images: [] };
+}
+
 export async function searchWebImagesFree(
   rawQuery: string,
   maxResults = 6,
@@ -1810,13 +1897,25 @@ export async function searchWebImagesFree(
 
   const encoded = encodeURIComponent(query);
   const buckets = await Promise.all([
+    searchBingImages(encoded, limit, fetchFn),
     searchWikipediaPageImages(encoded, limit, fetchFn),
     searchWikimediaCommonsImages(encoded, limit, fetchFn),
-    searchOpenverseImages(encoded, limit, fetchFn),
   ]);
 
-  const anySucceeded = buckets.some((b) => b.ok);
-  const { images, providers } = interleaveImageResults(buckets, limit);
+  let anySucceeded = buckets.some((b) => b.ok);
+  let { images, providers } = interleaveImageResults(buckets, limit);
+
+  // Only query Openverse as fallback if primary providers returned fewer than requested images
+  if (images.length < limit) {
+    const openverse = await searchOpenverseImages(encoded, limit, fetchFn);
+    anySucceeded = anySucceeded || openverse.ok;
+    if (openverse.images.length > 0) {
+      buckets.push(openverse);
+      const merged = interleaveImageResults(buckets, limit);
+      images = merged.images;
+      providers = merged.providers;
+    }
+  }
 
   if (images.length > 0) {
     return {

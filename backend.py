@@ -1389,12 +1389,15 @@ def fetch_public_web_image(raw_url: str, max_bytes: int = WEB_IMAGE_MAX_BYTES) -
         if not ok:
             return {"ok": False, "status": 400, "error": validated_or_err}
 
+        parsed_host = (urllib.parse.urlparse(validated_or_err).hostname or "").lower()
+        use_api_ua = parsed_host.endswith("wikimedia.org") or parsed_host.endswith("wikipedia.org")
+        req_headers = {
+            "User-Agent": WEB_API_USER_AGENT if use_api_ua else WEB_USER_AGENT,
+            "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
+        }
         req = urllib.request.Request(
             validated_or_err,
-            headers={
-                "User-Agent": WEB_API_USER_AGENT,
-                "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5",
-            },
+            headers=req_headers,
             method="GET",
         )
         try:
@@ -1447,13 +1450,89 @@ def _clean_commons_file_title(raw_title: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def parse_bing_image_results(raw_html: str, limit: int = 8) -> list[dict]:
+    images: list[dict] = []
+    seen: set[str] = set()
+    for match in re.finditer(r'\bm="(\{[^"]+\})"', raw_html or ""):
+        if len(images) >= limit:
+            break
+        try:
+            obj = json.loads(html_mod.unescape(match.group(1)))
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        murl = str(obj.get("murl") or "").strip()
+        turl = str(obj.get("turl") or "").strip()
+        purl = str(obj.get("purl") or "").strip()
+        safe_img = _resolve_safe_http_url(murl)
+        if not safe_img or _is_likely_unsafe_or_non_raster_image_url(safe_img):
+            continue
+        dedup_key = safe_img.split("#", 1)[0].lower()
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        safe_thumb = _resolve_safe_http_url(turl) or safe_img
+        safe_source = _resolve_safe_http_url(purl) or safe_img
+        host = (urllib.parse.urlparse(safe_source).hostname or "").replace("www.", "")
+        title = _sanitize_markdown_alt(
+            str(obj.get("t") or obj.get("desc") or "").strip(),
+            _derive_image_title_from_url(safe_img),
+        )
+        images.append(
+            {
+                "title": title,
+                "imageUrl": safe_img,
+                "thumbnailUrl": safe_thumb,
+                "sourceUrl": safe_source,
+                "attribution": f"Bing Images · {host}" if host else "Bing Images",
+                "provider": "bing-images",
+            }
+        )
+    return images
+
+
+def _search_bing_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
+    count = min(24, max(10, limit * 2 + 6))
+    candidates = [
+        f"https://www.bing.com/images/async?q={encoded}&first=1&count={count}&adlt=moderate",
+        f"https://www.bing.com/images/search?q={encoded}&form=HDRSC2&first=1",
+    ]
+    any_ok = False
+    for url in candidates:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": WEB_USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6.5) as res:
+                if res.status != 200:
+                    continue
+                any_ok = True
+                raw = res.read(450_000)
+                encoding = (res.headers.get("Content-Encoding") or "").lower()
+                if encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                body = raw.decode("utf-8", errors="replace")
+                parsed = parse_bing_image_results(body, limit)
+                if parsed:
+                    return ("bing-images", True, parsed)
+        except Exception:
+            continue
+    return ("bing-images", any_ok, [])
+
+
 def _search_wikipedia_page_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
     url = (
         f"https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch={encoded}"
         f"&gsrlimit={min(10, limit + 4)}&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1200&inprop=url&format=json"
     )
-    data = _fetch_api_json(url, timeout=6.0)
-    if not isinstance(data, dict):
+    ok, data = _fetch_api_json(url, timeout=6.0)
+    if not ok or not isinstance(data, dict):
         return ("wikipedia-images", False, [])
     pages_dict = (data.get("query") or {}).get("pages") or {}
     pages = sorted(pages_dict.values(), key=lambda p: p.get("index", 999))
@@ -1503,8 +1582,8 @@ def _search_wikimedia_commons_images(encoded: str, limit: int) -> tuple[str, boo
         f"https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch={encoded}"
         f"&gsrlimit={min(12, limit + 6)}&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=1200&format=json"
     )
-    data = _fetch_api_json(url, timeout=6.5)
-    if not isinstance(data, dict):
+    ok, data = _fetch_api_json(url, timeout=6.5)
+    if not ok or not isinstance(data, dict):
         return ("wikimedia-commons", False, [])
     pages_dict = (data.get("query") or {}).get("pages") or {}
     pages = sorted(pages_dict.values(), key=lambda p: p.get("index", 999))
@@ -1555,8 +1634,8 @@ def _search_wikimedia_commons_images(encoded: str, limit: int) -> tuple[str, boo
 
 def _search_openverse_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]]:
     url = f"https://api.openverse.org/v1/images/?q={encoded}&page_size={min(10, limit + 2)}&mature=false"
-    data = _fetch_api_json(url, timeout=5.0)
-    if not isinstance(data, dict):
+    ok, data = _fetch_api_json(url, timeout=3.5)
+    if not ok or not isinstance(data, dict):
         return ("openverse", False, [])
     images: list[dict] = []
     for item in data.get("results") or []:
@@ -1626,14 +1705,23 @@ def search_web_images_free(raw_query: str, max_results: int = 6) -> dict:
     encoded = urllib.parse.quote(query)
     with ThreadPoolExecutor(max_workers=3) as executor:
         futures = [
+            executor.submit(_search_bing_images, encoded, limit),
             executor.submit(_search_wikipedia_page_images, encoded, limit),
             executor.submit(_search_wikimedia_commons_images, encoded, limit),
-            executor.submit(_search_openverse_images, encoded, limit),
         ]
         outcomes = [f.result() for f in futures]
 
     any_ok = any(ok for _name, ok, _items in outcomes)
     images, providers = interleave_image_results([(name, items) for name, _ok, items in outcomes], limit)
+
+    # Only query Openverse as fallback if primary providers returned fewer than requested images
+    if len(images) < limit:
+        ov_name, ov_ok, ov_items = _search_openverse_images(encoded, limit)
+        any_ok = any_ok or ov_ok
+        if ov_items:
+            outcomes.append((ov_name, ov_ok, ov_items))
+            images, providers = interleave_image_results([(name, items) for name, _ok, items in outcomes], limit)
+
     if images:
         return {"ok": True, "query": query, "provider": "+".join(providers), "images": images}
     if any_ok:

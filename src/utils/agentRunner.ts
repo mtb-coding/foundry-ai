@@ -351,7 +351,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'search_images',
       description:
-        'Search the public web for real photos, illustrations, diagrams, or visual references (free, no API key; queries Wikipedia, Wikimedia Commons, and Openverse). Returns verified image URLs, dimensions, source links, and attribution; include `![descriptive alt](image_url)` in your reply to display any returned image inline in chat.',
+        'Search the public web for real photos, illustrations, diagrams, or visual references (free, no API key; queries Bing Images, Wikipedia, and Wikimedia Commons). Returns verified image URLs, dimensions, source links, and attribution; include `![descriptive alt](image_url)` in your reply to display any returned image inline in chat.',
       parameters: {
         type: 'object',
         properties: {

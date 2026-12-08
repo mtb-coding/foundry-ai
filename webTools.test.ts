@@ -7,6 +7,7 @@ import {
   interleaveSearchResults,
   isBlockedIpAddress,
   isNewsLikeQuery,
+  parseBingImageResults,
   parseDuckDuckGoHtmlResults,
   parseGoogleNewsRss,
   searchWebFree,
@@ -544,5 +545,38 @@ test('fetchPublicWebImage proxies valid raster images and blocks private IPs, SV
   assert.equal(ssrfBlocked.ok, false);
   assert.equal(ssrfBlocked.status, 400);
 });
+
+test('parseBingImageResults and searchWebImagesFree prioritize Bing Images and skip Openverse when limit is met', async () => {
+  const bingHtml = `
+    <a class="iusc" m="{&quot;murl&quot;:&quot;https://cdn.example.org/puppy1.jpg&quot;,&quot;turl&quot;:&quot;https://ts2.mm.bing.net/th?id=1&quot;,&quot;purl&quot;:&quot;https://www.pets.example.org/p1&quot;,&quot;t&quot;:&quot;Golden Puppy 1&quot;}"></a>
+    <a class="iusc" m="{&quot;murl&quot;:&quot;https://cdn.example.org/puppy2.webp&quot;,&quot;turl&quot;:&quot;https://ts2.mm.bing.net/th?id=2&quot;,&quot;purl&quot;:&quot;https://pets.example.org/p2&quot;,&quot;t&quot;:&quot;Golden Puppy 2&quot;}"></a>
+    <a class="iusc" m="{&quot;murl&quot;:&quot;https://cdn.example.org/vector.svg&quot;,&quot;t&quot;:&quot;Ignored SVG&quot;}"></a>
+  `;
+  const parsed = parseBingImageResults(bingHtml, 5);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].title, 'Golden Puppy 1');
+  assert.equal(parsed[0].provider, 'bing-images');
+  assert.equal(parsed[0].attribution, 'Bing Images · pets.example.org');
+
+  let openverseCalled = false;
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('bing.com/images/async')) {
+      return new Response(bingHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (url.includes('api.openverse.org')) {
+      openverseCalled = true;
+      return new Response('{}', { status: 200 });
+    }
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+
+  const res = await searchWebImagesFree('golden retriever puppy', 2, mockFetch);
+  assert.equal(res.ok, true);
+  assert.equal(res.provider, 'bing-images');
+  assert.equal(res.images.length, 2);
+  assert.equal(openverseCalled, false);
+});
+
 
 

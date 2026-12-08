@@ -22,13 +22,16 @@ from backend import (
     is_blocked_ip_address,
     is_news_like_query,
     normalize_ollama_base,
+    parse_bing_image_results,
     parse_duckduckgo_html_results,
     parse_google_news_rss,
     requires_foundry_token,
     resolve_contained_path,
     resolve_safe_write_path,
+    search_web_images_free,
     tokens_match,
     validate_public_fetch_url,
+    _search_wikipedia_page_images,
 )
 
 
@@ -560,6 +563,61 @@ class BackendTest(unittest.TestCase):
         finally:
             proxy.shutdown()
             proxy.server_close()
+
+    def test_bing_and_wikipedia_image_search_providers(self) -> None:
+        from unittest import mock
+
+        bing_html = (
+            '<a class="iusc" m="{&quot;murl&quot;:&quot;https://images.example.org/golden.jpg&quot;,'
+            '&quot;turl&quot;:&quot;https://ts2.mm.bing.net/th?id=OIP.123&quot;,'
+            '&quot;purl&quot;:&quot;https://www.pets.example.org/golden&quot;,'
+            '&quot;t&quot;:&quot;Golden Retriever Puppy&quot;}"></a>'
+            '<a class="iusc" m="{&quot;murl&quot;:&quot;https://images.example.org/icon.svg&quot;,'
+            '&quot;t&quot;:&quot;Blocked SVG&quot;}"></a>'
+        )
+        parsed = parse_bing_image_results(bing_html, 5)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["title"], "Golden Retriever Puppy")
+        self.assertEqual(parsed[0]["imageUrl"], "https://images.example.org/golden.jpg")
+        self.assertEqual(parsed[0]["provider"], "bing-images")
+        self.assertIn("pets.example.org", parsed[0]["attribution"])
+
+        # Verify _search_wikipedia_page_images properly unpacks _fetch_api_json's (ok, data) tuple
+        wiki_payload = {
+            "query": {
+                "pages": {
+                    "1": {
+                        "index": 1,
+                        "title": "Saturn",
+                        "fullurl": "https://en.wikipedia.org/wiki/Saturn",
+                        "thumbnail": {
+                            "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/saturn.jpg",
+                            "width": 800,
+                            "height": 450,
+                        },
+                    }
+                }
+            }
+        }
+        with mock.patch("backend._fetch_api_json", return_value=(True, wiki_payload)):
+            provider, ok, imgs = _search_wikipedia_page_images("Saturn", 4)
+        self.assertEqual(provider, "wikipedia-images")
+        self.assertTrue(ok)
+        self.assertEqual(len(imgs), 1)
+        self.assertEqual(imgs[0]["title"], "Saturn")
+
+        with (
+            mock.patch("backend._search_bing_images", return_value=("bing-images", True, parsed)),
+            mock.patch("backend._search_wikipedia_page_images", return_value=("wikipedia-images", True, imgs)),
+            mock.patch("backend._search_wikimedia_commons_images", return_value=("wikimedia-commons", True, [])),
+            mock.patch("backend._search_openverse_images", return_value=("openverse", False, [])),
+        ):
+            res = search_web_images_free("golden retriever", 4)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["provider"], "bing-images+wikipedia-images")
+        self.assertEqual(len(res["images"]), 2)
+        self.assertEqual(res["images"][0]["provider"], "bing-images")
+        self.assertEqual(res["images"][1]["provider"], "wikipedia-images")
 
 
 if __name__ == "__main__":
