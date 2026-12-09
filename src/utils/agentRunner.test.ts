@@ -1848,4 +1848,51 @@ test('runLiveOllamaAgentLoop gates read_image by visionSupported and attaches vi
   assert.equal(result.steps.filter((s) => s.name === 'read_image' && s.status === 'completed').length, 1);
 });
 
+test('executeWorkspaceTool supports get_current_time even when workspace access is disabled and read_artifact lists descriptions', async () => {
+  const fixedNow = new Date(2026, 11, 8, 17, 30, 5);
+  const timeRes = await executeWorkspaceTool(
+    'get_current_time',
+    {},
+    {
+      files: {},
+      workspaceAccessDisabled: true,
+      onUpsertFile: () => {},
+      now: () => fixedNow,
+    }
+  );
+  assert.equal(timeRes.status, 'completed');
+  assert.match(timeRes.output, /Local date and time: Tuesday, 2026-12-08 17:30:05/);
+  assert.match(timeRes.output, /ISO 8601 \(UTC\):/);
+
+  const artRes = await executeWorkspaceTool(
+    'read_artifact',
+    {},
+    {
+      files: {},
+      onUpsertFile: () => {},
+      artifactVersions: {
+        'kanban-1': [
+          {
+            version: 1,
+            timestamp: 1000,
+            messageId: 'm1',
+            source: 'model',
+            artifact: {
+              id: 'kanban-1',
+              title: 'Kanban Board',
+              type: 'react',
+              language: 'tsx',
+              content: '/** Interactive task board. */\nexport default function Board() { return null; }',
+              isStreaming: false,
+            },
+          },
+        ],
+      },
+    }
+  );
+  assert.equal(artRes.status, 'completed');
+  assert.match(artRes.output, /kanban-1 \("Kanban Board", type: react, v1, 2 lines\): Interactive task board\./);
+});
+
+
 

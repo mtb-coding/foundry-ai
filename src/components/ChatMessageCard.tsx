@@ -124,6 +124,9 @@ function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): b
 
 function summarizeStepArgs(step: AgentToolStep): string {
   const args = step.arguments || {};
+  if (step.name === 'get_current_time') {
+    return 'local date & time';
+  }
   if (step.name === 'auto_verify' && typeof args.command === 'string') {
     const attempt = typeof args.attempt === 'number' ? args.attempt : null;
     const maxAttempts = typeof args.maxAttempts === 'number' ? args.maxAttempts : null;

@@ -13,12 +13,13 @@ import type {
   WorkspaceFile,
 } from '../types/harness';
 import {
+  formatSystemPromptDateTime,
   inferLanguageFromPath,
   isPythonLanguage,
   parseAssistantResponse,
   type HarnessPromptOptions,
 } from './harnessParser';
-import { createPatchedVersion } from './artifactVersions';
+import { createPatchedVersion, extractArtifactDescription } from './artifactVersions';
 import { applySurgicalPatch, parseSearchReplaceHunks } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
@@ -61,8 +62,10 @@ import {
 } from './routineStore';
 import {
   buildOllamaMessagesPayload,
+  buildPostTurnCachePrefix,
   streamOllamaWireTurn,
   type NativeToolCall,
+  type OllamaCachePrefix,
   type OllamaWireMessage,
   type StreamThinkingMeta,
 } from './ollamaClient';
@@ -71,8 +74,21 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'get_current_time',
+      description:
+        'Get the current local date, time, day of week, timezone, UTC offset, and ISO-8601 timestamp. Date and time are not included in the system prompt—always call this tool before answering date/time questions, scheduling routines, writing dated documents, or running recency-sensitive web searches.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'list_files',
-      description: 'List all files currently in the workspace, optionally filtered by directory prefix.',
+      description:
+        'List all files currently in the workspace with line counts, optionally filtered by directory prefix. Workspace files are not pre-listed in the system prompt—always call this first when you need to see what files exist.',
       parameters: {
         type: 'object',
         properties: {
@@ -128,13 +144,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'read_artifact',
       description:
-        'Read the latest version of an existing session artifact with line numbers before surgically patching it (or omit id / pass "*" to list all session artifacts).',
+        'List all existing session artifacts (omit id or pass "*") or read the latest version of a specific session artifact with line numbers before surgically patching it.',
       parameters: {
         type: 'object',
         properties: {
           id: {
             type: 'string',
-            description: 'Artifact id or title from <session_artifacts>, or "*" to list all artifacts',
+            description: 'Artifact id or title, or omit / pass "*" to list all session artifacts',
           },
           start_line: { type: 'number', description: 'Optional 1-indexed start line' },
           end_line: { type: 'number', description: 'Optional 1-indexed end line' },
@@ -224,7 +240,10 @@ export const AGENT_TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'Artifact id or title from <session_artifacts>' },
+          id: {
+            type: 'string',
+            description: 'Artifact id or title (call read_artifact with no id to list available session artifacts)',
+          },
           search: { type: 'string', description: 'Exact lines to match inside the artifact' },
           replace: { type: 'string', description: 'Replacement lines' },
           title: { type: 'string', description: 'Optional updated artifact title' },
@@ -1013,6 +1032,8 @@ export interface ToolExecutionContext {
     write: (input: UpsertSkillInput) => { saved: SkillEntry; updatedExisting?: boolean };
     remove: (target: string) => { deleted: SkillEntry | null };
   };
+  /** Optional clock provider for deterministic testing of `get_current_time`. */
+  now?: () => Date;
 }
 
 export async function executeWorkspaceTool(
@@ -1025,6 +1046,14 @@ export async function executeWorkspaceTool(
   images?: InspectedImagePayload[];
 }> {
   try {
+    if (name === 'get_current_time') {
+      const current = ctx.now ? ctx.now() : new Date();
+      return {
+        status: 'completed',
+        output: `Local date and time: ${formatSystemPromptDateTime(current)}\nISO 8601 (UTC): ${current.toISOString()}`,
+      };
+    }
+
     const workspaceReadTools = new Set([
       'list_files',
       'find_files',
@@ -1065,11 +1094,16 @@ export async function executeWorkspaceTool(
     }
 
     if (name === 'list_files') {
+      const allKeys = Object.keys(ctx.files);
       const dir = typeof args.directory === 'string' ? normalizeFilePath(args.directory) : '';
-      const keys = Object.keys(ctx.files)
-        .filter((p) => !dir || p.startsWith(dir))
-        .sort();
+      const keys = allKeys.filter((p) => !dir || p.startsWith(dir)).sort();
       if (keys.length === 0) {
+        if (dir && allKeys.length > 0) {
+          return {
+            status: 'completed',
+            output: `No files found under "${dir}" (workspace has ${allKeys.length} file${allKeys.length === 1 ? '' : 's'}).`,
+          };
+        }
         return { status: 'completed', output: 'Workspace is empty (0 files).' };
       }
       const lines = keys.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
@@ -1123,7 +1157,8 @@ export async function executeWorkspaceTool(
           .map(([id, listArr]) => {
             const latest = listArr[listArr.length - 1];
             const lines = latest.artifact.content ? latest.artifact.content.split('\n').length : 0;
-            return `- ${id} ("${latest.artifact.title}", type: ${latest.artifact.type}, v${latest.version}, ${lines} lines)`;
+            const desc = extractArtifactDescription(latest.artifact);
+            return `- ${id} ("${latest.artifact.title}", type: ${latest.artifact.type}, v${latest.version}, ${lines} lines)${desc ? `: ${desc}` : ''}`;
           })
           .join('\n');
         return { status: 'completed', output: `Session artifacts:\n${list}` };
@@ -1918,6 +1953,7 @@ export async function runLiveOllamaAgentLoop(params: {
     rounds: AgentRound[];
     stats: GenerationStats;
     interruption?: StreamInterruption;
+    postTurnCachePrefix?: OllamaCachePrefix;
   }> {
   const {
     model,
@@ -1988,6 +2024,7 @@ export async function runLiveOllamaAgentLoop(params: {
   let lastStats: GenerationStats = {};
   let interruption: StreamInterruption | undefined;
   let finishedCleanly = false;
+  let lastActiveTools: unknown[] = [];
   const baseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
   const autoVerifyCommand = (settings.autoVerifyCommand || 'auto').trim() || 'auto';
   const autoVerifyActive =
@@ -2071,6 +2108,7 @@ export async function runLiveOllamaAgentLoop(params: {
       }
       return true;
     });
+    lastActiveTools = activeTools;
 
     if (turn > 0) {
       onUpdate(
@@ -2591,5 +2629,25 @@ export async function runLiveOllamaAgentLoop(params: {
     interruption = createMaxAgentStepsInterruption(maxSteps);
   }
 
-  return { text: finalText, thinking: lastThinking, steps, rounds, stats: lastStats, interruption };
+  const systemContent = wireMessages[0]?.role === 'system' ? wireMessages[0].content : '';
+  const postTurnCachePrefix =
+    systemContent && finalText
+      ? buildPostTurnCachePrefix({
+          systemContent,
+          messages,
+          assistantReply: finalText,
+          compactedMessageCount: activeCompactedCount,
+          tools: lastActiveTools,
+        })
+      : undefined;
+
+  return {
+    text: finalText,
+    thinking: lastThinking,
+    steps,
+    rounds,
+    stats: lastStats,
+    interruption,
+    postTurnCachePrefix,
+  };
 }

@@ -177,3 +177,43 @@ export function formatMemoriesForSystemPrompt(
   }
   return `<persistent_memory>\n${body}\n</persistent_memory>`;
 }
+
+/**
+ * Formats query-relevant memories that did not fit into the static default-ordered
+ * `<persistent_memory>` block, for injection into the latest user turn without
+ * invalidating the system prompt KV cache.
+ */
+export function formatOverflowRelevantMemoriesForTurn(
+  memories: MemoryEntry[],
+  sessionId: string,
+  maxChars = MEMORY_PROMPT_MAX_CHARS,
+  options: FormatMemoriesOptions = {}
+): string {
+  const active = filterActiveMemories(memories, sessionId);
+  if (active.length === 0) return '';
+
+  const packedDefault = packMemoriesForPrompt(active, maxChars);
+  if (packedDefault.omitted === 0) return '';
+
+  const staticIds = new Set(packedDefault.included.map((m) => m.id));
+  const relevantSet = new Set(options.relevantIds ?? []);
+  const ordered = options.ranked && options.ranked.length > 0 ? options.ranked : active;
+
+  const extraCandidates = ordered.filter(
+    (m) => !staticIds.has(m.id) && (relevantSet.size > 0 ? relevantSet.has(m.id) : false)
+  );
+  if (extraCandidates.length === 0) return '';
+
+  const budget = options.agentMode ? Math.floor(maxChars * 0.75) : maxChars;
+  const lines: string[] = [];
+  let total = 0;
+  for (const mem of extraCandidates) {
+    const line = formatMemoryEntryLine(mem);
+    if (total + line.length > budget && lines.length > 0) break;
+    lines.push(line);
+    total += line.length;
+  }
+
+  if (lines.length === 0) return '';
+  return `<relevant_memories>\nAdditional saved memories relevant to this message:\n${lines.join('\n')}\n</relevant_memories>`;
+}

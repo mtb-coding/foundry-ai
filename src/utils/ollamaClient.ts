@@ -7,7 +7,12 @@ import type {
   StreamInterruption,
   WorkspaceFile,
 } from '../types/harness';
-import { buildHarnessSystemPrompt, estimateTokens, type HarnessPromptOptions } from './harnessParser';
+import {
+  buildHarnessSystemPrompt,
+  buildHarnessTurnContext,
+  estimateTokens,
+  type HarnessPromptOptions,
+} from './harnessParser';
 import {
   buildCompactionPrompt,
   buildExtractiveCompactionSummary,
@@ -51,6 +56,11 @@ export interface OllamaWireMessage {
   thinking?: string;
   images?: string[];
   tool_calls?: NativeToolCall[];
+}
+
+export interface OllamaCachePrefix {
+  wireMessages: OllamaWireMessage[];
+  tools?: unknown[];
 }
 
 interface RawOllamaTag {
@@ -507,24 +517,11 @@ export async function generateOllamaEmbeddings(params: {
   throw new Error('Ollama /api/embed response did not contain embeddings.');
 }
 
-export function buildOllamaMessagesPayload(
+function formatActiveChatMessagesToWire(
   messages: ChatMessage[],
-  settings: InferenceSettings,
-  workspaceFiles: Record<string, WorkspaceFile>,
-  ragContextBlock?: string,
-  promptOptions?: HarnessPromptOptions,
   compactedMessageCount = 0
 ): OllamaWireMessage[] {
-  const baseSystem = buildHarnessSystemPrompt(
-    settings.systemPreset,
-    settings.customSystemPrompt,
-    workspaceFiles,
-    settings.agentMode,
-    promptOptions
-  );
-  const systemContent = ragContextBlock ? `${baseSystem}\n\n${ragContextBlock}` : baseSystem;
-
-  const formatted: OllamaWireMessage[] = [{ role: 'system', content: systemContent }];
+  const formatted: OllamaWireMessage[] = [];
   const activeMessages = sliceActiveMessagesForModel(messages, compactedMessageCount);
 
   for (const msg of activeMessages) {
@@ -560,6 +557,70 @@ export function buildOllamaMessagesPayload(
   }
 
   return formatted;
+}
+
+export function buildOllamaMessagesPayload(
+  messages: ChatMessage[],
+  settings: InferenceSettings,
+  workspaceFiles: Record<string, WorkspaceFile>,
+  ragContextBlock?: string,
+  promptOptions?: HarnessPromptOptions,
+  compactedMessageCount = 0
+): OllamaWireMessage[] {
+  const baseSystem = buildHarnessSystemPrompt(
+    settings.systemPreset,
+    settings.customSystemPrompt,
+    workspaceFiles,
+    settings.agentMode,
+    promptOptions
+  );
+
+  // Keep `messages[0]` strictly constant for KV-cache prefix reuse across turns.
+  const formatted: OllamaWireMessage[] = [
+    { role: 'system', content: baseSystem },
+    ...formatActiveChatMessagesToWire(messages, compactedMessageCount),
+  ];
+
+  // Attach ephemeral per-turn context (RAG hits, /slug skills, overflow memories,
+  // and non-agent runtime context) to the latest user message rather than `messages[0]`.
+  const lastMsg = formatted[formatted.length - 1];
+  if (lastMsg && lastMsg.role === 'user') {
+    const turnContext = buildHarnessTurnContext(
+      workspaceFiles,
+      settings.agentMode,
+      promptOptions,
+      ragContextBlock
+    );
+    if (turnContext) {
+      lastMsg.content = lastMsg.content ? `${lastMsg.content}\n\n${turnContext}` : turnContext;
+    }
+  }
+
+  return formatted;
+}
+
+/**
+ * Builds the clean post-turn conversation prefix (`[system, ...activeHistory, assistant]`)
+ * without ephemeral per-turn user context so background follow-up and title requests can
+ * reuse and preserve the exact KV-cache prefix that the user's next turn will start with.
+ */
+export function buildPostTurnCachePrefix(params: {
+  systemContent: string;
+  messages: ChatMessage[];
+  assistantReply: string;
+  compactedMessageCount?: number;
+  tools?: unknown[];
+}): OllamaCachePrefix {
+  const { systemContent, messages, assistantReply, compactedMessageCount = 0, tools } = params;
+  const wireMessages: OllamaWireMessage[] = [
+    { role: 'system', content: systemContent },
+    ...formatActiveChatMessagesToWire(messages, compactedMessageCount),
+    { role: 'assistant', content: assistantReply },
+  ];
+  return {
+    wireMessages,
+    ...(tools && tools.length > 0 ? { tools } : {}),
+  };
 }
 
 export async function streamOllamaWireTurn(params: {
@@ -795,7 +856,13 @@ export async function streamOllamaChat(params: {
   compactedMessageCount?: number;
   signal: AbortSignal;
   onChunk: (accumulatedText: string, stats?: GenerationStats, thinking?: StreamThinkingMeta) => void;
-}): Promise<{ text: string; thinking: string; stats: GenerationStats; interruption?: StreamInterruption }> {
+}): Promise<{
+  text: string;
+  thinking: string;
+  stats: GenerationStats;
+  interruption?: StreamInterruption;
+  postTurnCachePrefix?: OllamaCachePrefix;
+}> {
   const wireMessages = buildOllamaMessagesPayload(
     params.messages,
     params.settings,
@@ -811,7 +878,40 @@ export async function streamOllamaChat(params: {
     signal: params.signal,
     onChunk: params.onChunk,
   });
-  return { text: res.text, thinking: res.thinking, stats: res.stats, interruption: res.interruption };
+  const systemContent = wireMessages[0]?.role === 'system' ? wireMessages[0].content : '';
+  const postTurnCachePrefix =
+    systemContent && res.text
+      ? buildPostTurnCachePrefix({
+          systemContent,
+          messages: params.messages,
+          assistantReply: res.text,
+          compactedMessageCount: params.compactedMessageCount,
+        })
+      : undefined;
+  return {
+    text: res.text,
+    thinking: res.thinking,
+    stats: res.stats,
+    interruption: res.interruption,
+    postTurnCachePrefix,
+  };
+}
+
+function canReuseAuxiliaryCachePrefix(
+  cachePrefix: OllamaCachePrefix | undefined,
+  numCtx: number,
+  reserveTokens = 512
+): cachePrefix is OllamaCachePrefix {
+  if (!cachePrefix || cachePrefix.wireMessages.length < 2) return false;
+  let estimated = 0;
+  for (const m of cachePrefix.wireMessages) {
+    estimated += estimateTokens(m.content) + 12;
+  }
+  if (cachePrefix.tools && cachePrefix.tools.length > 0) {
+    estimated += estimateTokens(JSON.stringify(cachePrefix.tools));
+  }
+  const effectiveCtx = Math.max(2048, numCtx || 4096);
+  return estimated + reserveTokens <= effectiveCtx;
 }
 
 export async function summarizeCompactionWithOllama(params: {
@@ -881,9 +981,10 @@ export async function generateChatTitleWithOllama(params: {
   userPrompt: string;
   assistantReply: string;
   settings: InferenceSettings;
+  cachePrefix?: OllamaCachePrefix;
   signal?: AbortSignal;
 }): Promise<string> {
-  const { model, userPrompt, assistantReply, settings, signal } = params;
+  const { model, userPrompt, assistantReply, settings, cachePrefix, signal } = params;
   const fallback = buildFallbackChatTitle(userPrompt, assistantReply);
   if (settings.demoMode || !model) {
     return fallback;
@@ -902,16 +1003,21 @@ export async function generateChatTitleWithOllama(params: {
   const onParentAbort = () => timeoutController.abort();
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers,
-      signal: timeoutController.signal,
-      body: JSON.stringify({
-        model,
-        stream: false,
-        think: false,
-        messages: [
+  const numCtx = settings.numCtx || 4096;
+  const usePrefix = canReuseAuxiliaryCachePrefix(cachePrefix, numCtx, 256);
+  const body: Record<string, unknown> = {
+    model,
+    stream: false,
+    messages: usePrefix
+      ? [
+          ...cachePrefix.wireMessages,
+          {
+            role: 'user',
+            content:
+              'Do not call any tools. Reply with ONLY a short 2 to 5 word title summarizing this conversation. No quotes, no markdown, no prefix like "Title:", and no trailing punctuation.',
+          },
+        ]
+      : [
           {
             role: 'system',
             content: CHAT_TITLE_SYSTEM_PROMPT,
@@ -921,12 +1027,26 @@ export async function generateChatTitleWithOllama(params: {
             content: buildChatTitlePrompt(userPrompt, assistantReply),
           },
         ],
-        options: {
-          temperature: 0.25,
-          num_ctx: Math.min(settings.numCtx || 4096, 4096),
-          num_predict: 36,
-        },
-      }),
+    options: {
+      temperature: 0.25,
+      // Keep num_ctx identical to the main chat turn so Ollama does not reload the runner/KV cache.
+      num_ctx: numCtx,
+      num_predict: 36,
+    },
+  };
+  if (thinkRequestValue(model, settings) !== undefined) {
+    body.think = false;
+  }
+  if (usePrefix && cachePrefix.tools && cachePrefix.tools.length > 0) {
+    body.tools = cachePrefix.tools;
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: timeoutController.signal,
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
       return fallback;
@@ -952,9 +1072,10 @@ export async function generateFollowUpsWithOllama(params: {
   settings: InferenceSettings;
   artifactType?: string;
   hasFiles?: boolean;
+  cachePrefix?: OllamaCachePrefix;
   signal?: AbortSignal;
 }): Promise<string[]> {
-  const { model, userPrompt, assistantReply, settings, artifactType, hasFiles, signal } = params;
+  const { model, userPrompt, assistantReply, settings, artifactType, hasFiles, cachePrefix, signal } = params;
   const fallback = buildFallbackFollowUps({
     userPrompt,
     assistantReply,
@@ -978,16 +1099,21 @@ export async function generateFollowUpsWithOllama(params: {
   const onParentAbort = () => timeoutController.abort();
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers,
-      signal: timeoutController.signal,
-      body: JSON.stringify({
-        model,
-        stream: false,
-        think: false,
-        messages: [
+  const numCtx = settings.numCtx || 4096;
+  const usePrefix = canReuseAuxiliaryCachePrefix(cachePrefix, numCtx, 384);
+  const body: Record<string, unknown> = {
+    model,
+    stream: false,
+    messages: usePrefix
+      ? [
+          ...cachePrefix.wireMessages,
+          {
+            role: 'user',
+            content:
+              'Do not call any tools. Suggest 3 short, high-value next prompts the user would naturally ask next. Reply ONLY with a JSON array of 3 concise strings (each 4 to 10 words). No markdown fences, no commentary.',
+          },
+        ]
+      : [
           {
             role: 'system',
             content: FOLLOW_UPS_SYSTEM_PROMPT,
@@ -997,12 +1123,26 @@ export async function generateFollowUpsWithOllama(params: {
             content: buildFollowUpPrompt(userPrompt, assistantReply),
           },
         ],
-        options: {
-          temperature: 0.4,
-          num_ctx: Math.min(settings.numCtx || 4096, 4096),
-          num_predict: 120,
-        },
-      }),
+    options: {
+      temperature: 0.4,
+      // Keep num_ctx identical to the main chat turn so Ollama does not reload the runner/KV cache.
+      num_ctx: numCtx,
+      num_predict: 120,
+    },
+  };
+  if (thinkRequestValue(model, settings) !== undefined) {
+    body.think = false;
+  }
+  if (usePrefix && cachePrefix.tools && cachePrefix.tools.length > 0) {
+    body.tools = cachePrefix.tools;
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: timeoutController.signal,
+      body: JSON.stringify(body),
     });
     if (!res.ok) return fallback;
     const text = await res.text();

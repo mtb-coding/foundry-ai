@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildHarnessSystemPrompt,
+  buildHarnessTurnContext,
   estimateTokens,
   extractThinking,
   formatSystemPromptDateTime,
@@ -101,7 +102,7 @@ test('inferLanguageFromPath and estimateTokens behave deterministically', () => 
   assert.ok(estimateTokens('hello world test string') > 3);
 });
 
-test('buildHarnessSystemPrompt includes workspace files, embedding tool, memories, and compaction summary cleanly', () => {
+test('buildHarnessSystemPrompt keeps workspace files out of static prompt while including embedding tool, memories, and compaction summary cleanly', () => {
   const prompt = buildHarnessSystemPrompt(
     'standard',
     '',
@@ -133,7 +134,9 @@ test('buildHarnessSystemPrompt includes workspace files, embedding tool, memorie
       compactedSummary: 'User set up Vite + Tailwind project.',
     }
   );
-  assert.match(prompt, /src\/App\.tsx/);
+  assert.doesNotMatch(prompt, /src\/App\.tsx/);
+  assert.match(prompt, /get_current_time/);
+  assert.match(prompt, /list_files/);
   assert.match(prompt, /<artifact/);
   assert.match(prompt, /<foundry_file/);
   assert.match(prompt, /semantic_search \(embedding model: nomic-embed-text:latest\)/);
@@ -326,7 +329,7 @@ test('buildHarnessSystemPrompt layers custom instructions on top of built-in too
   assert.match(prompt, /Always use pnpm\./);
   assert.match(prompt, /<compacted_history_summary>/);
   assert.match(prompt, /Initialized Cargo workspace\./);
-  assert.match(prompt, /src\/main\.rs/);
+  assert.doesNotMatch(prompt, /src\/main\.rs/);
 });
 
 test('buildHarnessSystemPrompt includes foundry_memory syntax when Agent Mode is off and omits it when memory is disabled', () => {
@@ -341,11 +344,12 @@ test('buildHarnessSystemPrompt includes foundry_memory syntax when Agent Mode is
   assert.doesNotMatch(chatWithoutMemory, /<foundry_memory/);
 });
 
-test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_context in Agent Mode and respects webToolsEnabled', () => {
+test('buildHarnessSystemPrompt includes web_search, fetch_url, get_current_time, and compact_context in Agent Mode and omits dynamic date/time', () => {
   const agentWithWeb = buildHarnessSystemPrompt('standard', '', {}, true, {
     webToolsEnabled: true,
     compactionToolEnabled: true,
   });
+  assert.match(agentWithWeb, /\bget_current_time\b/);
   assert.match(agentWithWeb, /web_search/);
   assert.match(agentWithWeb, /search_images/);
   assert.match(agentWithWeb, /fetch_url/);
@@ -360,10 +364,7 @@ test('buildHarnessSystemPrompt includes web_search, fetch_url, and compact_conte
   assert.doesNotMatch(agentWithoutWeb, /\bsearch_images\b/);
   assert.doesNotMatch(agentWithoutWeb, /\bfetch_url\b/);
   assert.match(agentWithoutWeb, /\bcompact_context\b/);
-  assert.match(
-    agentWithWeb,
-    /Current date and time: (?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday), \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(UTC[+-]\d{2}:\d{2}/
-  );
+  assert.doesNotMatch(agentWithWeb, /Current date and time:/);
   assert.match(agentWithWeb, /topic="news"/);
   assert.match(agentWithWeb, /type="document"/);
 });
@@ -421,12 +422,7 @@ test('system prompt documents extended search_code options for all models and ga
   assert.match(routinePrompt, /search_code \(supports query\/regex, path_filter, case_sensitive, and max_results\)/);
 });
 
-test('system prompt includes a compact <session_artifacts> registry when artifacts exist and omits it when empty or isolated', () => {
-  const emptyPrompt = buildHarnessSystemPrompt('standard', '', {}, true, {
-    artifactVersions: {},
-  });
-  assert.doesNotMatch(emptyPrompt, /<session_artifacts>/);
-
+test('session artifacts are kept out of static system prompt and included in Chat Mode turn context only', () => {
   const artifactVersions = {
     'sprint-board': [
       {
@@ -446,17 +442,27 @@ test('system prompt includes a compact <session_artifacts> registry when artifac
     ],
   };
 
-  const withArtifacts = buildHarnessSystemPrompt('standard', '', {}, true, {
-    artifactVersions,
-  });
-  assert.match(withArtifacts, /<session_artifacts>/);
-  assert.match(withArtifacts, /"Sprint Kanban Board" \(id: sprint-board, type: react, v2, 2 lines\): Drag-and-drop sprint task board\./);
+  // Static system prompt never embeds <session_artifacts>
+  const agentSystem = buildHarnessSystemPrompt('standard', '', {}, true, { artifactVersions });
+  assert.doesNotMatch(agentSystem, /<session_artifacts>/);
 
-  const isolated = buildHarnessSystemPrompt('standard', '', {}, true, {
+  // Agent Mode turn context omits <session_artifacts> (model uses read_artifact tool)
+  const agentTurn = buildHarnessTurnContext({}, true, { artifactVersions });
+  assert.equal(agentTurn, '');
+
+  // Chat Mode (no tools) turn context includes <session_artifacts> unless isolated
+  const chatTurn = buildHarnessTurnContext({}, false, { artifactVersions });
+  assert.match(chatTurn, /<session_artifacts>/);
+  assert.match(
+    chatTurn,
+    /"Sprint Kanban Board" \(id: sprint-board, type: react, v2, 2 lines\): Drag-and-drop sprint task board\./
+  );
+
+  const isolatedChatTurn = buildHarnessTurnContext({}, false, {
     artifactVersions,
     workspaceAccessDisabled: true,
   });
-  assert.doesNotMatch(isolated, /<session_artifacts>/);
+  assert.doesNotMatch(isolatedChatTurn, /<session_artifacts>/);
 });
 
 test('parseAssistantResponse extracts surgical artifact patches via <foundry_patch artifact="..."> and <artifact_patch>', () => {
@@ -495,13 +501,99 @@ A --> C
   assert.match(prompt, /<foundry_patch artifact="existing-artifact-id">/);
 });
 
-test('system prompt includes formatted current local date and time', () => {
-  const sampleDate = new Date(2026, 11, 6, 14, 4, 1);
-  const formatted = formatSystemPromptDateTime(sampleDate);
+test('buildHarnessSystemPrompt is byte-identical across dynamic timestamps, files, artifacts, invoked skills, and overflow memory rankings', () => {
+  const sampleDate1 = new Date(2026, 11, 6, 14, 4, 1);
+  const sampleDate2 = new Date(2026, 11, 8, 23, 59, 59);
+  const formatted = formatSystemPromptDateTime(sampleDate1);
   assert.match(formatted, /^Sunday, 2026-12-06 14:04:01 \(UTC[+-]\d{2}:\d{2}/);
 
-  const prompt = buildHarnessSystemPrompt('standard', '', {}, false, { now: sampleDate });
-  assert.ok(prompt.includes(`Current date and time: ${formatted}.`));
+  const skills = [
+    {
+      id: 'sk-1',
+      slug: 'code-review',
+      name: 'Code Review',
+      description: 'Review code carefully.',
+      instructions: 'Check bugs and security.',
+      enabled: true,
+      alwaysActive: false,
+      source: 'builtin' as const,
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ];
+  const memories = Array.from({ length: 30 }, (_, i) => ({
+    id: `mem-${i}`,
+    scope: 'global' as const,
+    title: `Rule ${i}`,
+    content: `Important project rule number ${i} with enough detail to exceed prompt budget. `.repeat(3),
+    createdAt: 1000 - i,
+    updatedAt: 1000 - i,
+    source: 'user' as const,
+  }));
+
+  const prompt1 = buildHarnessSystemPrompt(
+    'standard',
+    '',
+    {},
+    true,
+    {
+      now: sampleDate1,
+      skills,
+      invokedSkillIds: [],
+      memories,
+      sessionId: 's1',
+      rankedMemories: memories,
+      relevantMemoryIds: ['mem-28'],
+    }
+  );
+  const prompt2 = buildHarnessSystemPrompt(
+    'standard',
+    '',
+    {
+      'src/App.tsx': {
+        path: 'src/App.tsx',
+        content: 'export default function App() {}',
+        language: 'tsx',
+        updatedAt: 10,
+        createdBy: 'model',
+      },
+    },
+    true,
+    {
+      now: sampleDate2,
+      skills,
+      invokedSkillIds: ['sk-1'],
+      memories,
+      sessionId: 's1',
+      rankedMemories: [...memories].reverse(),
+      relevantMemoryIds: ['mem-29'],
+      workspaceScopeNote: 'Routine scope note',
+    }
+  );
+
+  assert.equal(prompt1, prompt2);
+  assert.doesNotMatch(prompt1, /Current date and time:/);
+
+  // Per-turn dynamic data moves to buildHarnessTurnContext
+  const chatTurn = buildHarnessTurnContext(
+    {
+      'src/App.tsx': {
+        path: 'src/App.tsx',
+        content: 'export default function App() {}',
+        language: 'tsx',
+        updatedAt: 10,
+        createdBy: 'model',
+      },
+    },
+    false,
+    { now: sampleDate1, skills, invokedSkillIds: ['sk-1'], memories, sessionId: 's1', rankedMemories: [...memories].reverse(), relevantMemoryIds: ['mem-29'] },
+    '<workspace_rag_context>hit</workspace_rag_context>'
+  );
+  assert.ok(chatTurn.includes(`Current date and time: ${formatted}.`));
+  assert.match(chatTurn, /src\/App\.tsx/);
+  assert.match(chatTurn, /<invoked_skills>/);
+  assert.match(chatTurn, /<relevant_memories>/);
+  assert.match(chatTurn, /<workspace_rag_context>hit<\/workspace_rag_context>/);
 });
 
 test('Python3 artifacts, untyped Python artifacts, and .py/.pyw/.pyi files normalize cleanly to python and .py', () => {

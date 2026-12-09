@@ -13,8 +13,12 @@ import type {
   WorkspaceFile,
 } from '../types/harness';
 import { formatArtifactsForSystemPrompt } from './artifactVersions';
-import { formatMemoriesForSystemPrompt, MEMORY_PROMPT_MAX_CHARS } from './memoryStore';
-import { formatSkillsForSystemPrompt } from './skillStore';
+import {
+  formatMemoriesForSystemPrompt,
+  formatOverflowRelevantMemoriesForTurn,
+  MEMORY_PROMPT_MAX_CHARS,
+} from './memoryStore';
+import { formatInvokedSkillsForTurn, formatSkillsForSystemPrompt } from './skillStore';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
 export function isPythonLanguage(lang?: string): boolean {
@@ -512,6 +516,8 @@ export interface HarnessPromptOptions {
   invokedSkillIds?: string[];
   skillsWriteEnabled?: boolean;
   visionSupported?: boolean;
+  /** Optional one-turn instruction (e.g. regenerate modifier) attached to the latest user turn. */
+  turnDirective?: string;
   now?: Date;
 }
 
@@ -545,10 +551,21 @@ export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer worki
 Be direct, concise, and technical. Never ask the user to choose between brainstormed themes or concepts, never invent startup/marketing branding unless requested, and never summarize features instead of writing code.
 When the user asks you to build, modify, or fix software, start implementing immediately using workspace tools or <artifact> / <foundry_file> / <foundry_patch> blocks. If minor details are unspecified, choose sensible engineering defaults and produce complete, runnable code.`;
 
+/**
+ * Builds the cache-stable system prompt sent as `messages[0]`.
+ *
+ * Intentionally excludes per-turn / rapidly changing runtime state (current date/time,
+ * live workspace file listings, session artifact versions, per-query RAG snippets,
+ * per-turn `/slug` invoked skills, and per-query overflow memory rankings) so local
+ * Ollama / llama.cpp KV caches can reuse the full system prompt prefix across turns.
+ * Dynamic state is accessed via tools in Agent Mode (`get_current_time`, `list_files`,
+ * `read_artifact`, `memory_read`, `read_skill`) or attached to the latest user turn via
+ * `buildHarnessTurnContext`.
+ */
 export function buildHarnessSystemPrompt(
   preset: SystemPreset,
   customPrompt: string,
-  workspaceFiles: Record<string, WorkspaceFile>,
+  _workspaceFiles: Record<string, WorkspaceFile>,
   agentMode = false,
   options: HarnessPromptOptions = {}
 ): string {
@@ -565,12 +582,9 @@ export function buildHarnessSystemPrompt(
     workspaceAccessDisabled = false,
     findFilesToolEnabled = false,
     runCommandEnabled = true,
-    workspaceScopeNote,
-    artifactVersions,
     profileName,
     profileInstructions,
     skills = [],
-    invokedSkillIds = [],
     skillsWriteEnabled = true,
     visionSupported = false,
   } = options;
@@ -585,20 +599,9 @@ export function buildHarnessSystemPrompt(
       ? `\n\n<custom_instructions>\nAdditional user instructions (apply these on top of the built-in workspace guidelines while keeping all workspace tools, artifact/file/patch/memory formats, and context active):\n${customPrompt.trim()}\n</custom_instructions>`
       : '';
 
-  const fileList = Object.keys(workspaceFiles).sort();
-  const maxListedFiles = 80;
-  const listedPaths = fileList.slice(0, maxListedFiles);
-  const overflowCount = fileList.length - listedPaths.length;
-  const scopePrefix = workspaceScopeNote ? `\n\n${workspaceScopeNote}` : '';
-  const workspaceSummary = workspaceAccessDisabled
-    ? scopePrefix || '\n\nWorkspace access is disabled for this run.'
-    : `${scopePrefix}${
-        fileList.length > 0
-          ? `\n\nCurrent workspace files (${fileList.length}):\n${listedPaths.map((f) => `- ${f}`).join('\n')}${
-              overflowCount > 0 ? `\n- ...and ${overflowCount} more (use ${findFilesToolEnabled ? 'find_files or list_files' : 'list_files'} to browse)` : ''
-            }`
-          : '\n\nThe workspace currently has no files yet.'
-      }`;
+  const workspaceAccessBlock = workspaceAccessDisabled
+    ? '\n\nWorkspace access is disabled for this run.'
+    : '';
 
   const workspaceReadToolNames = workspaceAccessDisabled
     ? []
@@ -624,6 +627,7 @@ export function buildHarnessSystemPrompt(
   const enabledSkills = skills.filter((s) => s.enabled);
 
   const toolNames = [
+    'get_current_time',
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
     ...(webToolsEnabled ? ['web_search', 'fetch_url', 'search_images'] : []),
@@ -650,9 +654,11 @@ export function buildHarnessSystemPrompt(
   const agentGuidance =
     agentMode && toolNames.length > 0
       ? `\n\nAgent Tools Enabled:
-You have access to tools: ${toolNames.join(', ')}.${
+You have access to tools: ${toolNames.join(', ')}.
+- Dynamic runtime context (current date/time, workspace file list, and session artifacts) is NOT pre-injected in the system prompt. Never guess or assume today's date/time, which files exist in the workspace, or existing artifact IDs—always call the corresponding tool first whenever a task depends on them.
+- Call get_current_time whenever you need the current local date, time, day of week, or timezone (e.g. for date/time questions, "today/latest/recent" queries, scheduling routines, dated documents, or recency-sensitive web searches).${
           !workspaceAccessDisabled
-            ? `\n- Locate files with ${findFilesToolEnabled ? 'list_files or find_files (glob/substring)' : 'list_files'}, and inspect contents with search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', or semantic_search' : ''}.`
+            ? `\n- Call ${findFilesToolEnabled ? 'list_files or find_files (glob/substring)' : 'list_files'} first to discover workspace files before assuming the workspace is empty or guessing paths; inspect contents with search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', or semantic_search' : ''}; and call read_artifact() (or read_artifact(id="*")) to list or inspect existing session artifacts before referencing or patching them.`
             : ''
         }${
           !workspaceAccessDisabled && !workspaceReadOnly
@@ -695,18 +701,18 @@ You have access to tools: ${toolNames.join(', ')}.${
         }`
       : '';
 
+  // Keep skills static in the system prompt (alwaysActive + catalog only);
+  // per-turn `/slug` invocations are attached to the user turn via buildHarnessTurnContext.
   const formattedSkills =
-    enabledSkills.length > 0
-      ? formatSkillsForSystemPrompt(enabledSkills, { agentMode, invokedSkillIds })
-      : '';
+    enabledSkills.length > 0 ? formatSkillsForSystemPrompt(enabledSkills, { agentMode }) : '';
   const skillsBlock = formattedSkills ? `\n\n${formattedSkills}` : '';
 
+  // Keep persistent memory in stable default order in the system prompt;
+  // per-query overflow relevance hits are attached to the user turn via buildHarnessTurnContext.
   const memoryBlock =
     memoryEnabled && memories.length > 0
       ? `\n\n${formatMemoriesForSystemPrompt(memories, sessionId, MEMORY_PROMPT_MAX_CHARS, {
           agentMode,
-          ranked: options.rankedMemories,
-          relevantIds: options.relevantMemoryIds,
         })}`
       : '';
 
@@ -715,17 +721,8 @@ You have access to tools: ${toolNames.join(', ')}.${
       ? `\n\n<compacted_history_summary>\nSummary of earlier turns in this session:\n${compactedSummary.trim()}\n</compacted_history_summary>`
       : '';
 
-  const formattedArtifacts =
-    !workspaceAccessDisabled && artifactVersions
-      ? formatArtifactsForSystemPrompt(artifactVersions)
-      : '';
-  const artifactsBlock = formattedArtifacts ? `\n\n${formattedArtifacts}` : '';
-
-  const currentDateTime = formatSystemPromptDateTime(options.now);
-
+  // Ordered from most globally constant to least static to maximize KV-cache prefix reuse.
   return `${STANDARD_ENGINEER_INTRO}
-
-Current date and time: ${currentDateTime}.${profileBlock}${customInstructionsBlock}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 
@@ -770,5 +767,106 @@ Guidelines:
 - Write complete, runnable code with zero placeholders or "// ... rest of code".
 - Keep prose concise and focus strictly on technical changes or answers.
 - Use specific, targeted web search queries (concrete topics, entities, timeframes, or keywords rather than overly broad phrases) and write detailed, actionable routine prompts (clearly stating scope, sources/criteria, and desired output format) whenever specificity produces better results.
-- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${skillsBlock}${memoryBlock}${compactionBlock}${artifactsBlock}${workspaceSummary}`;
+- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${workspaceAccessBlock}${profileBlock}${customInstructionsBlock}${skillsBlock}${memoryBlock}${compactionBlock}`;
+}
+
+/**
+ * Builds ephemeral per-turn dynamic context to attach to the latest user wire message
+ * instead of the system prompt, preserving KV-cache hits across turns.
+ *
+ * - In Agent Mode: omits date/time, workspace file lists, and session artifacts (the
+ *   model fetches those on demand via `get_current_time`, `list_files`, `read_artifact`).
+ *   Returns an empty string on normal turns unless per-turn context exists (routine
+ *   workspace scope note, `/slug` invoked skills, overflow relevant memories, or RAG hits).
+ * - In Chat Mode (no tools): includes current date/time, workspace file summary, and
+ *   session artifacts in addition to any per-turn skills, memories, or RAG hits.
+ */
+export function buildHarnessTurnContext(
+  workspaceFiles: Record<string, WorkspaceFile>,
+  agentMode = false,
+  options: HarnessPromptOptions = {},
+  ragContextBlock?: string
+): string {
+  const {
+    memories = [],
+    sessionId = '',
+    memoryEnabled = true,
+    workspaceAccessDisabled = false,
+    findFilesToolEnabled = false,
+    workspaceScopeNote,
+    rankedMemories,
+    relevantMemoryIds,
+    artifactVersions,
+    skills = [],
+    invokedSkillIds = [],
+    turnDirective,
+    now,
+  } = options;
+
+  const blocks: string[] = [];
+
+  if (!agentMode) {
+    const turnLines: string[] = [`Current date and time: ${formatSystemPromptDateTime(now)}.`];
+    if (workspaceScopeNote && workspaceScopeNote.trim()) {
+      turnLines.push(workspaceScopeNote.trim());
+    }
+    if (!workspaceAccessDisabled) {
+      const fileList = Object.keys(workspaceFiles).sort();
+      if (fileList.length > 0) {
+        const maxListedFiles = 80;
+        const listedPaths = fileList.slice(0, maxListedFiles);
+        const overflowCount = fileList.length - listedPaths.length;
+        const fileSection = `Current workspace files (${fileList.length}):\n${listedPaths
+          .map((f) => `- ${f}`)
+          .join('\n')}${
+          overflowCount > 0
+            ? `\n- ...and ${overflowCount} more (use ${findFilesToolEnabled ? 'find_files or list_files' : 'list_files'} to browse)`
+            : ''
+        }`;
+        turnLines.push(fileSection);
+      }
+    }
+    blocks.push(`<turn_context>\n${turnLines.join('\n\n')}\n</turn_context>`);
+
+    if (!workspaceAccessDisabled && artifactVersions) {
+      const formattedArtifacts = formatArtifactsForSystemPrompt(artifactVersions);
+      if (formattedArtifacts) {
+        blocks.push(formattedArtifacts);
+      }
+    }
+  } else if (workspaceScopeNote && workspaceScopeNote.trim()) {
+    blocks.push(`<turn_context>\n${workspaceScopeNote.trim()}\n</turn_context>`);
+  }
+
+  if (turnDirective && turnDirective.trim()) {
+    blocks.push(turnDirective.trim());
+  }
+
+  const enabledSkills = skills.filter((s) => s.enabled);
+  const invokedSkillsBlock = formatInvokedSkillsForTurn(enabledSkills, invokedSkillIds);
+  if (invokedSkillsBlock) {
+    blocks.push(invokedSkillsBlock);
+  }
+
+  if (memoryEnabled && memories.length > 0) {
+    const overflowMemoryBlock = formatOverflowRelevantMemoriesForTurn(
+      memories,
+      sessionId,
+      MEMORY_PROMPT_MAX_CHARS,
+      {
+        agentMode,
+        ranked: rankedMemories,
+        relevantIds: relevantMemoryIds,
+      }
+    );
+    if (overflowMemoryBlock) {
+      blocks.push(overflowMemoryBlock);
+    }
+  }
+
+  if (ragContextBlock && ragContextBlock.trim()) {
+    blocks.push(ragContextBlock.trim());
+  }
+
+  return blocks.join('\n\n');
 }

@@ -65,6 +65,7 @@ import {
   resolveModelCapabilities,
   streamOllamaChat,
   summarizeCompactionWithOllama,
+  type OllamaCachePrefix,
 } from './utils/ollamaClient';
 import {
   buildDemoRoutineOutput,
@@ -2620,7 +2621,6 @@ export default function App() {
       const combinedProfileInstructions = [
         activeProfile.instructions?.trim(),
         projectContextBlock,
-        regenerateDirective,
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -2720,11 +2720,13 @@ export default function App() {
         profileInstructions: combinedProfileInstructions,
         skills: skillsRef.current,
         invokedSkillIds: invokedSkills.map((s) => s.id),
+        turnDirective: regenerateDirective || undefined,
       };
 
       const turnSessionId = activeSessionRef.current.id;
       let finalAssistantText = '';
       let finalAgentSteps: AgentToolStep[] | undefined;
+      let postTurnCachePrefix: OllamaCachePrefix | undefined;
       let turnSucceeded = false;
 
       try {
@@ -2934,6 +2936,7 @@ export default function App() {
           syncParsedOutputToSession(assistantMsgId, result.text, true);
           finalAssistantText = result.text;
           finalAgentSteps = result.steps;
+          postTurnCachePrefix = result.postTurnCachePrefix;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else {
           const result = await streamOllamaChat({
@@ -2981,6 +2984,7 @@ export default function App() {
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true);
           finalAssistantText = result.text;
+          postTurnCachePrefix = result.postTurnCachePrefix;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         }
 
@@ -3014,6 +3018,7 @@ export default function App() {
               settings,
               artifactType: latestArtifactType,
               hasFiles: hasFilesNow,
+              cachePrefix: postTurnCachePrefix,
             }).then((followUps) => {
               if (!followUps || followUps.length === 0) return;
               setSessions((prev) =>
@@ -3056,6 +3061,7 @@ export default function App() {
             userPrompt: latestUserText,
             assistantReply: finalAssistantText,
             settings,
+            cachePrefix: postTurnCachePrefix,
           }).then((generatedTitle) => {
             if (!generatedTitle) return;
             setSessions((prev) =>

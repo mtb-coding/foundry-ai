@@ -436,3 +436,38 @@ export function formatSkillsForSystemPrompt(
 
   return sections.join('\n\n');
 }
+
+/**
+ * Formats skills explicitly invoked via `/slug` on the current user message (excluding
+ * `alwaysActive` skills that are already present in the static system prompt).
+ * Attaching this to the latest user turn preserves KV-cache stability on the system prompt.
+ */
+export function formatInvokedSkillsForTurn(
+  skills: SkillEntry[],
+  invokedSkillIds?: string[],
+  maxChars = SKILLS_PROMPT_MAX_CHARS
+): string {
+  if (!invokedSkillIds || invokedSkillIds.length === 0) return '';
+  const invokedSet = new Set(invokedSkillIds);
+  const targets = skills.filter((s) => s.enabled && !s.alwaysActive && invokedSet.has(s.id));
+  if (targets.length === 0) return '';
+
+  const blocks: string[] = [];
+  let usedChars = 0;
+  for (const s of targets) {
+    const header = `<skill slug="${s.slug}" name="${s.name.replace(/"/g, '')}">`;
+    const footer = `</skill>`;
+    const remaining = maxChars - usedChars - header.length - footer.length - 4;
+    if (remaining < 120) break;
+    const body =
+      s.instructions.length > remaining
+        ? `${s.instructions.slice(0, Math.max(80, remaining - 18)).trimEnd()}\n... [truncated]`
+        : s.instructions;
+    const block = `${header}\n${body}\n${footer}`;
+    blocks.push(block);
+    usedChars += block.length + 2;
+  }
+
+  if (blocks.length === 0) return '';
+  return `<invoked_skills>\nFollow these explicitly invoked skill instructions for this message:\n${blocks.join('\n\n')}\n</invoked_skills>`;
+}
