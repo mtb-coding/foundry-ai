@@ -700,6 +700,7 @@ export function buildHarnessSystemPrompt(
   const agentGuidance =
     agentMode && toolNames.length > 0
       ? `\n\nAgent Tools Enabled: ${toolNames.join(', ')}.
+- Prefer tool calls (write_file, patch_file, patch_artifact, memory_write) over inline <foundry_*> tags; use <artifact> tags for live Studio previews.
 - Dynamic context (date/time, workspace files, session artifacts) is NOT pre-injected—call get_current_time, ${
           !workspaceAccessDisabled
             ? `${findFilesToolEnabled ? 'list_files/find_files' : 'list_files'}, read_artifact`
@@ -720,7 +721,24 @@ export function buildHarnessSystemPrompt(
             : ''
         }${
           memoryEnabled
-            ? '\n- Proactively call memory_write when the user shares durable preferences, conventions, or key project facts (skip transient details); use memory_read to search older memories beyond <persistent_memory>.'
+            ? '\n- Proactively call memory_write for durable preferences, conventions, or key facts (skip transient details); use memory_read to search older memories beyond <persistent_memory>.'
+            : ''
+        }${
+          skillsWriteEnabled
+            ? '\n- Use write_skill/delete_skill only for reusable multi-step playbooks/workflows (use memory_write for short facts).'
+            : ''
+        }${
+          compactionToolEnabled || routinesToolEnabled
+            ? `\n- ${[
+                compactionToolEnabled
+                  ? 'Call compact_context only when a conversation grows long or the user asks.'
+                  : '',
+                routinesToolEnabled
+                  ? 'Use routine_* tools only when the user asks to view, create, edit, or delete recurring background schedules.'
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}`
             : ''
         }${
           webToolsEnabled

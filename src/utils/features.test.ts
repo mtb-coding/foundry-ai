@@ -512,9 +512,13 @@ test('Startup context budget stays lean (<15% of 32K) while keeping static promp
   // Previously empty conversations started at 7,078 / 32,768 tokens (22%)
   assert.ok(budget.totalUsed < 4500, `Expected startup tokens < 4500, got ${budget.totalUsed}`);
   assert.ok(budget.percentUsed < 14, `Expected startup percent < 14%, got ${budget.percentUsed}%`);
-  // Proactive memory saving instructions present in static prompt
+  // Proactive memory saving & tool workflow disambiguation present in static prompt
+  assert.match(staticSys, /Prefer tool calls .* over inline <foundry_\*> tags/i);
   assert.match(staticSys, /Proactively call memory_write/i);
   assert.match(staticSys, /Proactively save durable user preferences/i);
+  assert.match(staticSys, /write_skill\/delete_skill only for reusable multi-step/i);
+  assert.match(staticSys, /Call compact_context only when/i);
+  assert.match(staticSys, /Use routine_\* tools only when/i);
 });
 
 test('Plan Mode inline workspace mutation guard blocks foundry_file and foundry_patch writes', () => {

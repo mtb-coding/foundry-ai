@@ -171,6 +171,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       memoryEnabled: settings.memoryEnabled,
       webToolsEnabled: settings.webToolsEnabled,
       compactionToolEnabled: true,
+      subAgentsEnabled: settings.agentMode,
+      visionSupported: Boolean(
+        settings.modelRouting?.enabled && settings.modelRouting?.visionModel
+      ),
       memories,
       sessionId,
       compactedSummary,
