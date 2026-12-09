@@ -60,6 +60,7 @@ import {
   getExtensionForArtifact,
   inferLanguageFromPath,
   parseAssistantResponse,
+  shouldApplyInlineWorkspaceMutation,
 } from './utils/harnessParser';
 import { normalizeFilePath } from './utils/workspaceTree';
 import {
@@ -78,7 +79,7 @@ import {
   streamDemoResponse,
 } from './utils/demoResponder';
 import {
-  AGENT_TOOL_DEFINITIONS,
+  filterActiveAgentTools,
   resolveArtifactVersionEntry,
   runLiveOllamaAgentLoop,
 } from './utils/agentRunner';
@@ -2410,10 +2411,15 @@ export default function App() {
   activeSessionRef.current = activeSession;
 
   const syncParsedOutputToSession = useCallback(
-    (assistantMsgId: string, content: string, isFinal: boolean) => {
+    (assistantMsgId: string, content: string, isFinal: boolean, readOnly = false) => {
       const parsed = parseAssistantResponse(content, { isFinal });
       const patchUpdates: Record<string, { status: 'applied' | 'failed'; detail?: string }> = {};
       const patchedArtifactIds: string[] = [];
+      const mutationPolicy = shouldApplyInlineWorkspaceMutation({
+        readOnly,
+        autoApplyFiles: settings.autoApplyFiles,
+        isFinal,
+      });
 
       // Compute file writes & surgical patch results synchronously against latest session files & artifacts
       const baseFiles = { ...activeSessionRef.current.files };
@@ -2423,7 +2429,7 @@ export default function App() {
       }
       const diskRoot = activeSessionRef.current.diskRoot;
 
-      if (settings.autoApplyFiles || isFinal) {
+      if (mutationPolicy.allowFileWrites) {
         for (const f of parsed.files) {
           if (!f.isStreaming || isFinal) {
             const p = normalizeFilePath(f.path);
@@ -2467,7 +2473,18 @@ export default function App() {
       const newlyAppliedFilePatches = new Map<string, WorkspaceFile>();
       const newlyAppliedArtifactPatches = new Map<string, ArtifactVersion[]>();
 
-      if (!settings.requirePatchApproval) {
+      if (!mutationPolicy.allowPatches) {
+        if (isFinal) {
+          parsed.segments.forEach((seg, segIdx) => {
+            if (seg.kind !== 'patch' || seg.patch.isStreaming) return;
+            const patchKey = `${assistantMsgId}:${seg.patch.path}:${segIdx}`;
+            patchUpdates[patchKey] = {
+              status: 'failed',
+              detail: 'Blocked in Plan Mode (read-only)',
+            };
+          });
+        }
+      } else if (!settings.requirePatchApproval) {
         parsed.segments.forEach((seg, segIdx) => {
           if (seg.kind !== 'patch' || seg.patch.isStreaming) return;
           const patchKey = `${assistantMsgId}:${seg.patch.path}:${segIdx}`;
@@ -2555,7 +2572,7 @@ export default function App() {
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
 
-        if (settings.autoApplyFiles || isFinal) {
+        if (mutationPolicy.allowFileWrites) {
           for (const f of parsed.files) {
             if (!f.isStreaming || isFinal) {
               const p = normalizeFilePath(f.path);
@@ -2578,10 +2595,12 @@ export default function App() {
           }
         }
 
-        for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
-          nextFiles[p] = patchedFile;
-          if (diskRoot) {
-            writeDiskFile(diskRoot, p, patchedFile.content).catch(() => {});
+        if (mutationPolicy.allowPatches) {
+          for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
+            nextFiles[p] = patchedFile;
+            if (diskRoot) {
+              writeDiskFile(diskRoot, p, patchedFile.content).catch(() => {});
+            }
           }
         }
 
@@ -2935,7 +2954,7 @@ export default function App() {
                     : m
                 ),
               }));
-              syncParsedOutputToSession(assistantMsgId, accumulated, false);
+              syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
             },
           });
 
@@ -2948,7 +2967,7 @@ export default function App() {
                 : m
             ),
           }));
-          syncParsedOutputToSession(assistantMsgId, finalDemoText, true);
+          syncParsedOutputToSession(assistantMsgId, finalDemoText, true, effectivePlanMode);
           finalAssistantText = finalDemoText;
           finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
@@ -2995,7 +3014,7 @@ export default function App() {
                     : m
                 ),
               }));
-              syncParsedOutputToSession(assistantMsgId, accumulated, false);
+              syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
             },
             onUpsertFile: (path, content) => {
               handleUpsertFile(path, content, 'model');
@@ -3121,7 +3140,7 @@ export default function App() {
                 : m
             ),
           }));
-          syncParsedOutputToSession(assistantMsgId, result.text, true);
+          syncParsedOutputToSession(assistantMsgId, result.text, true, effectivePlanMode);
           finalAssistantText = result.text;
           finalAgentSteps = result.steps;
           postTurnCachePrefix = result.postTurnCachePrefix;
@@ -3151,7 +3170,7 @@ export default function App() {
                     : m
                 ),
               }));
-              syncParsedOutputToSession(assistantMsgId, accumulated, false);
+              syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
             },
           });
 
@@ -3170,7 +3189,7 @@ export default function App() {
                 : m
             ),
           }));
-          syncParsedOutputToSession(assistantMsgId, result.text, true);
+          syncParsedOutputToSession(assistantMsgId, result.text, true, effectivePlanMode);
           finalAssistantText = result.text;
           postTurnCachePrefix = result.postTurnCachePrefix;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
@@ -3548,6 +3567,8 @@ export default function App() {
   }, []);
 
   const activeContextBudget = useMemo(() => {
+    const effectiveMemory = settings.memoryEnabled && !activeSession.incognito;
+    const hasEnabledSkills = skills.some((s) => s.enabled);
     const sysPrompt = buildHarnessSystemPrompt(
       settings.systemPreset,
       settings.customSystemPrompt,
@@ -3555,20 +3576,42 @@ export default function App() {
       settings.agentMode,
       {
         activeEmbeddingModel: activeEmbeddingModel || undefined,
-        memories: settings.memoryEnabled && !activeSession.incognito ? memories : [],
+        memories: effectiveMemory ? memories : [],
         sessionId: activeSession.id,
         compactedSummary: activeSession.compactedSummary,
-        memoryEnabled: settings.memoryEnabled && !activeSession.incognito,
+        memoryEnabled: effectiveMemory,
         webToolsEnabled: settings.webToolsEnabled,
         compactionToolEnabled: true,
         routinesToolEnabled: true,
+        workspaceReadOnly: planMode,
+        runCommandEnabled: !planMode,
+        findFilesToolEnabled: true,
         subAgentsEnabled: settings.agentMode,
         skills,
       }
     );
+    const activeTools = settings.agentMode
+      ? filterActiveAgentTools({
+          allowSubAgents: true,
+          workspaceReadOnly: planMode,
+          disableRunCommand: planMode,
+          enableFindFiles: true,
+          semanticSearchEnabled: Boolean(activeEmbeddingModel),
+          webToolsEnabled: settings.webToolsEnabled,
+          searchImagesEnabled: settings.webToolsEnabled,
+          readImageEnabled: Boolean(
+            settings.modelRouting?.enabled && settings.modelRouting?.visionModel
+          ),
+          compactContextEnabled: true,
+          memoryEnabled: effectiveMemory,
+          routinesEnabled: true,
+          hasEnabledSkills,
+          skillsWriteEnabled: true,
+        })
+      : undefined;
     return computeContextBudget({
       systemPrompt: sysPrompt,
-      tools: settings.agentMode ? AGENT_TOOL_DEFINITIONS : undefined,
+      tools: activeTools,
       messages: activeSession.messages,
       compactedMessageCount: activeSession.compactedMessageCount,
       compactedSummary: activeSession.compactedSummary,
@@ -3581,6 +3624,9 @@ export default function App() {
     settings.memoryEnabled,
     settings.webToolsEnabled,
     settings.numCtx,
+    settings.modelRouting?.enabled,
+    settings.modelRouting?.visionModel,
+    planMode,
     activeSession.files,
     activeSession.incognito,
     activeSession.id,

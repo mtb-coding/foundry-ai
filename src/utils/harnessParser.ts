@@ -571,12 +571,29 @@ export function formatSystemPromptDateTime(now = new Date()): string {
   })`;
 }
 
-export const STANDARD_ASSISTANT_INTRO = `You are a capable, general-purpose AI assistant working inside Foundry, a local workspace studio for research, writing, analysis, design, and software development.
-Be direct, clear, and concise. Never ask the user to choose between brainstormed themes or concepts, never invent marketing branding unless requested, and never summarize deliverables instead of producing them.
-When the user asks you to write, analyze, research, build, modify, or fix something, act directly using workspace tools or <artifact> / <foundry_file> / <foundry_patch> blocks. If minor details are unspecified, choose sensible defaults and produce complete, ready-to-use output.`;
+export const STANDARD_ASSISTANT_INTRO = `You are a capable, general-purpose AI assistant in Foundry, a local workspace studio for research, writing, analysis, design, and software development.
+Be direct and concise. Never ask users to pick brainstormed themes, invent unrequested marketing branding, or summarize deliverables instead of producing them. Choose sensible defaults and produce complete, ready-to-use output via workspace tools or <artifact> / <foundry_file> / <foundry_patch> blocks.`;
 
 /** Backwards-compatible alias for STANDARD_ASSISTANT_INTRO. */
 export const STANDARD_ENGINEER_INTRO = STANDARD_ASSISTANT_INTRO;
+
+/**
+ * Pure guard used when syncing parsed inline `<foundry_file>` / `<foundry_patch>` blocks
+ * so Plan Mode (and other read-only runs) never mutate workspace files or disk.
+ */
+export function shouldApplyInlineWorkspaceMutation(options: {
+  readOnly?: boolean;
+  autoApplyFiles: boolean;
+  isFinal: boolean;
+}): { allowFileWrites: boolean; allowPatches: boolean } {
+  if (options.readOnly) {
+    return { allowFileWrites: false, allowPatches: false };
+  }
+  return {
+    allowFileWrites: Boolean(options.autoApplyFiles || options.isFinal),
+    allowPatches: true,
+  };
+}
 
 /**
  * Builds the cache-stable system prompt sent as `messages[0]`.
@@ -624,7 +641,7 @@ export function buildHarnessSystemPrompt(
 
   const customInstructionsBlock =
     preset === 'custom' && customPrompt.trim()
-      ? `\n\n<custom_instructions>\nAdditional user instructions (apply these on top of the built-in workspace guidelines while keeping all workspace tools, artifact/file/patch/memory formats, and context active):\n${customPrompt.trim()}\n</custom_instructions>`
+      ? `\n\n<custom_instructions>\nApply alongside built-in workspace tools and tag formats:\n${customPrompt.trim()}\n</custom_instructions>`
       : '';
 
   const workspaceAccessBlock = workspaceAccessDisabled
@@ -669,67 +686,53 @@ export function buildHarnessSystemPrompt(
   ];
 
   const searchGuidance = activeEmbeddingModel && !workspaceAccessDisabled
-    ? `\n\nSemantic search is enabled (embedding model: ${activeEmbeddingModel}). Relevant workspace snippets are retrieved automatically for each message and provided in <workspace_rag_context>. Treat those snippets as your search results and use them in your answer.${
+    ? `\n\nSemantic search is enabled (embedding model: ${activeEmbeddingModel}). Relevant snippets appear in <workspace_rag_context>. Treat those snippets as your search results.${
         agentMode
-          ? ' You can also call the semantic_search tool if you need a different query.'
+          ? ' You can also call the semantic_search tool for another query.'
           : ''
       }`
     : '';
 
   const memoryTagGuidance = memoryEnabled
-    ? `\n\nWhen the user asks you to remember a preference, rule, or project fact for future turns or sessions, save it using:\n<foundry_memory title="Short Title" scope="global">\nConcise fact or convention to remember.\n</foundry_memory>\nUse scope="global" for cross-session conventions or scope="session" for notes specific to the current session.`
+    ? `\n\nProactively save durable user preferences, workflows, or important project facts (without waiting to be asked) with:\n<foundry_memory title="Short Title" scope="global">\nConcise fact (use scope="session" for session-only notes).\n</foundry_memory>`
     : '';
 
   const agentGuidance =
     agentMode && toolNames.length > 0
-      ? `\n\nAgent Tools Enabled:
-You have access to tools: ${toolNames.join(', ')}.
-- Dynamic runtime context (current date/time, workspace file list, and session artifacts) is NOT pre-injected in the system prompt. Never guess or assume today's date/time, which files exist in the workspace, or existing artifact IDs—always call the corresponding tool first whenever a task depends on them.
-- Call get_current_time whenever you need the current local date, time, day of week, or timezone (e.g. for date/time questions, "today/latest/recent" queries, scheduling routines, dated documents, or recency-sensitive web searches).${
+      ? `\n\nAgent Tools Enabled: ${toolNames.join(', ')}.
+- Dynamic context (date/time, workspace files, session artifacts) is NOT pre-injected—call get_current_time, ${
           !workspaceAccessDisabled
-            ? `\n- Call ${findFilesToolEnabled ? 'list_files or find_files (glob/substring)' : 'list_files'} first to discover workspace files before assuming the workspace is empty or guessing paths; inspect contents with search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', or semantic_search' : ''}; and call read_artifact() (or read_artifact(id="*")) to list or inspect existing session artifacts before referencing or patching them.`
+            ? `${findFilesToolEnabled ? 'list_files/find_files' : 'list_files'}, read_artifact`
+            : 'tools'
+        } before assuming values.${
+          !workspaceAccessDisabled
+            ? `\n- Inspect files via search_code (supports query/regex, path_filter, case_sensitive, and max_results) and read_file${activeEmbeddingModel ? ' or semantic_search' : ''}; inspect artifacts with read_artifact.`
             : ''
         }${
           !workspaceAccessDisabled && !workspaceReadOnly
-            ? '\n- Prefer patch_file (or <foundry_patch path="...">) for targeted workspace edits and patch_artifact (or <foundry_patch artifact="...">, after inspecting with read_artifact if needed) for targeted edits to existing artifacts instead of rewriting them completely.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.\n- Finish writing all required code edits before wrapping up; when Auto-Verify is enabled, Foundry automatically verifies your changes after all code is written and feeds any failures back to you to fix.'
+            ? '\n- Prefer patch_file / patch_artifact over full rewrites. Use delete_file to remove a file inside the workspace. Finish all code edits before wrapping up so Auto-Verify checks complete changes.'
             : !workspaceAccessDisabled && workspaceReadOnly
-            ? '\n- Workspace access is READ-ONLY in this run; do not attempt to write, patch, or delete files.'
+            ? '\n- Workspace is READ-ONLY: do not write, patch, or delete files.'
             : ''
         }${
           subAgentsEnabled
-            ? '\n- Use spawn_subagents to delegate 1 to 3 independent subtasks in parallel (e.g. codebase research, web lookup, verification, summarization, or isolated file edits). Each sub-agent runs in its own separate context window and returns a concise summary so your parent context window stays lean.'
-            : ''
-        }${
-          webToolsEnabled
-            ? '\n- Use web_search to look up current libraries, error messages, docs, or breaking news (returns titles, URLs, snippets, and publication dates). For news or recent events, pass topic="news" and recency="day" or "week" and check publication dates carefully so you never cite outdated articles. When a snippet lacks detail or code examples, call fetch_url on a returned URL to browse the full page as clean Markdown.\n- Use search_images when the user asks to see, find, or illustrate something with real photos, diagrams, or visual references (or reuse image URLs extracted by fetch_url). Display fetched images directly inline in your chat reply using standard Markdown `![descriptive alt](exact_image_url)` — Foundry proxies and renders them cleanly inline. Never fabricate or guess image URLs.'
-            : ''
-        }${
-          visionSupported
-            ? '\n- Use read_image(source) to visually inspect candidate image URLs returned by search_images or fetch_url before recommending or embedding them (so you can verify relevance, clarity, and absence of watermarks or broken links, and re-search if a better image is needed), or to re-examine earlier user-uploaded images by filename or "attachment:N". Images attached to the user\'s latest message are already visible to you automatically—do not call read_image redundantly on them.'
-            : ''
-        }${
-          compactionToolEnabled
-            ? '\n- Use compact_context when conversation history grows long or when shifting tasks to summarize earlier turns and free context window space.'
+            ? '\n- Use spawn_subagents (1-3 parallel isolated subtasks) to keep parent context lean.'
             : ''
         }${
           memoryEnabled
-            ? '\n- Use memory_write (or <foundry_memory title="..." scope="global|session">...</foundry_memory>) to store durable user preferences, architecture decisions, or project conventions across sessions, and memory_read to recall them.'
+            ? '\n- Proactively call memory_write when the user shares durable preferences, conventions, or key project facts (skip transient details); use memory_read to search older memories beyond <persistent_memory>.'
             : ''
         }${
-          routinesToolEnabled
-            ? '\n- Use routine_list, routine_create, routine_update, and routine_delete whenever the user asks to view, schedule, edit, pause/resume, or delete recurring hourly, daily, or weekly Routines (optionally setting workspace_scope to "none", "session", or "all_readonly").'
+          webToolsEnabled
+            ? '\n- For news/recent events in web_search, pass topic="news" and recency ("day"/"week") and verify dates; use fetch_url for full pages. Display search_images / fetch_url images inline via `![descriptive alt](exact_image_url)`—never invent URLs.'
             : ''
         }${
-          enabledSkills.length > 0 || skillsWriteEnabled
-            ? `\n- ${
-                enabledSkills.length > 0
-                  ? 'Use read_skill(name) to load full instructions from <available_skills> before implementing'
-                  : 'Manage reusable skills'
-              }${
-                skillsWriteEnabled
-                  ? ', and use write_skill (create new or pass target/slug to edit an existing skill in place) or delete_skill whenever the user asks you to create, edit, or remove a reusable skill.'
-                  : '.'
-              }`
+          visionSupported
+            ? '\n- Use read_image(source) to inspect search/web image URLs or earlier uploads; latest user-attached images are already visible.'
+            : ''
+        }${
+          enabledSkills.length > 0
+            ? '\n- Call read_skill(name) to load matching instructions from <available_skills> before implementing.'
             : ''
         }`
       : '';
@@ -757,50 +760,30 @@ You have access to tools: ${toolNames.join(', ')}.
   // Ordered from most globally constant to least static to maximize KV-cache prefix reuse.
   return `${STANDARD_ASSISTANT_INTRO}
 
-When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
-
+Artifacts (live studio preview):
 <artifact id="unique-kebab-id" type="react" title="Descriptive Title" language="tsx">
-// Complete React component (default export). Relative imports to workspace files like './components/Card' are resolved automatically!
+// Complete code (relative workspace imports supported)
 </artifact>
+Types: react (default-export TSX + Tailwind/lucide-react/recharts), html, svg, mermaid, latex (type="latex" language="latex" — preferred for PDFs, papers, reports, CVs; complete compilable \\documentclass[11pt]{article}), type="document" (printable Markdown/HTML when explicitly requested), markdown, code (e.g. language="python"; use <foundry_file> for workspace projects).
 
-Supported artifact types:
-- type="react" (TSX component with \`export default function App()\`, Tailwind classes, lucide-react, recharts for charts/data-viz, and relative workspace imports)
-- type="html" (standalone HTML/CSS/JS document)
-- type="svg" (standalone SVG graphic)
-- type="mermaid" (Mermaid diagram syntax rendered to SVG)
-- type="latex" language="latex" (PREFERRED for PDFs, academic papers, technical reports, proposals, resumes/CVs, invoices, exams, and any custom-formatted printable document—write complete, compilable LaTeX starting with \`\\documentclass[11pt]{article}\`, standard packages like \`geometry\`, \`amsmath\`, \`amssymb\`, \`booktabs\`, \`hyperref\`, \`\\title{...}\`, \`\\author{...}\`, \`\\date{\\today}\`, \`\\begin{document}\`, \`\\maketitle\`, sections, equations, tables, and lists; Foundry previews it live with KaTeX math and compiles it to PDF via a local TeX engine when available or its built-in PDF/Print/DOCX engine otherwise)
-- type="document" (simpler printable Markdown or standalone HTML/CSS document when the user specifically requests Markdown/HTML instead of LaTeX)
-- type="markdown" (structured markdown notes, also exportable to Print/PDF/DOCX)
-- type="code" language="python" (standalone Python 3 scripts or other non-web code artifacts; prefer <foundry_file path="..."> for workspace scripts and multi-file projects)
-
-When creating a NEW file in the workspace, use:
+New workspace file:
 <foundry_file path="src/path/to/file.tsx">
-// complete file content
+// complete content
 </foundry_file>
 
-When making a SURGICAL EDIT to an existing workspace file or an existing session artifact, prefer search/replace patching instead of rewriting the entire file or artifact:
+Surgical edit (prefer over full rewrite):
 <foundry_patch path="src/path/to/file.tsx">
 <<<<<<< SEARCH
-exact lines to find
+exact lines
 =======
-replacement lines
+replacement
 >>>>>>> REPLACE
 </foundry_patch>
+Or for an artifact: <foundry_patch artifact="existing-artifact-id">...</foundry_patch>${memoryTagGuidance}
 
-To surgically patch an existing artifact by its id, use:
-<foundry_patch artifact="existing-artifact-id">
-<<<<<<< SEARCH
-exact lines to find inside the artifact
-=======
-replacement lines
->>>>>>> REPLACE
-</foundry_patch>${memoryTagGuidance}
-
-Guidelines:
-- Write complete, runnable code with zero placeholders or "// ... rest of code".
-- Keep prose concise and focus strictly on technical changes or answers.
-- Use specific, targeted web search queries (concrete topics, entities, timeframes, or keywords rather than overly broad phrases) and write detailed, actionable routine prompts (clearly stating scope, sources/criteria, and desired output format) whenever specificity produces better results.
-- Chat replies render LaTeX: $...$ inline and $$...$$ on its own line for display.${searchGuidance}${agentGuidance}${workspaceAccessBlock}${profileBlock}${customInstructionsBlock}${skillsBlock}${memoryBlock}${compactionBlock}`;
+Rules:
+- Zero placeholders or "// ... rest of code". Keep prose brief.
+- Use specific search queries and detailed routine prompts. Chat renders LaTeX ($...$ inline, $$...$$ display).${searchGuidance}${agentGuidance}${workspaceAccessBlock}${profileBlock}${customInstructionsBlock}${skillsBlock}${memoryBlock}${compactionBlock}`;
 }
 
 /**

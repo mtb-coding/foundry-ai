@@ -1,5 +1,126 @@
 import dns from 'dns/promises';
+import fs from 'fs';
 import net from 'net';
+import tls from 'tls';
+
+export interface NodeCaTrustResult {
+  applied: boolean;
+  totalCerts: number;
+  defaultCerts: number;
+  systemCerts: number;
+  envCerts: number;
+}
+
+const PEM_CERT_BLOCK_RE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+let cachedCaTrustResult: NodeCaTrustResult | null = null;
+
+function extractPemCertificatesFromFile(filePath: string): string[] {
+  try {
+    const trimmed = filePath.trim();
+    if (!trimmed || !fs.existsSync(trimmed)) return [];
+    const stat = fs.statSync(trimmed);
+    if (!stat.isFile() || stat.size > 10 * 1024 * 1024) return [];
+    const content = fs.readFileSync(trimmed, 'utf8');
+    const matches = content.match(PEM_CERT_BLOCK_RE);
+    return matches ? matches.map((m) => m.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Merges Node's bundled CA certificates with the host OS trust store (`tls.getCACertificates('system')`)
+ * and any custom CA bundles specified via `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, or `NODE_EXTRA_CA_CERTS`.
+ * Strictly preserves full TLS certificate verification (never disables `rejectUnauthorized`).
+ */
+export function ensureNodeSystemCaCertificates(options?: {
+  force?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): NodeCaTrustResult {
+  if (cachedCaTrustResult && !options?.force) {
+    return cachedCaTrustResult;
+  }
+
+  const tlsExt = tls as typeof tls & {
+    getCACertificates?: (type?: 'default' | 'system' | 'bundled' | 'extra') => string[];
+    setDefaultCACertificates?: (certs: readonly string[]) => void;
+  };
+
+  if (
+    typeof tlsExt.getCACertificates !== 'function' ||
+    typeof tlsExt.setDefaultCACertificates !== 'function'
+  ) {
+    const result: NodeCaTrustResult = {
+      applied: false,
+      totalCerts: 0,
+      defaultCerts: 0,
+      systemCerts: 0,
+      envCerts: 0,
+    };
+    if (!options?.force) cachedCaTrustResult = result;
+    return result;
+  }
+
+  const env = options?.env || process.env;
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const addCerts = (list: readonly string[]): number => {
+    let added = 0;
+    for (const raw of list) {
+      const normalized = raw.trim();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      merged.push(normalized);
+      added += 1;
+    }
+    return added;
+  };
+
+  let defaultCerts = 0;
+  let systemCerts = 0;
+  let envCerts = 0;
+
+  try {
+    defaultCerts = addCerts(tlsExt.getCACertificates('default') || []);
+  } catch {
+    // ignore if unavailable
+  }
+  try {
+    systemCerts = addCerts(tlsExt.getCACertificates('system') || []);
+  } catch {
+    // ignore on platforms without OS trust store access
+  }
+
+  for (const key of ['SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS']) {
+    const rawPath = env[key];
+    if (rawPath) {
+      envCerts += addCerts(extractPemCertificatesFromFile(rawPath));
+    }
+  }
+
+  let applied = false;
+  if (merged.length > 0 && (systemCerts > 0 || envCerts > 0)) {
+    try {
+      tlsExt.setDefaultCACertificates(merged);
+      applied = true;
+    } catch {
+      applied = false;
+    }
+  }
+
+  const result: NodeCaTrustResult = {
+    applied,
+    totalCerts: merged.length,
+    defaultCerts,
+    systemCerts,
+    envCerts,
+  };
+  if (!options?.force) cachedCaTrustResult = result;
+  return result;
+}
+
+// Automatically align Node's TLS trust store with OS/system root CAs on module load.
+ensureNodeSystemCaCertificates();
 
 export interface WebSearchResult {
   title: string;
@@ -618,20 +739,41 @@ export async function fetchPublicUrlAsMarkdown(
       return { ok: false, url: rawUrl, error: validation.error };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let res: Response | null = null;
+    let lastFetchErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        res = await fetchFn(validation.url.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'text/html, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        lastFetchErr = null;
+        break;
+      } catch (err) {
+        clearTimeout(timer);
+        lastFetchErr = err;
+        const info = formatNetworkOrTlsError(err, 'Failed to fetch URL.');
+        if (attempt === 0 && info.isRetryable) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (!res) {
+      const info = formatNetworkOrTlsError(lastFetchErr, 'Failed to fetch URL.');
+      return { ok: false, url: rawUrl, error: info.message };
+    }
 
     try {
-      const res = await fetchFn(validation.url.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'text/html, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
 
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location');
@@ -727,7 +869,6 @@ export async function fetchPublicUrlAsMarkdown(
         truncated: bodyTruncated || charTruncated,
       };
     } catch (err) {
-      clearTimeout(timer);
       const info = formatNetworkOrTlsError(err, 'Failed to fetch URL.');
       return { ok: false, url: rawUrl, error: info.message };
     }
@@ -856,22 +997,43 @@ export async function fetchPublicWebImage(
       return { ok: false, status: 400, error: validation.error };
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const hostLower = validation.url.hostname.toLowerCase();
+    const useApiUa = hostLower.endsWith('wikimedia.org') || hostLower.endsWith('wikipedia.org');
+    let res: Response | null = null;
+    let lastImgErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        res = await fetchFn(validation.url.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            'User-Agent': useApiUa ? API_USER_AGENT : USER_AGENT,
+            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        lastImgErr = null;
+        break;
+      } catch (err) {
+        clearTimeout(timer);
+        lastImgErr = err;
+        const info = formatNetworkOrTlsError(err, 'Failed to fetch web image.');
+        if (attempt === 0 && info.isRetryable) {
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (!res) {
+      const info = formatNetworkOrTlsError(lastImgErr, 'Failed to fetch web image.');
+      return { ok: false, status: 502, error: info.message };
+    }
 
     try {
-      const hostLower = validation.url.hostname.toLowerCase();
-      const useApiUa = hostLower.endsWith('wikimedia.org') || hostLower.endsWith('wikipedia.org');
-      const res = await fetchFn(validation.url.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          'User-Agent': useApiUa ? API_USER_AGENT : USER_AGENT,
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
 
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location');
@@ -926,14 +1088,8 @@ export async function fetchPublicWebImage(
         buffer,
       };
     } catch (err) {
-      clearTimeout(timer);
-      const msg =
-        (err as Error)?.name === 'AbortError'
-          ? 'Image request timed out after 10s.'
-          : err instanceof Error
-          ? err.message
-          : 'Failed to fetch web image.';
-      return { ok: false, status: 502, error: msg };
+      const info = formatNetworkOrTlsError(err, 'Failed to fetch web image.');
+      return { ok: false, status: 502, error: info.message };
     }
   }
 }
@@ -1027,6 +1183,7 @@ interface ProviderSearchBucket {
   provider: string;
   ok: boolean;
   results: WebSearchResult[];
+  tlsError?: string;
 }
 
 function normalizeUrlForDedup(rawUrl: string): string {
@@ -1483,32 +1640,46 @@ async function searchGoogleNewsRss(
       : 'https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en'
     : `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:${whenWindow}`)}&hl=en-US&gl=US&ceid=US:en`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6500);
-  try {
-    const res = await fetchFn(url, {
-      method: 'GET',
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) {
-      return { provider: 'google-news', ok: false, results: [] };
+  let lastTlsError: string | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const res = await fetchFn(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        return { provider: 'google-news', ok: false, results: [] };
+      }
+      const xml = await res.text();
+      return {
+        provider: 'google-news',
+        ok: true,
+        results: parseGoogleNewsRss(xml, limit),
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      const info = formatNetworkOrTlsError(err);
+      if (info.isTls) lastTlsError = info.message;
+      if (attempt === 0 && info.isRetryable) {
+        continue;
+      }
+      break;
     }
-    const xml = await res.text();
-    return {
-      provider: 'google-news',
-      ok: true,
-      results: parseGoogleNewsRss(xml, limit),
-    };
-  } catch {
-    clearTimeout(timer);
-    return { provider: 'google-news', ok: false, results: [] };
   }
+  return {
+    provider: 'google-news',
+    ok: false,
+    results: [],
+    ...(lastTlsError ? { tlsError: lastTlsError } : {}),
+  };
 }
 
 async function searchDuckDuckGoHtml(
@@ -1589,6 +1760,7 @@ export async function searchWebFree(
       searchGoogleNewsRss(query, limit, effectiveRecency, fetchFn),
       searchDuckDuckGoHtml(encoded, Math.min(limit, 4), effectiveRecency, fetchFn),
     ]);
+    if (newsBucket.tlsError) tlsErrorMessage = newsBucket.tlsError;
     if (ddgMatch?.tlsError) tlsErrorMessage = ddgMatch.tlsError;
     const newsBuckets: Array<{ provider: string; results: WebSearchResult[] }> = [newsBucket];
     if (ddgMatch && ddgMatch.results.length > 0) {
@@ -1654,6 +1826,7 @@ interface ImageProviderBucket {
   provider: string;
   ok: boolean;
   images: WebImageResult[];
+  tlsError?: string;
 }
 
 function cleanCommonsFileTitle(rawTitle: string): string {
@@ -1941,32 +2114,47 @@ async function searchBingImages(
     `https://www.bing.com/images/search?q=${encoded}&form=HDRSC2&first=1`,
   ];
   let anyOk = false;
+  let lastTlsError: string | undefined;
   for (const url of candidates) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-    try {
-      const res = await fetchFn(url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      anyOk = true;
-      const html = await res.text();
-      const parsed = parseBingImageResults(html, limit);
-      if (parsed.length > 0) {
-        return { provider: 'bing-images', ok: true, images: parsed };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6500);
+      try {
+        const res = await fetchFn(url, {
+          method: 'GET',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!res.ok) break;
+        anyOk = true;
+        const html = await res.text();
+        const parsed = parseBingImageResults(html, limit);
+        if (parsed.length > 0) {
+          return { provider: 'bing-images', ok: true, images: parsed };
+        }
+        break;
+      } catch (err) {
+        clearTimeout(timer);
+        const info = formatNetworkOrTlsError(err);
+        if (info.isTls) lastTlsError = info.message;
+        if (attempt === 0 && info.isRetryable) {
+          continue;
+        }
+        break;
       }
-    } catch {
-      clearTimeout(timer);
     }
   }
-  return { provider: 'bing-images', ok: anyOk, images: [] };
+  return {
+    provider: 'bing-images',
+    ok: anyOk,
+    images: [],
+    ...(lastTlsError ? { tlsError: lastTlsError } : {}),
+  };
 }
 
 export async function searchWebImagesFree(
@@ -2020,10 +2208,11 @@ export async function searchWebImagesFree(
     };
   }
 
+  const tlsError = buckets.find((b) => b.tlsError)?.tlsError;
   return {
     ok: false,
     query,
     images: [],
-    error: 'Image search providers are unreachable offline or temporarily unavailable.',
+    error: tlsError || 'Image search providers are unreachable offline or temporarily unavailable.',
   };
 }

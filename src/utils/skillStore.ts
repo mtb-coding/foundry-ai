@@ -16,8 +16,7 @@ export const BUILT_IN_SKILLS: SkillEntry[] = [
     id: 'skill-builtin-frontend-craft',
     slug: 'frontend-craft',
     name: 'Frontend UI Craft',
-    description:
-      'High-craft React & Tailwind UI design patterns: clear visual hierarchy, strong contrast, responsive grids, accessible controls, and zero boilerplate.',
+    description: 'React & Tailwind UI hierarchy, contrast, responsive layout, and accessible controls.',
     instructions: `# Frontend UI Craft
 
 When building or refining user interfaces:
@@ -36,8 +35,7 @@ When building or refining user interfaces:
     id: 'skill-builtin-test-driven-fix',
     slug: 'test-driven-fix',
     name: 'Test-Driven Bug Fix',
-    description:
-      'Structured debugging workflow: isolate root cause, add a focused regression test first, apply a minimal surgical patch, and verify tests pass.',
+    description: 'Isolate root cause, add regression test, apply minimal patch, and verify tests pass.',
     instructions: `# Test-Driven Bug Fix
 
 Follow this sequence when fixing bugs or regressions:
@@ -56,8 +54,7 @@ Follow this sequence when fixing bugs or regressions:
     id: 'skill-builtin-code-review',
     slug: 'code-review',
     name: 'Code & Security Review',
-    description:
-      'Thorough engineering review checklist covering correctness, edge cases, race conditions, input validation, path/injection safety, and maintainability.',
+    description: 'Review correctness, edge cases, race conditions, input/injection safety, and performance.',
     instructions: `# Code & Security Review
 
 When auditing code or diffs, structure findings by severity (Critical, High, Medium, Low):
@@ -76,8 +73,7 @@ When auditing code or diffs, structure findings by severity (Critical, High, Med
     id: 'skill-builtin-arch-diagrams',
     slug: 'architecture-spec',
     name: 'Technical Specs & Diagrams',
-    description:
-      'Produce clear technical specifications with data models, API contracts, failure modes, and live Mermaid architecture/sequence diagrams.',
+    description: 'Write technical specs with interfaces, failure modes, and Mermaid architecture diagrams.',
     instructions: `# Technical Specs & Diagrams
 
 When designing systems, APIs, or architecture docs:

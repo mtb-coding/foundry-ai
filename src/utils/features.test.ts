@@ -5,9 +5,10 @@ import {
   buildHarnessSystemPrompt,
   buildHarnessTurnContext,
   parseAssistantResponse,
+  shouldApplyInlineWorkspaceMutation,
 } from './harnessParser';
 import { normalizeFollowUpList, parseFollowUpSuggestions } from './followUps';
-import { formatNetworkOrTlsError } from '../../webTools';
+import { ensureNodeSystemCaCertificates, formatNetworkOrTlsError } from '../../webTools';
 import {
   computeContextBudget,
   paginateNumberedLines,
@@ -17,11 +18,18 @@ import {
 import {
   AGENT_TOOL_DEFINITIONS,
   executeWorkspaceTool,
+  filterActiveAgentTools,
   normalizeNativeToolCall,
   parseXmlToolCalls,
   runLiveOllamaAgentLoop,
 } from './agentRunner';
-import { normalizeSubAgentTasks } from './subAgents';
+import {
+  detectSubAgentFileConflicts,
+  extractSubAgentTrace,
+  formatSubAgentBatchReport,
+  normalizeSubAgentTasks,
+} from './subAgents';
+import { BUILT_IN_SKILLS } from './skillStore';
 import {
   applyOpenAiSseChunk,
   convertWireMessagesToOpenAi,
@@ -447,3 +455,258 @@ test('SQLite store persists sessions, files, routines, KV and supports FTS5 full
     store.close();
   }
 });
+
+test('Startup context budget stays lean (<15% of 32K) while keeping static prompt and active tool filtering accurate', () => {
+  const activeTools = filterActiveAgentTools({
+    workspaceReadOnly: false,
+    webToolsEnabled: true,
+    semanticSearchEnabled: false,
+    memoryEnabled: true,
+    routinesEnabled: true,
+    hasEnabledSkills: true,
+    skillsWriteEnabled: true,
+    readImageEnabled: false,
+    compactContextEnabled: true,
+    allowSubAgents: true,
+  });
+  const planTools = filterActiveAgentTools({
+    workspaceReadOnly: true,
+    webToolsEnabled: true,
+    semanticSearchEnabled: false,
+    memoryEnabled: true,
+    routinesEnabled: true,
+    hasEnabledSkills: true,
+    skillsWriteEnabled: true,
+    readImageEnabled: false,
+    compactContextEnabled: true,
+    allowSubAgents: true,
+  });
+
+  const activeNames = activeTools.map((t) => t.function.name);
+  const planNames = planTools.map((t) => t.function.name);
+  assert.equal(activeNames.includes('semantic_search'), false);
+  assert.equal(activeNames.includes('read_image'), false);
+  assert.equal(activeNames.includes('write_file'), true);
+  assert.equal(planNames.includes('write_file'), false);
+  assert.equal(planNames.includes('patch_file'), false);
+  assert.equal(planNames.includes('delete_file'), false);
+  assert.equal(planNames.includes('run_command'), false);
+  assert.equal(planNames.includes('read_file'), true);
+  assert.equal(planNames.includes('spawn_subagents'), true);
+
+  const staticSys = buildHarnessSystemPrompt('standard', '', {}, true, {
+    skills: BUILT_IN_SKILLS,
+    memoryEnabled: true,
+    webToolsEnabled: true,
+    subAgentsEnabled: true,
+    visionSupported: false,
+  });
+
+  const budget = computeContextBudget({
+    systemPrompt: staticSys,
+    tools: activeTools,
+    messages: [],
+    numCtx: 32768,
+  });
+
+  // Previously empty conversations started at 7,078 / 32,768 tokens (22%)
+  assert.ok(budget.totalUsed < 4500, `Expected startup tokens < 4500, got ${budget.totalUsed}`);
+  assert.ok(budget.percentUsed < 14, `Expected startup percent < 14%, got ${budget.percentUsed}%`);
+  // Proactive memory saving instructions present in static prompt
+  assert.match(staticSys, /Proactively call memory_write/i);
+  assert.match(staticSys, /Proactively save durable user preferences/i);
+});
+
+test('Plan Mode inline workspace mutation guard blocks foundry_file and foundry_patch writes', () => {
+  assert.deepEqual(
+    shouldApplyInlineWorkspaceMutation({ readOnly: true, autoApplyFiles: true, isFinal: false }),
+    { allowFileWrites: false, allowPatches: false }
+  );
+  assert.deepEqual(
+    shouldApplyInlineWorkspaceMutation({ readOnly: true, autoApplyFiles: true, isFinal: true }),
+    { allowFileWrites: false, allowPatches: false }
+  );
+  assert.deepEqual(
+    shouldApplyInlineWorkspaceMutation({ readOnly: false, autoApplyFiles: false, isFinal: false }),
+    { allowFileWrites: false, allowPatches: true }
+  );
+  assert.deepEqual(
+    shouldApplyInlineWorkspaceMutation({ readOnly: false, autoApplyFiles: true, isFinal: true }),
+    { allowFileWrites: true, allowPatches: true }
+  );
+});
+
+test('Node system CA trust helper loads merged root certificates safely without disabling TLS', () => {
+  const result = ensureNodeSystemCaCertificates({ force: true, env: {} });
+  assert.equal(typeof result.applied, 'boolean');
+  assert.equal(typeof result.totalCerts, 'number');
+  if (result.applied) {
+    assert.ok(result.totalCerts >= result.defaultCerts);
+  }
+});
+
+test('Parallel sub-agents populate chronological tool trace, modified files, and edit overlap warnings', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'shared.ts': {
+      path: 'shared.ts',
+      language: 'typescript',
+      content: 'export const v = 1;\n',
+      updatedAt: 1,
+      createdBy: 'user',
+    },
+  };
+
+  // Pure helpers check
+  const trace = extractSubAgentTrace([
+    { id: '1', name: 'read_file', arguments: { path: 'shared.ts' }, status: 'completed', durationMs: 12 },
+    { id: '2', name: 'write_file', arguments: { path: 'shared.ts', content: 'x' }, status: 'running' },
+  ]);
+  assert.equal(trace.steps.length, 2);
+  assert.equal(trace.steps[0].target, 'shared.ts');
+  assert.equal(trace.activeTool, 'write_file · shared.ts');
+
+  const conflicts = detectSubAgentFileConflicts([
+    {
+      id: 'a',
+      role: 'Agent A',
+      task: 'Update shared.ts',
+      mode: 'edit',
+      model: 'qwen2.5:14b',
+      status: 'completed',
+      toolCount: 1,
+      modifiedFiles: ['shared.ts'],
+    },
+    {
+      id: 'b',
+      role: 'Agent B',
+      task: 'Also update shared.ts',
+      mode: 'edit',
+      model: 'qwen2.5:14b',
+      status: 'completed',
+      toolCount: 1,
+      modifiedFiles: ['shared.ts'],
+    },
+  ]);
+  assert.deepEqual(conflicts.get('shared.ts'), ['Agent A', 'Agent B']);
+
+  const report = formatSubAgentBatchReport([
+    {
+      id: 'a',
+      role: 'Agent A',
+      task: 'Update shared.ts',
+      mode: 'edit',
+      model: 'qwen2.5:14b',
+      status: 'completed',
+      toolCount: 1,
+      modifiedFiles: ['shared.ts'],
+      summary: 'Updated A',
+    },
+    {
+      id: 'b',
+      role: 'Agent B',
+      task: 'Also update shared.ts',
+      mode: 'edit',
+      model: 'qwen2.5:14b',
+      status: 'completed',
+      toolCount: 1,
+      modifiedFiles: ['shared.ts'],
+      summary: 'Updated B',
+    },
+  ]);
+  assert.match(report, /Parallel Edit Overlap Warning/);
+  assert.match(report, /edited: shared\.ts/);
+
+  // End-to-end parallel edit sub-agents in agent loop
+  let parentTurn = 0;
+  const subTurns = new Map<string, number>();
+  const loopRes = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:14b',
+    messages: [{ id: 'u1', role: 'user', content: 'Edit shared.ts in parallel', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    planMode: false,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: (filePath, content, language) => {
+      files[filePath] = {
+        path: filePath,
+        content,
+        language: language || 'typescript',
+        updatedAt: Date.now(),
+        createdBy: 'model',
+      };
+    },
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async ({ wireMessages }) => {
+      const lastUser = [...wireMessages].reverse().find((m) => m.role === 'user')?.content || '';
+      const roleMatch = lastUser.match(/role="([^"]+)"/);
+      if (roleMatch) {
+        const role = roleMatch[1];
+        const count = (subTurns.get(role) || 0) + 1;
+        subTurns.set(role, count);
+        if (count === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              {
+                function: {
+                  name: 'write_file',
+                  arguments: { path: 'shared.ts', content: `export const v = "${role}";\n` },
+                },
+              },
+            ],
+            stats: {},
+          };
+        }
+        return {
+          text: `${role} updated shared.ts.`,
+          thinking: `Checking shared.ts for ${role}.`,
+          toolCalls: [],
+          stats: {},
+        };
+      }
+
+      parentTurn += 1;
+      if (parentTurn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'spawn_subagents',
+                arguments: {
+                  tasks: [
+                    { role: 'Worker One', task: 'Edit shared.ts', mode: 'edit' },
+                    { role: 'Worker Two', task: 'Edit shared.ts too', mode: 'edit' },
+                  ],
+                },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Both sub-agents finished.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  const subStep = loopRes.steps.find((s) => s.name === 'spawn_subagents');
+  assert.ok(subStep);
+  assert.equal(subStep.subAgents?.length, 2);
+  for (const sa of subStep.subAgents || []) {
+    assert.equal(sa.status, 'completed');
+    assert.ok(typeof sa.startedAt === 'number');
+    assert.deepEqual(sa.modifiedFiles, ['shared.ts']);
+    assert.equal(sa.steps?.length, 1);
+    assert.equal(sa.steps?.[0].name, 'write_file');
+    assert.equal(sa.steps?.[0].target, 'shared.ts');
+    assert.equal(sa.toolSteps?.length, 1);
+    assert.equal(sa.toolSteps?.[0].name, 'write_file');
+    assert.match(sa.fullText || '', /updated shared\.ts/);
+    assert.match(sa.thinking || '', /Checking shared\.ts/);
+    assert.match(sa.conflictWarning || '', /shared\.ts/);
+  }
+});
+

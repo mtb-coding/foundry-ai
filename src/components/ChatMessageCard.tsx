@@ -49,6 +49,7 @@ import type {
   ParsedFileOp,
   ParsedPatchOp,
   ParsedPlan,
+  SubAgentRunSummary,
 } from '../types/harness';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { normalizeQuotedText } from '../utils/messageQuotes';
@@ -72,6 +73,7 @@ import {
 import { normalizeFollowUpList } from '../utils/followUps';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
+import { SubAgentModal } from './SubAgentModal';
 
 interface ChatMessageCardProps {
   message: ChatMessage;
@@ -197,22 +199,116 @@ function summarizeStepArgs(step: AgentToolStep): string {
   return '';
 }
 
-const RunningElapsedBadge: React.FC = () => {
-  const [elapsedSec, setElapsedSec] = useState(0);
+const RunningElapsedBadge: React.FC<{ startedAt?: number }> = ({ startedAt }) => {
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+  );
   useEffect(() => {
-    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    const id = window.setInterval(() => {
+      if (startedAt) {
+        setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+      } else {
+        setElapsedSec((s) => s + 1);
+      }
+    }, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [startedAt]);
   if (elapsedSec <= 0) return null;
   return <span className="text-zinc-400 tabular-nums">{elapsedSec}s</span>;
 };
 
+const SubAgentRunCard: React.FC<{
+  sub: SubAgentRunSummary;
+  onOpen: (subId: string) => void;
+}> = ({ sub, onOpen }) => {
+  const toolCount =
+    typeof sub.toolCount === 'number'
+      ? sub.toolCount
+      : sub.toolSteps?.length ?? sub.steps?.length ?? 0;
+  const editedCount = sub.modifiedFiles?.length ?? 0;
+  const previewLine =
+    sub.status === 'running'
+      ? sub.activeTool || (sub.isThinking ? 'Thinking...' : sub.task)
+      : sub.task;
+
+  return (
+    <button
+      type="button"
+      data-testid={`subagent-card-${sub.id}`}
+      onClick={() => onOpen(sub.id)}
+      aria-label={`Open sub-agent ${sub.role}`}
+      className={`group w-full text-left rounded-xl border px-3 py-2.5 space-y-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+        sub.status === 'running'
+          ? 'border-indigo-500/30 bg-indigo-500/[0.04] hover:border-indigo-500/50 hover:bg-indigo-500/[0.07]'
+          : sub.status === 'error'
+          ? 'border-red-500/30 bg-red-500/[0.04] hover:border-red-500/50'
+          : sub.conflictWarning
+          ? 'border-amber-500/35 bg-amber-500/[0.04] hover:border-amber-500/55'
+          : 'border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#141418] hover:border-zinc-300 dark:hover:border-white/[0.16] hover:bg-white dark:hover:bg-[#18181D]'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 min-w-0">
+          {sub.status === 'running' ? (
+            <Loader2 className="w-3.5 h-3.5 text-indigo-500 animate-spin shrink-0" />
+          ) : sub.status === 'error' ? (
+            <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+          ) : (
+            <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+          )}
+          <span className="truncate">{sub.role}</span>
+        </span>
+        <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors shrink-0" />
+      </div>
+
+      <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+        {previewLine}
+      </p>
+
+      <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 pt-0.5">
+        <span className="truncate">
+          {[
+            sub.mode === 'edit' ? 'edit' : 'read-only',
+            editedCount > 0 ? `${editedCount} ${editedCount === 1 ? 'file' : 'files'}` : '',
+            `${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        <span className="inline-flex items-center gap-1.5 shrink-0 tabular-nums">
+          {sub.conflictWarning && (
+            <span
+              data-testid="subagent-conflict-badge"
+              className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400"
+              title={sub.conflictWarning}
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              <span>overlap</span>
+            </span>
+          )}
+          {sub.status === 'running' ? (
+            <RunningElapsedBadge startedAt={sub.startedAt} />
+          ) : sub.durationMs !== undefined ? (
+            <span>{(sub.durationMs / 1000).toFixed(1)}s</span>
+          ) : null}
+        </span>
+      </div>
+    </button>
+  );
+};
+
 const ToolStepsPanel: React.FC<{
   steps: AgentToolStep[];
+  theme?: 'dark' | 'light';
   isStreaming?: boolean;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
-}> = ({ steps, isStreaming = false, onApproveCommand }) => {
+  onOpenFilePath?: (path: string) => void;
+}> = ({ steps, theme = 'dark', isStreaming = false, onApproveCommand, onOpenFilePath }) => {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const [activeSubModal, setActiveSubModal] = useState<{
+    stepId: string;
+    subAgentId: string;
+  } | null>(null);
   const hasActiveStep = steps.some(
     (s) => s.status === 'running' || s.status === 'awaiting_approval'
   );
@@ -221,6 +317,11 @@ const ToolStepsPanel: React.FC<{
 
   const activeRunningStep = [...steps].reverse().find((s) => s.status === 'running');
   const lastVerifyStep = [...steps].reverse().find((s) => s.name === 'auto_verify');
+  const totalSubAgentsCount = steps.reduce((acc, s) => acc + (s.subAgents?.length || 0), 0);
+  const activeSubAgentsRunning =
+    activeRunningStep?.name === 'spawn_subagents' && activeRunningStep.subAgents
+      ? activeRunningStep.subAgents.filter((s) => s.status === 'running').length
+      : 0;
   const activeHeaderSummary = activeRunningStep ? summarizeStepArgs(activeRunningStep) : '';
   const activeHeaderLabel = steps.some((s) => s.status === 'awaiting_approval')
     ? 'Awaiting Approval'
@@ -229,6 +330,8 @@ const ToolStepsPanel: React.FC<{
       ? 'Verifying...'
       : activeRunningStep.name === 'preparing_tool_call'
       ? 'Preparing tool call...'
+      : activeRunningStep.name === 'spawn_subagents' && activeRunningStep.subAgents?.length
+      ? `${activeSubAgentsRunning}/${activeRunningStep.subAgents.length} sub-agents active`
       : activeHeaderSummary
       ? `${activeRunningStep.name} ${activeHeaderSummary}`
       : `Running ${activeRunningStep.name}`
@@ -269,6 +372,11 @@ const ToolStepsPanel: React.FC<{
             >
               · <ShieldCheck className="w-3 h-3" />
               {lastVerifyStep.status === 'completed' ? 'Verified' : 'Verify Failed'}
+            </span>
+          ) : totalSubAgentsCount > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-600 dark:text-indigo-400">
+              · <Users className="w-3 h-3" />
+              {totalSubAgentsCount} sub-agent{totalSubAgentsCount === 1 ? '' : 's'}
             </span>
           ) : null}
         </span>
@@ -385,48 +493,51 @@ const ToolStepsPanel: React.FC<{
                 </div>
 
                 {step.subAgents && step.subAgents.length > 0 && (
-                  <div
-                    data-testid="subagent-cards-grid"
-                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1.5"
-                  >
-                    {step.subAgents.map((sub) => (
-                      <div
-                        key={sub.id}
-                        className={`rounded-lg border px-2.5 py-2 space-y-1 text-[11px] ${
-                          sub.status === 'running'
-                            ? 'border-indigo-500/30 bg-indigo-500/5'
-                            : sub.status === 'error'
-                            ? 'border-red-500/30 bg-red-500/5'
-                            : 'border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#141418]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-800 dark:text-zinc-100 truncate">
-                            {sub.status === 'running' ? (
-                              <Loader2 className="w-3 h-3 text-indigo-500 animate-spin shrink-0" />
-                            ) : sub.status === 'error' ? (
-                              <AlertCircle className="w-3 h-3 text-red-500 shrink-0" />
-                            ) : (
-                              <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-                            )}
-                            <span className="truncate">{sub.role}</span>
+                  <div className="space-y-2 pt-1">
+                    {(() => {
+                      const runningCount = step.subAgents!.filter((s) => s.status === 'running').length;
+                      const doneCount = step.subAgents!.filter((s) => s.status === 'completed').length;
+                      const errCount = step.subAgents!.filter((s) => s.status === 'error').length;
+                      const editedTotal = new Set(
+                        step.subAgents!.flatMap((s) => s.modifiedFiles || [])
+                      ).size;
+                      const hasConflict = step.subAgents!.some((s) => Boolean(s.conflictWarning));
+                      return (
+                        <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
+                          <span>
+                            {[
+                              runningCount > 0 ? `${runningCount} running` : '',
+                              doneCount > 0 ? `${doneCount} done` : '',
+                              errCount > 0 ? `${errCount} failed` : '',
+                              editedTotal > 0 ? `${editedTotal} ${editedTotal === 1 ? 'file' : 'files'} edited` : '',
+                              'Click a sub-agent to inspect',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-zinc-200/70 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
-                            {sub.mode === 'edit' ? 'edit' : 'read-only'}
-                          </span>
+                          {hasConflict && (
+                            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 shrink-0">
+                              <AlertTriangle className="w-3 h-3" />
+                              File overlap
+                            </span>
+                          )}
                         </div>
-                        <div className="text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-snug">
-                          {sub.task}
-                        </div>
-                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 pt-0.5">
-                          <span className="truncate">{sub.model || 'active model'}</span>
-                          <span className="shrink-0 tabular-nums">
-                            {sub.toolCount} tool{sub.toolCount === 1 ? '' : 's'}
-                            {sub.durationMs !== undefined ? ` · ${(sub.durationMs / 1000).toFixed(1)}s` : ''}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })()}
+                    <div
+                      data-testid="subagent-cards-grid"
+                      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 items-start"
+                    >
+                      {step.subAgents.map((sub) => (
+                        <SubAgentRunCard
+                          key={sub.id}
+                          sub={sub}
+                          onOpen={(subAgentId) =>
+                            setActiveSubModal({ stepId: step.id, subAgentId })
+                          }
+                        />
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -472,7 +583,7 @@ const ToolStepsPanel: React.FC<{
                   </div>
                 ) : null}
 
-                {step.output && (
+                {step.output && !(step.subAgents && step.subAgents.length > 0) && (
                   <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-[#0E0E11] rounded-lg p-2.5 max-h-28 overflow-auto whitespace-pre-wrap">
                     {step.output}
                   </pre>
@@ -482,6 +593,25 @@ const ToolStepsPanel: React.FC<{
           })}
         </div>
       )}
+
+      {activeSubModal && (() => {
+        const activeStep = steps.find((s) => s.id === activeSubModal.stepId);
+        const batch = activeStep?.subAgents || [];
+        if (batch.length === 0) return null;
+        return (
+          <SubAgentModal
+            open
+            subAgents={batch}
+            activeSubAgentId={activeSubModal.subAgentId}
+            theme={theme}
+            onSelectSubAgent={(subAgentId) =>
+              setActiveSubModal((prev) => (prev ? { ...prev, subAgentId } : null))
+            }
+            onOpenFilePath={onOpenFilePath}
+            onClose={() => setActiveSubModal(null)}
+          />
+        );
+      })()}
     </div>
   );
 };
@@ -1154,8 +1284,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       {!rounds && allSteps.length > 0 && (
         <ToolStepsPanel
           steps={allSteps}
+          theme={theme}
           isStreaming={isStreaming}
           onApproveCommand={onApproveCommand}
+          onOpenFilePath={onOpenFilePath}
         />
       )}
 
@@ -1193,7 +1325,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               ) : null
             )}
             {roundSteps.length > 0 && (
-              <ToolStepsPanel steps={roundSteps} onApproveCommand={onApproveCommand} />
+              <ToolStepsPanel
+                steps={roundSteps}
+                theme={theme}
+                onApproveCommand={onApproveCommand}
+                onOpenFilePath={onOpenFilePath}
+              />
             )}
           </div>
         );
@@ -1721,8 +1858,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       {currentSteps.length > 0 && (
         <ToolStepsPanel
           steps={currentSteps}
+          theme={theme}
           isStreaming={isStreaming}
           onApproveCommand={onApproveCommand}
+          onOpenFilePath={onOpenFilePath}
         />
       )}
 

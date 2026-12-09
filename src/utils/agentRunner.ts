@@ -77,6 +77,8 @@ import {
 } from './contextBudget';
 import {
   buildSubAgentDirective,
+  detectSubAgentFileConflicts,
+  extractSubAgentTrace,
   formatSubAgentBatchReport,
   normalizeSubAgentTasks,
   SUBAGENT_DEFAULT_MAX_STEPS,
@@ -89,24 +91,19 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'get_current_time',
-      description:
-        'Get the current local date, time, day of week, timezone, UTC offset, and ISO-8601 timestamp. Date and time are not included in the system prompt—always call this tool before answering date/time questions, scheduling routines, writing dated documents, or running recency-sensitive web searches.',
-      parameters: {
-        type: 'object',
-        properties: {},
-      },
+      description: 'Get current local date, time, weekday, timezone, and ISO timestamp.',
+      parameters: { type: 'object', properties: {} },
     },
   },
   {
     type: 'function',
     function: {
       name: 'list_files',
-      description:
-        'List all files currently in the workspace with line counts, optionally filtered by directory prefix. Workspace files are not pre-listed in the system prompt—always call this first when you need to see what files exist.',
+      description: 'List workspace files with line counts.',
       parameters: {
         type: 'object',
         properties: {
-          directory: { type: 'string', description: 'Optional folder prefix e.g. "src" or "sessions/"' },
+          directory: { type: 'string', description: 'Optional folder prefix' },
         },
       },
     },
@@ -115,23 +112,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'find_files',
-      description:
-        'Find workspace files matching a filename, path substring, or glob pattern (e.g. "*.tsx", "src/**/*.ts", "kanban"). Works across all session folders when read-only multi-session access is enabled.',
+      description: 'Find workspace files by glob or path substring.',
       parameters: {
         type: 'object',
         properties: {
-          pattern: {
-            type: 'string',
-            description: 'Glob pattern (e.g. "*.md", "**/test*.ts") or case-insensitive path substring',
-          },
-          directory: {
-            type: 'string',
-            description: 'Optional directory prefix to narrow the search',
-          },
-          max_results: {
-            type: 'number',
-            description: 'Maximum file paths to return (default 50, max 200)',
-          },
+          pattern: { type: 'string', description: 'Glob (e.g. "*.ts") or path substring' },
+          directory: { type: 'string', description: 'Optional folder prefix' },
+          max_results: { type: 'number', description: 'Max paths (default 50, max 200)' },
         },
         required: ['pattern'],
       },
@@ -141,13 +128,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_file',
-      description: 'Read a file from the workspace with line numbers.',
+      description: 'Read a workspace file with line numbers.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative file path' },
-          start_line: { type: 'number', description: 'Optional 1-indexed start line' },
-          end_line: { type: 'number', description: 'Optional 1-indexed end line' },
+          path: { type: 'string', description: 'Workspace-relative path' },
+          start_line: { type: 'number', description: '1-indexed start line' },
+          end_line: { type: 'number', description: '1-indexed end line' },
         },
         required: ['path'],
       },
@@ -157,17 +144,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_artifact',
-      description:
-        'List all existing session artifacts (omit id or pass "*") or read the latest version of a specific session artifact with line numbers before surgically patching it.',
+      description: 'List session artifacts (omit id or "*") or read one with line numbers.',
       parameters: {
         type: 'object',
         properties: {
-          id: {
-            type: 'string',
-            description: 'Artifact id or title, or omit / pass "*" to list all session artifacts',
-          },
-          start_line: { type: 'number', description: 'Optional 1-indexed start line' },
-          end_line: { type: 'number', description: 'Optional 1-indexed end line' },
+          id: { type: 'string', description: 'Artifact id/title, or "*" to list all' },
+          start_line: { type: 'number', description: '1-indexed start line' },
+          end_line: { type: 'number', description: '1-indexed end line' },
         },
       },
     },
@@ -176,24 +159,14 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'search_code',
-      description:
-        'Search across workspace files for a text pattern, keyword, or regex, optionally filtered by file path or glob pattern.',
+      description: 'Search workspace files by text or regex.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Search substring or regex pattern' },
-          path_filter: {
-            type: 'string',
-            description: 'Optional filename substring or glob filter e.g. "*.ts" or "sessions/my-app"',
-          },
-          case_sensitive: {
-            type: 'boolean',
-            description: 'Set true for case-sensitive search (default false)',
-          },
-          max_results: {
-            type: 'number',
-            description: 'Maximum matching lines to return (default 40, max 100)',
-          },
+          query: { type: 'string', description: 'Substring or regex' },
+          path_filter: { type: 'string', description: 'Path substring or glob filter' },
+          case_sensitive: { type: 'boolean', description: 'Default false' },
+          max_results: { type: 'number', description: 'Max matches (default 40, max 100)' },
         },
         required: ['query'],
       },
@@ -203,12 +176,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'semantic_search',
-      description: 'Search across indexed workspace files by natural language meaning using vector embeddings.',
+      description: 'Vector semantic search across indexed workspace files.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Natural language concept or question to search for' },
-          top_k: { type: 'number', description: 'Number of top matching code chunks (default 5)' },
+          query: { type: 'string', description: 'Natural language query' },
+          top_k: { type: 'number', description: 'Top chunks (default 5)' },
         },
         required: ['query'],
       },
@@ -218,12 +191,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_file',
-      description: 'Create a new file or replace a small file in the workspace.',
+      description: 'Create or overwrite a workspace file.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative file path' },
-          content: { type: 'string', description: 'Complete file content' },
+          path: { type: 'string', description: 'Workspace-relative path' },
+          content: { type: 'string', description: 'Full file content' },
         },
         required: ['path', 'content'],
       },
@@ -233,12 +206,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'patch_file',
-      description: 'Surgically edit an existing file by replacing an exact search snippet with new code.',
+      description: 'Surgically replace an exact snippet in a workspace file.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative file path' },
-          search: { type: 'string', description: 'Exact lines to match inside the file' },
+          path: { type: 'string', description: 'Workspace-relative path' },
+          search: { type: 'string', description: 'Exact lines to match' },
           replace: { type: 'string', description: 'Replacement lines' },
         },
         required: ['path', 'search', 'replace'],
@@ -249,18 +222,14 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'patch_artifact',
-      description:
-        'Surgically edit an existing session artifact by replacing an exact search snippet with new code or text, creating a new version in Artifact Studio without rewriting the entire artifact.',
+      description: 'Surgically replace an exact snippet in a session artifact (creates new version).',
       parameters: {
         type: 'object',
         properties: {
-          id: {
-            type: 'string',
-            description: 'Artifact id or title (call read_artifact with no id to list available session artifacts)',
-          },
-          search: { type: 'string', description: 'Exact lines to match inside the artifact' },
+          id: { type: 'string', description: 'Artifact id or title' },
+          search: { type: 'string', description: 'Exact lines to match' },
           replace: { type: 'string', description: 'Replacement lines' },
-          title: { type: 'string', description: 'Optional updated artifact title' },
+          title: { type: 'string', description: 'Optional new title' },
         },
         required: ['id', 'search', 'replace'],
       },
@@ -270,11 +239,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'delete_file',
-      description: 'Delete a single file in the workspace. Cannot delete directories or files outside the workspace.',
+      description: 'Delete a single file inside the workspace.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative file path' },
+          path: { type: 'string', description: 'Workspace-relative path' },
         },
         required: ['path'],
       },
@@ -284,11 +253,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a shell command (e.g. tests, linter, python script) in the workspace directory.',
+      description: 'Run a shell command in the workspace directory.',
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'Command string to execute' },
+          command: { type: 'string', description: 'Shell command' },
         },
         required: ['command'],
       },
@@ -298,7 +267,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_read',
-      description: 'Read saved persistent user/project memories across sessions, optionally filtered by keyword.',
+      description: 'Read persistent memories, optionally filtered by keyword.',
       parameters: {
         type: 'object',
         properties: {
@@ -311,16 +280,16 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_write',
-      description: 'Save or update a persistent memory entry across sessions (e.g. stack preference, architecture note, recurring command).',
+      description: 'Proactively save or update a durable user preference, convention, or project fact.',
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Short concise memory title' },
-          content: { type: 'string', description: 'Fact, rule, or decision to remember' },
+          title: { type: 'string', description: 'Short title' },
+          content: { type: 'string', description: 'Fact or rule to remember' },
           scope: {
             type: 'string',
             enum: ['global', 'session'],
-            description: 'global applies across all projects; session applies to the current session',
+            description: 'Cross-project (global) or current session',
           },
         },
         required: ['title', 'content'],
@@ -331,11 +300,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_delete',
-      description: 'Delete an outdated persistent memory entry by id or exact title.',
+      description: 'Delete a persistent memory by id or title.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Memory id or title to remove' },
+          target: { type: 'string', description: 'Memory id or title' },
         },
         required: ['target'],
       },
@@ -345,25 +314,21 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'web_search',
-      description:
-        'Search the public web or real-time news for up-to-date documentation, library APIs, error solutions, or current events (free, no API key). Returns titles, URLs, snippets, and publication dates; follow up with fetch_url on any returned URL to read the full page.',
+      description: 'Search the public web or live news (titles, URLs, snippets, dates).',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Search query string' },
-          max_results: {
-            type: 'number',
-            description: 'Maximum number of search results to return (1-10, default 6)',
-          },
+          query: { type: 'string', description: 'Search query' },
+          max_results: { type: 'number', description: '1-10 (default 6)' },
           topic: {
             type: 'string',
             enum: ['general', 'news'],
-            description: 'Use "news" for breaking news, headlines, or current events (pulls timestamped live news feeds); default "general".',
+            description: 'Use "news" for current events',
           },
           recency: {
             type: 'string',
             enum: ['day', 'week', 'month', 'year'],
-            description: 'Optional recency filter (e.g. "day" or "week" for recent news or releases).',
+            description: 'Recency filter',
           },
         },
         required: ['query'],
@@ -374,16 +339,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'fetch_url',
-      description:
-        'Browse and read a public http(s) webpage or documentation URL (including links returned by web_search or links found inside fetched pages) as clean Markdown. Also extracts key images on the page as `![alt](url)` Markdown.',
+      description: 'Fetch a public http(s) URL as clean Markdown and extract key image URLs.',
       parameters: {
         type: 'object',
         properties: {
-          url: { type: 'string', description: 'Public http:// or https:// URL to fetch' },
-          max_chars: {
-            type: 'number',
-            description: 'Maximum Markdown characters to return (default 12000, max 30000)',
-          },
+          url: { type: 'string', description: 'Public http(s) URL' },
+          max_chars: { type: 'number', description: 'Max chars (default 12000, max 30000)' },
         },
         required: ['url'],
       },
@@ -393,19 +354,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'search_images',
-      description:
-        'Search the public web for real photos, illustrations, diagrams, or visual references (free, no API key; queries Bing Images, Wikipedia, and Wikimedia Commons). Returns verified image URLs, dimensions, source links, and attribution; include `![descriptive alt](image_url)` in your reply to display any returned image inline in chat.',
+      description: 'Search public web images; returns verified URLs, dimensions, and attribution.',
       parameters: {
         type: 'object',
         properties: {
-          query: {
-            type: 'string',
-            description: 'Descriptive image search query (e.g. "Saturn rings Cassini photo", "Golden Gate Bridge fog")',
-          },
-          max_results: {
-            type: 'number',
-            description: 'Maximum number of images to return (1-10, default 6)',
-          },
+          query: { type: 'string', description: 'Image search query' },
+          max_results: { type: 'number', description: '1-10 (default 6)' },
         },
         required: ['query'],
       },
@@ -415,16 +369,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_image',
-      description:
-        'Visually inspect the pixels of an image using your vision capability. Pass a public http(s) image URL (e.g. from search_images or fetch_url) to verify quality, relevance, and absence of watermarks before showing it to the user, OR an earlier user-uploaded attachment name / "attachment:1" (or "*" to list uploaded images). Images attached directly to the user\'s latest message are already visible—only call read_image for search/web URLs or earlier uploads.',
+      description: 'Visually inspect a public image URL or earlier upload ("attachment:1", or "*" to list).',
       parameters: {
         type: 'object',
         properties: {
-          source: {
-            type: 'string',
-            description:
-              'Public http(s) image URL (from search_images or fetch_url), uploaded image filename or "attachment:1", or "*" to list uploaded images',
-          },
+          source: { type: 'string', description: 'Image URL, filename, "attachment:N", or "*"' },
         },
         required: ['source'],
       },
@@ -434,19 +383,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'compact_context',
-      description:
-        'Summarize older conversation turns into the compacted history block to reclaim context window tokens while preserving key requirements, decisions, and recent turns.',
+      description: 'Summarize older turns to free context window space.',
       parameters: {
         type: 'object',
         properties: {
-          keep_recent: {
-            type: 'number',
-            description: 'Number of most recent conversation messages to keep verbatim (default 4, min 2)',
-          },
-          focus: {
-            type: 'string',
-            description: 'Optional focus note specifying details or decisions to preserve in the summary',
-          },
+          keep_recent: { type: 'number', description: 'Recent messages to keep verbatim (default 4)' },
+          focus: { type: 'string', description: 'Details to preserve' },
         },
       },
     },
@@ -455,68 +397,29 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_list',
-      description:
-        'List all scheduled Routines with their IDs, names, cadence (hourly/daily/weekly), scheduled time, enabled state, offline policy, and next run time.',
-      parameters: {
-        type: 'object',
-        properties: {},
-      },
+      description: 'List all scheduled Routines.',
+      parameters: { type: 'object', properties: {} },
     },
   },
   {
     type: 'function',
     function: {
       name: 'routine_create',
-      description:
-        'Create a new scheduled Routine that automatically prompts the local Ollama model hourly, daily, or weekly at a set time.',
+      description: 'Create a recurring hourly, daily, or weekly Routine.',
       parameters: {
         type: 'object',
         properties: {
-          name: { type: 'string', description: 'Short descriptive name for the routine' },
-          prompt: { type: 'string', description: 'The prompt to send to the model whenever the routine runs' },
-          cadence: {
-            type: 'string',
-            enum: ['hourly', 'daily', 'weekly'],
-            description: 'How often the routine runs: hourly, daily, or weekly',
-          },
-          hour: {
-            type: 'number',
-            description: '24-hour clock hour (0-23) for daily and weekly routines (default 9)',
-          },
-          minute: {
-            type: 'number',
-            description: 'Minute past the hour (0-59, default 0)',
-          },
-          day_of_week: {
-            type: 'string',
-            description:
-              'Day of week for weekly routines: 0-6 (0=Sunday..6=Saturday) or weekday name like "Monday" / "Fri"',
-          },
-          model: {
-            type: 'string',
-            description: 'Optional Ollama model name to run this routine with (defaults to active model)',
-          },
-          offline_policy: {
-            type: 'string',
-            enum: ['queue', 'skip'],
-            description:
-              'Behavior if Ollama is offline at scheduled time: "queue" (run automatically once Ollama reconnects, default) or "skip" (cancel missed run)',
-          },
-          workspace_scope: {
-            type: 'string',
-            enum: ['none', 'session', 'all_readonly'],
-            description:
-              'Workspace access for this routine: "none" (isolated, default), "session" (link to a specific chat session workspace), or "all_readonly" (read-only access to all sessions)',
-          },
-          workspace_session_id: {
-            type: 'string',
-            description:
-              'Target session ID, session title, or "current" when workspace_scope is "session"',
-          },
-          enabled: {
-            type: 'boolean',
-            description: 'Whether the routine starts enabled (default true)',
-          },
+          name: { type: 'string', description: 'Routine name' },
+          prompt: { type: 'string', description: 'Prompt executed on schedule' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'] },
+          hour: { type: 'number', description: 'Hour 0-23 (default 9)' },
+          minute: { type: 'number', description: 'Minute 0-59 (default 0)' },
+          day_of_week: { type: 'string', description: 'Weekly day: 0-6 or weekday name' },
+          model: { type: 'string', description: 'Optional model override' },
+          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Default "queue"' },
+          workspace_scope: { type: 'string', enum: ['none', 'session', 'all_readonly'], description: 'Default "none"' },
+          workspace_session_id: { type: 'string', description: 'Session ID/title or "current"' },
+          enabled: { type: 'boolean', description: 'Default true' },
         },
         required: ['name', 'prompt', 'cadence'],
       },
@@ -526,41 +429,22 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_update',
-      description:
-        'Edit an existing scheduled Routine by ID or name (change its prompt, cadence, time, model, offline_policy, workspace_scope, or enabled/paused status).',
+      description: 'Edit or pause/resume an existing Routine by ID or name.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'ID or name of the existing routine to edit' },
-          name: { type: 'string', description: 'Optional updated routine name' },
-          prompt: { type: 'string', description: 'Optional updated prompt text' },
-          cadence: {
-            type: 'string',
-            enum: ['hourly', 'daily', 'weekly'],
-            description: 'Optional updated cadence',
-          },
-          hour: { type: 'number', description: 'Optional updated hour (0-23)' },
-          minute: { type: 'number', description: 'Optional updated minute (0-59)' },
-          day_of_week: {
-            type: 'string',
-            description: 'Optional updated weekday (0-6 or name) for weekly routines',
-          },
-          model: { type: 'string', description: 'Optional updated Ollama model name (empty string resets to active model)' },
-          offline_policy: {
-            type: 'string',
-            enum: ['queue', 'skip'],
-            description: 'Optional updated offline policy ("queue" or "skip")',
-          },
-          workspace_scope: {
-            type: 'string',
-            enum: ['none', 'session', 'all_readonly'],
-            description: 'Optional updated workspace scope ("none", "session", or "all_readonly")',
-          },
-          workspace_session_id: {
-            type: 'string',
-            description: 'Optional target session ID, title, or "current" when workspace_scope is "session"',
-          },
-          enabled: { type: 'boolean', description: 'Set false to pause or true to resume' },
+          target: { type: 'string', description: 'Routine ID or name' },
+          name: { type: 'string' },
+          prompt: { type: 'string' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'] },
+          hour: { type: 'number' },
+          minute: { type: 'number' },
+          day_of_week: { type: 'string' },
+          model: { type: 'string', description: 'Empty string resets to active model' },
+          offline_policy: { type: 'string', enum: ['queue', 'skip'] },
+          workspace_scope: { type: 'string', enum: ['none', 'session', 'all_readonly'] },
+          workspace_session_id: { type: 'string' },
+          enabled: { type: 'boolean' },
         },
         required: ['target'],
       },
@@ -570,11 +454,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_delete',
-      description: 'Delete a scheduled Routine permanently by ID or name.',
+      description: 'Delete a Routine by ID or name.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'ID or name of the routine to delete' },
+          target: { type: 'string', description: 'Routine ID or name' },
         },
         required: ['target'],
       },
@@ -584,15 +468,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_skill',
-      description:
-        'Load the full Markdown instructions for an enabled Foundry Skill by slug or name (or pass "*" / empty to list all available enabled skills).',
+      description: 'Load full Markdown instructions for an enabled skill (or "*" to list).',
       parameters: {
         type: 'object',
         properties: {
-          name: {
-            type: 'string',
-            description: 'Skill slug or name from <available_skills> (e.g. "frontend-craft", "test-driven-fix"), or "*" to list all',
-          },
+          name: { type: 'string', description: 'Skill slug/name, or "*"' },
         },
       },
     },
@@ -601,37 +481,17 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_skill',
-      description:
-        'Create a new reusable Foundry Skill or edit an existing skill in place (update its name, slug, description, instructions, always_active, or enabled state) so it can be invoked with /slug or loaded via read_skill.',
+      description: 'Create a reusable skill or edit an existing one in place.',
       parameters: {
         type: 'object',
         properties: {
-          target: {
-            type: 'string',
-            description:
-              'Optional slug, name, or ID of an existing skill to edit in place (omit when creating a new skill)',
-          },
-          name: { type: 'string', description: 'Human-readable skill name (required when creating; optional when editing)' },
-          slug: {
-            type: 'string',
-            description: 'Optional kebab-case slash slug (e.g. "api-design"); derived from name if omitted',
-          },
-          description: {
-            type: 'string',
-            description: 'Concise trigger description explaining when this skill should be loaded and applied',
-          },
-          instructions: {
-            type: 'string',
-            description: 'Complete Markdown instructions, rules, checklist, or workflow for this skill (required when creating; optional when editing other fields)',
-          },
-          always_active: {
-            type: 'boolean',
-            description: 'Set true to inject full instructions into every turn; default false (loaded on demand)',
-          },
-          enabled: {
-            type: 'boolean',
-            description: 'Whether the skill is enabled (default true)',
-          },
+          target: { type: 'string', description: 'Existing slug/name/ID when editing' },
+          name: { type: 'string', description: 'Skill name (required when creating)' },
+          slug: { type: 'string', description: 'Kebab-case /slug' },
+          description: { type: 'string', description: 'When to apply this skill' },
+          instructions: { type: 'string', description: 'Markdown instructions (required when creating)' },
+          always_active: { type: 'boolean', description: 'Default false' },
+          enabled: { type: 'boolean', description: 'Default true' },
         },
         required: [],
       },
@@ -641,11 +501,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'delete_skill',
-      description: 'Delete an outdated Foundry Skill permanently by slug, name, or ID.',
+      description: 'Delete a Foundry Skill by slug, name, or ID.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Skill slug, name, or ID to remove' },
+          target: { type: 'string', description: 'Skill slug, name, or ID' },
         },
         required: ['target'],
       },
@@ -655,30 +515,124 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'spawn_subagents',
-      description:
-        'Spawn 1 to 3 isolated sub-agents in parallel, each with its own separate context window, to handle independent subtasks (codebase research, web research, analysis, isolated file edits, verification, or summarization) and return concise final reports to conserve parent context.',
+      description: 'Run 1-3 parallel isolated sub-agents in separate contexts and return concise reports.',
       parameters: {
         type: 'object',
         properties: {
           tasks: {
             type: 'array',
-            description:
-              'Array of 1 to 3 subtask objects: [{ role: string, task: string, mode?: "readonly" | "edit", model?: string }]',
+            description: '1-3 objects: [{ role, task, mode?: "readonly"|"edit", model?: string }]',
           },
-          role: { type: 'string', description: 'Optional shorthand single-subagent role label' },
-          task: { type: 'string', description: 'Optional shorthand single-subagent task description' },
-          mode: {
-            type: 'string',
-            enum: ['readonly', 'edit'],
-            description: 'Optional shorthand mode for single-subagent delegation (default "readonly")',
-          },
-          model: { type: 'string', description: 'Optional model override for single-subagent delegation' },
+          role: { type: 'string', description: 'Single-subagent shorthand role' },
+          task: { type: 'string', description: 'Single-subagent shorthand task' },
+          mode: { type: 'string', enum: ['readonly', 'edit'], description: 'Default "readonly"' },
+          model: { type: 'string', description: 'Optional model override' },
         },
         required: [],
       },
     },
   },
 ];
+
+export interface ActiveAgentToolsFilterOptions {
+  allowSubAgents?: boolean;
+  workspaceAccessDisabled?: boolean;
+  workspaceReadOnly?: boolean;
+  disableRunCommand?: boolean;
+  enableFindFiles?: boolean;
+  semanticSearchEnabled?: boolean;
+  webToolsEnabled?: boolean;
+  searchImagesEnabled?: boolean;
+  readImageEnabled?: boolean;
+  compactContextEnabled?: boolean;
+  memoryEnabled?: boolean;
+  routinesEnabled?: boolean;
+  hasEnabledSkills?: boolean;
+  skillsWriteEnabled?: boolean;
+}
+
+/**
+ * Shared filter returning the exact tool definitions sent to the model for a given
+ * configuration so both `runLiveOllamaAgentLoop` and the UI context budget meter agree.
+ */
+export function filterActiveAgentTools(options: ActiveAgentToolsFilterOptions) {
+  const {
+    allowSubAgents = false,
+    workspaceAccessDisabled = false,
+    workspaceReadOnly = false,
+    disableRunCommand = false,
+    enableFindFiles = false,
+    semanticSearchEnabled = false,
+    webToolsEnabled = false,
+    searchImagesEnabled = webToolsEnabled,
+    readImageEnabled = false,
+    compactContextEnabled = false,
+    memoryEnabled = false,
+    routinesEnabled = false,
+    hasEnabledSkills = false,
+    skillsWriteEnabled = false,
+  } = options;
+
+  return AGENT_TOOL_DEFINITIONS.filter((tool) => {
+    const fnName = tool.function.name;
+    if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
+    if (
+      workspaceAccessDisabled &&
+      (fnName === 'list_files' ||
+        fnName === 'find_files' ||
+        fnName === 'read_file' ||
+        fnName === 'read_artifact' ||
+        fnName === 'search_code' ||
+        fnName === 'semantic_search' ||
+        fnName === 'write_file' ||
+        fnName === 'patch_file' ||
+        fnName === 'patch_artifact' ||
+        fnName === 'delete_file' ||
+        fnName === 'run_command')
+    ) {
+      return false;
+    }
+    if (
+      workspaceReadOnly &&
+      (fnName === 'write_file' ||
+        fnName === 'patch_file' ||
+        fnName === 'patch_artifact' ||
+        fnName === 'delete_file' ||
+        fnName === 'run_command')
+    ) {
+      return false;
+    }
+    if (disableRunCommand && fnName === 'run_command') return false;
+    if (!enableFindFiles && fnName === 'find_files') return false;
+    if (!semanticSearchEnabled && fnName === 'semantic_search') return false;
+    if (!webToolsEnabled && (fnName === 'web_search' || fnName === 'fetch_url' || fnName === 'search_images')) {
+      return false;
+    }
+    if (fnName === 'search_images' && !searchImagesEnabled) return false;
+    if (fnName === 'read_image' && !readImageEnabled) return false;
+    if (!compactContextEnabled && fnName === 'compact_context') return false;
+    if (
+      !memoryEnabled &&
+      (fnName === 'memory_read' || fnName === 'memory_write' || fnName === 'memory_delete')
+    ) {
+      return false;
+    }
+    if (
+      !routinesEnabled &&
+      (fnName === 'routine_list' ||
+        fnName === 'routine_create' ||
+        fnName === 'routine_update' ||
+        fnName === 'routine_delete')
+    ) {
+      return false;
+    }
+    if (fnName === 'read_skill' && !hasEnabledSkills) return false;
+    if ((fnName === 'write_skill' || fnName === 'delete_skill') && !skillsWriteEnabled) {
+      return false;
+    }
+    return true;
+  });
+}
 
 export interface ParsedToolCall {
   name: string;
@@ -2264,69 +2218,21 @@ export async function runLiveOllamaAgentLoop(params: {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const activeTools = AGENT_TOOL_DEFINITIONS.filter((tool) => {
-      const fnName = tool.function.name;
-      if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
-      if (
-        workspaceAccessDisabled &&
-        (fnName === 'list_files' ||
-          fnName === 'find_files' ||
-          fnName === 'read_file' ||
-          fnName === 'read_artifact' ||
-          fnName === 'search_code' ||
-          fnName === 'semantic_search' ||
-          fnName === 'write_file' ||
-          fnName === 'patch_file' ||
-          fnName === 'patch_artifact' ||
-          fnName === 'delete_file' ||
-          fnName === 'run_command')
-      ) {
-        return false;
-      }
-      if (
-        effectiveReadOnly &&
-        (fnName === 'write_file' ||
-          fnName === 'patch_file' ||
-          fnName === 'patch_artifact' ||
-          fnName === 'delete_file' ||
-          fnName === 'run_command')
-      ) {
-        return false;
-      }
-      if (effectiveDisableRunCommand && fnName === 'run_command') return false;
-      if (!enableFindFiles && fnName === 'find_files') return false;
-      if (!semanticSearch && fnName === 'semantic_search') return false;
-      if (!webActions && (fnName === 'web_search' || fnName === 'fetch_url' || fnName === 'search_images')) {
-        return false;
-      }
-      if (fnName === 'search_images' && !webActions?.searchImages) return false;
-      if (fnName === 'read_image' && !canReadImage) return false;
-      if (!compactContext && fnName === 'compact_context') return false;
-      if (
-        !memoryActions &&
-        (fnName === 'memory_read' || fnName === 'memory_write' || fnName === 'memory_delete')
-      ) {
-        return false;
-      }
-      if (
-        !routineActions &&
-        (fnName === 'routine_list' ||
-          fnName === 'routine_create' ||
-          fnName === 'routine_update' ||
-          fnName === 'routine_delete')
-      ) {
-        return false;
-      }
-      if (
-        fnName === 'read_skill' &&
-        !(skillActions ? skillActions.list() : skills || []).some((s) => s.enabled)
-      ) {
-        return false;
-      }
-      if ((fnName === 'write_skill' || fnName === 'delete_skill') && !skillActions) {
-        return false;
-      }
-      return true;
+    const activeTools = filterActiveAgentTools({
+      allowSubAgents,
+      workspaceAccessDisabled,
+      workspaceReadOnly: effectiveReadOnly,
+      disableRunCommand: effectiveDisableRunCommand,
+      enableFindFiles,
+      semanticSearchEnabled: Boolean(semanticSearch),
+      webToolsEnabled: Boolean(webActions),
+      searchImagesEnabled: Boolean(webActions?.searchImages),
+      readImageEnabled: canReadImage,
+      compactContextEnabled: Boolean(compactContext),
+      memoryEnabled: Boolean(memoryActions),
+      routinesEnabled: Boolean(routineActions),
+      hasEnabledSkills: (skillActions ? skillActions.list() : skills || []).some((s) => s.enabled),
+      skillsWriteEnabled: Boolean(skillActions),
     });
     lastActiveTools = activeTools;
 
@@ -2771,6 +2677,7 @@ export async function runLiveOllamaAgentLoop(params: {
           continue;
         }
 
+        const batchStartedAt = Date.now();
         const subSummaries: SubAgentRunSummary[] = normalized.tasks.map((spec) => {
           const resolvedModel =
             spec.model ||
@@ -2785,9 +2692,31 @@ export async function runLiveOllamaAgentLoop(params: {
             model: resolvedModel,
             status: 'running',
             toolCount: 0,
+            startedAt: batchStartedAt,
+            steps: [],
+            modifiedFiles: [],
           };
         });
-        step.subAgents = subSummaries.map((s) => ({ ...s }));
+        const cloneSubToolSteps = (rawSteps: AgentToolStep[]): AgentToolStep[] =>
+          rawSteps.map((st) => ({
+            id: st.id,
+            name: st.name,
+            arguments: st.arguments ? { ...st.arguments } : {},
+            status: st.status,
+            durationMs: st.durationMs,
+            output:
+              typeof st.output === 'string' && st.output.length > 4000
+                ? `${st.output.slice(0, 4000)}\n... [truncated]`
+                : st.output,
+          }));
+        const snapshotSubAgents = () =>
+          subSummaries.map((s) => ({
+            ...s,
+            steps: s.steps ? s.steps.map((st) => ({ ...st })) : undefined,
+            toolSteps: s.toolSteps ? cloneSubToolSteps(s.toolSteps) : undefined,
+            modifiedFiles: s.modifiedFiles ? [...s.modifiedFiles] : undefined,
+          }));
+        step.subAgents = snapshotSubAgents();
         emitStepUpdate();
 
         await Promise.all(
@@ -2795,6 +2724,7 @@ export async function runLiveOllamaAgentLoop(params: {
             const subStart = performance.now();
             const subModel = subSummaries[idx].model || model;
             const subReadOnly = effectiveReadOnly || spec.mode === 'readonly';
+            const subModifiedFiles = new Set<string>();
             const subSettings: InferenceSettings = {
               ...settings,
               maxAgentSteps: Math.min(settings.maxAgentSteps || 4, SUBAGENT_DEFAULT_MAX_STEPS),
@@ -2828,12 +2758,25 @@ export async function runLiveOllamaAgentLoop(params: {
                   runCommandEnabled: !(effectiveDisableRunCommand || subReadOnly),
                 },
                 signal,
-                onUpdate: (_subText, subSteps) => {
+                onUpdate: (subText, subSteps, _subStats, subThinking) => {
+                  const trace = extractSubAgentTrace(subSteps);
                   subSummaries[idx].toolCount = subSteps.length;
-                  step.subAgents = subSummaries.map((s) => ({ ...s }));
+                  subSummaries[idx].activeTool = trace.activeTool;
+                  subSummaries[idx].steps = trace.steps;
+                  subSummaries[idx].toolSteps = cloneSubToolSteps(subSteps);
+                  if (subText) subSummaries[idx].fullText = subText;
+                  if (subThinking) {
+                    subSummaries[idx].thinking =
+                      subThinking.thinking || subSummaries[idx].thinking;
+                    subSummaries[idx].isThinking = Boolean(subThinking.isThinking);
+                  }
+                  subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
+                  step.subAgents = snapshotSubAgents();
                   emitStepUpdate();
                 },
                 onUpsertFile: (filePath, content, prev) => {
+                  subModifiedFiles.add(filePath);
+                  subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
                   localFiles[filePath] = {
                     path: filePath,
                     content,
@@ -2849,6 +2792,8 @@ export async function runLiveOllamaAgentLoop(params: {
                   onPatchArtifact?.(artId, patchedContent, meta);
                 },
                 onDeleteFile: (filePath) => {
+                  subModifiedFiles.add(filePath);
+                  subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
                   delete localFiles[filePath];
                   return onDeleteFile?.(filePath);
                 },
@@ -2863,26 +2808,47 @@ export async function runLiveOllamaAgentLoop(params: {
                 skills,
                 streamTurn,
               });
+              const finalTrace = extractSubAgentTrace(subResult.steps);
               subSummaries[idx].status = 'completed';
               subSummaries[idx].toolCount = subResult.steps.length;
+              subSummaries[idx].activeTool = undefined;
+              subSummaries[idx].isThinking = false;
+              if (subResult.thinking) subSummaries[idx].thinking = subResult.thinking;
+              subSummaries[idx].steps = finalTrace.steps;
+              subSummaries[idx].toolSteps = cloneSubToolSteps(subResult.steps);
+              subSummaries[idx].fullText = subResult.text;
+              subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
               subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
               subSummaries[idx].summary = summarizeSubAgentOutput(subResult.text);
             } catch (err) {
               subSummaries[idx].status = 'error';
+              subSummaries[idx].activeTool = undefined;
+              subSummaries[idx].isThinking = false;
+              subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
               subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
               subSummaries[idx].summary =
                 err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
             }
-            step.subAgents = subSummaries.map((s) => ({ ...s }));
+            step.subAgents = snapshotSubAgents();
             emitStepUpdate();
           })
         );
+
+        const conflicts = detectSubAgentFileConflicts(subSummaries);
+        if (conflicts.size > 0) {
+          for (const sub of subSummaries) {
+            const overlapping = (sub.modifiedFiles || []).filter((p) => conflicts.has(p));
+            if (overlapping.length > 0) {
+              sub.conflictWarning = `Parallel edit overlap on ${overlapping.join(', ')}`;
+            }
+          }
+        }
 
         const allErrored = subSummaries.every((s) => s.status === 'error');
         step.status = allErrored ? 'error' : 'completed';
         step.output = formatSubAgentBatchReport(subSummaries, normalized.cappedFrom);
         step.durationMs = Math.round(performance.now() - started);
-        step.subAgents = subSummaries.map((s) => ({ ...s }));
+        step.subAgents = snapshotSubAgents();
         emitStepUpdate();
 
         wireMessages.push({

@@ -25,11 +25,14 @@ import {
   resolveSafeWritePath,
 } from './workspacePaths';
 import {
+  ensureNodeSystemCaCertificates,
   fetchPublicUrlAsMarkdown,
   fetchPublicWebImage,
   searchWebFree,
   searchWebImagesFree,
 } from './webTools';
+
+ensureNodeSystemCaCertificates();
 import { compileLatexLocal } from './latexCompiler';
 import { extractPdfFromBase64 } from './documentExtractor';
 import {

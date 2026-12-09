@@ -103,6 +103,14 @@ export interface GenerationStats {
   durationMs?: number;
 }
 
+export interface SubAgentStepTrace {
+  id: string;
+  name: string;
+  target?: string;
+  status: 'pending' | 'awaiting_approval' | 'running' | 'completed' | 'rejected' | 'error';
+  durationMs?: number;
+}
+
 export interface SubAgentRunSummary {
   id: string;
   role: string;
@@ -112,6 +120,15 @@ export interface SubAgentRunSummary {
   status: 'running' | 'completed' | 'error';
   toolCount: number;
   durationMs?: number;
+  startedAt?: number;
+  activeTool?: string;
+  steps?: SubAgentStepTrace[];
+  toolSteps?: AgentToolStep[];
+  thinking?: string;
+  isThinking?: boolean;
+  fullText?: string;
+  modifiedFiles?: string[];
+  conflictWarning?: string;
   summary?: string;
 }
 
