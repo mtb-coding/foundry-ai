@@ -141,6 +141,29 @@ export function normalizeSafeOllamaBase(rawUrl: string | undefined, defaultUrl =
   }
 }
 
+export function normalizeSafeOpenAiBase(
+  rawUrl: string | undefined,
+  defaultUrl = 'http://127.0.0.1:1234/v1'
+): string | null {
+  const candidate = (rawUrl || defaultUrl).trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    if (isBlockedOllamaHost(parsed.hostname)) {
+      return null;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
 export function parseHostHeader(
   hostHeader: string | undefined
 ): { hostname: string; port: string | null } | null {

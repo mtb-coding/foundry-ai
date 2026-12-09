@@ -21,10 +21,13 @@ import re
 import secrets
 import shutil
 import socket
+import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -214,6 +217,396 @@ def normalize_ollama_base(raw_url: str | None) -> str | None:
         return f"{parsed.scheme}://{parsed.netloc}"
     except Exception:
         return None
+
+
+def normalize_openai_base(raw_url: str | None, default_url: str = "http://127.0.0.1:1234/v1") -> str | None:
+    candidate = (raw_url or default_url).strip().rstrip("/")
+    try:
+        parsed = urllib.parse.urlparse(candidate)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return None
+        if parsed.username or parsed.password:
+            return None
+        if _is_blocked_ollama_host(parsed.hostname or ""):
+            return None
+        clean_path = (parsed.path or "").rstrip("/")
+        return f"{parsed.scheme}://{parsed.netloc}{clean_path}"
+    except Exception:
+        return None
+
+
+def _build_history_snippet(content: str, query: str, max_len: int = 180) -> str:
+    clean = re.sub(r"\s+", " ", content or "").strip()
+    if len(clean) <= max_len:
+        return clean
+    lower = clean.lower()
+    terms = [t for t in query.lower().split() if len(t) >= 2]
+    idx = -1
+    for t in terms:
+        pos = lower.find(t)
+        if pos != -1 and (idx == -1 or pos < idx):
+            idx = pos
+    if idx == -1:
+        return clean[: max_len - 1] + "…"
+    start = max(0, idx - 50)
+    end = min(len(clean), start + max_len)
+    return ("…" if start > 0 else "") + clean[start:end] + ("…" if end < len(clean) else "")
+
+
+class FoundrySqliteStore:
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        target = str(db_path) if db_path else str(ROOT_DIR / ".foundry" / "foundry.db")
+        self.db_path = target
+        self._lock = threading.Lock()
+        self.fts_available = False
+        if target != ":memory:":
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(target, check_same_thread=False)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.executescript(
+                """
+                PRAGMA journal_mode = WAL;
+                PRAGMA synchronous = NORMAL;
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    project_id TEXT,
+                    data_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS workspace_files (
+                    session_id TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    language TEXT NOT NULL DEFAULT 'plaintext',
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    content TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (session_id, path)
+                );
+                CREATE TABLE IF NOT EXISTS checkpoints (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL DEFAULT 0,
+                    data_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS routines (
+                    id TEXT PRIMARY KEY,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    next_run_at INTEGER NOT NULL DEFAULT 0,
+                    data_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS routine_runs (
+                    id TEXT PRIMARY KEY,
+                    routine_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    finished_at INTEGER,
+                    data_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS kv_store (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS messages_index (
+                    session_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    session_title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (session_id, message_id)
+                );
+                """
+            )
+            try:
+                cur.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                        session_id UNINDEXED,
+                        message_id UNINDEXED,
+                        role UNINDEXED,
+                        timestamp UNINDEXED,
+                        session_title,
+                        content
+                    )
+                    """
+                )
+                self.fts_available = True
+            except Exception:
+                self.fts_available = False
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def get_kv(self, key: str):
+        with self._lock:
+            row = self._conn.execute("SELECT value_json FROM kv_store WHERE key = ?", (key,)).fetchone()
+            if not row:
+                return None
+            try:
+                return json.loads(row[0])
+            except Exception:
+                return None
+
+    def save_kv(self, key: str, value) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO kv_store (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (key, json.dumps(value), int(time.time() * 1000)),
+            )
+            self._conn.commit()
+
+    def get_all_kv(self) -> dict:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value_json FROM kv_store").fetchall()
+            out = {}
+            for k, v in rows:
+                try:
+                    out[k] = json.loads(v)
+                except Exception:
+                    pass
+            return out
+
+    def get_sessions(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT data_json FROM sessions ORDER BY updated_at DESC").fetchall()
+            out = []
+            for (raw,) in rows:
+                try:
+                    out.append(json.loads(raw))
+                except Exception:
+                    pass
+            return out
+
+    def save_sessions(self, sessions: list[dict]) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            incoming_ids: set[str] = set()
+            for s in sessions:
+                if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not s["id"]:
+                    continue
+                sid = s["id"]
+                incoming_ids.add(sid)
+                title = str(s.get("title") or "Untitled")
+                updated_at = int(s.get("updatedAt") or int(time.time() * 1000))
+                project_id = s.get("projectId") if isinstance(s.get("projectId"), str) else None
+                cur.execute(
+                    """
+                    INSERT INTO sessions (id, title, updated_at, project_id, data_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        updated_at = excluded.updated_at,
+                        project_id = excluded.project_id,
+                        data_json = excluded.data_json
+                    """,
+                    (sid, title, updated_at, project_id, json.dumps(s)),
+                )
+                cur.execute("DELETE FROM workspace_files WHERE session_id = ?", (sid,))
+                ws_files = s.get("files") or s.get("workspaceFiles")
+                if isinstance(ws_files, dict):
+                    for fpath, fobj in ws_files.items():
+                        if not isinstance(fobj, dict):
+                            continue
+                        cur.execute(
+                            """
+                            INSERT OR REPLACE INTO workspace_files (session_id, path, language, updated_at, content)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (
+                                sid,
+                                str(fpath),
+                                str(fobj.get("language") or "plaintext"),
+                                int(fobj.get("updatedAt") or updated_at),
+                                str(fobj.get("content") or ""),
+                            ),
+                        )
+                cur.execute("DELETE FROM checkpoints WHERE session_id = ?", (sid,))
+                cps = s.get("checkpoints")
+                if isinstance(cps, list):
+                    for cp in cps:
+                        if not isinstance(cp, dict) or not isinstance(cp.get("id"), str):
+                            continue
+                        cur.execute(
+                            """
+                            INSERT OR REPLACE INTO checkpoints (id, session_id, label, created_at, data_json)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (
+                                cp["id"],
+                                sid,
+                                str(cp.get("label") or ""),
+                                int(cp.get("createdAt") or updated_at),
+                                json.dumps(cp),
+                            ),
+                        )
+                cur.execute("DELETE FROM messages_index WHERE session_id = ?", (sid,))
+                if self.fts_available:
+                    cur.execute("DELETE FROM messages_fts WHERE session_id = ?", (sid,))
+                msgs = s.get("messages")
+                if isinstance(msgs, list):
+                    for msg in msgs:
+                        if not isinstance(msg, dict) or not isinstance(msg.get("content"), str):
+                            continue
+                        content = msg["content"]
+                        if not content.strip():
+                            continue
+                        ts = int(msg.get("createdAt") or msg.get("timestamp") or updated_at)
+                        mid = str(msg.get("id") or f"{sid}-{ts}")
+                        role = str(msg.get("role") or "user")
+                        cur.execute(
+                            """
+                            INSERT OR REPLACE INTO messages_index (session_id, message_id, role, session_title, content, timestamp)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (sid, mid, role, title, content, ts),
+                        )
+                        if self.fts_available:
+                            cur.execute(
+                                """
+                                INSERT INTO messages_fts (session_id, message_id, role, timestamp, session_title, content)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                """,
+                                (sid, mid, role, str(ts), title, content),
+                            )
+            existing = [row[0] for row in cur.execute("SELECT id FROM sessions").fetchall()]
+            for old_id in existing:
+                if old_id not in incoming_ids:
+                    cur.execute("DELETE FROM sessions WHERE id = ?", (old_id,))
+                    cur.execute("DELETE FROM workspace_files WHERE session_id = ?", (old_id,))
+                    cur.execute("DELETE FROM checkpoints WHERE session_id = ?", (old_id,))
+                    cur.execute("DELETE FROM messages_index WHERE session_id = ?", (old_id,))
+                    if self.fts_available:
+                        cur.execute("DELETE FROM messages_fts WHERE session_id = ?", (old_id,))
+            self._conn.commit()
+
+    def get_routines(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT data_json FROM routines ORDER BY next_run_at ASC").fetchall()
+            out = []
+            for (raw,) in rows:
+                try:
+                    out.append(json.loads(raw))
+                except Exception:
+                    pass
+            return out
+
+    def save_routines(self, routines: list[dict]) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            incoming_ids: set[str] = set()
+            for r in routines:
+                if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"]:
+                    continue
+                rid = r["id"]
+                incoming_ids.add(rid)
+                cur.execute(
+                    """
+                    INSERT INTO routines (id, enabled, next_run_at, data_json)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        enabled = excluded.enabled,
+                        next_run_at = excluded.next_run_at,
+                        data_json = excluded.data_json
+                    """,
+                    (rid, 1 if r.get("enabled") else 0, int(r.get("nextRunAt") or 0), json.dumps(r)),
+                )
+            existing = [row[0] for row in cur.execute("SELECT id FROM routines").fetchall()]
+            for old_id in existing:
+                if old_id not in incoming_ids:
+                    cur.execute("DELETE FROM routines WHERE id = ?", (old_id,))
+            self._conn.commit()
+
+    def search_history(self, raw_query: str, limit: int = 25) -> list[dict]:
+        query = (raw_query or "").strip()
+        if not query:
+            return []
+        safe_limit = max(1, min(100, int(limit or 25)))
+        with self._lock:
+            if self.fts_available:
+                tokens = [re.sub(r'["\'*^()]', "", t).strip() for t in query.split()]
+                tokens = [t for t in tokens if t]
+                if tokens:
+                    match_expr = " AND ".join(f'"{t}"*' for t in tokens)
+                    try:
+                        rows = self._conn.execute(
+                            """
+                            SELECT session_id, message_id, role, timestamp, session_title, content
+                            FROM messages_fts
+                            WHERE messages_fts MATCH ?
+                            ORDER BY bm25(messages_fts), CAST(timestamp AS INTEGER) DESC
+                            LIMIT ?
+                            """,
+                            (match_expr, safe_limit),
+                        ).fetchall()
+                        return [
+                            {
+                                "sessionId": r[0],
+                                "messageId": r[1],
+                                "role": r[2],
+                                "timestamp": int(r[3] or 0),
+                                "sessionTitle": r[4],
+                                "snippet": _build_history_snippet(r[5], query),
+                            }
+                            for r in rows
+                        ]
+                    except Exception:
+                        pass
+            like_pat = f"%{query.lower()}%"
+            rows = self._conn.execute(
+                """
+                SELECT session_id, message_id, role, timestamp, session_title, content
+                FROM messages_index
+                WHERE LOWER(content) LIKE ? OR LOWER(session_title) LIKE ?
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (like_pat, like_pat, safe_limit),
+            ).fetchall()
+            return [
+                {
+                    "sessionId": r[0],
+                    "messageId": r[1],
+                    "role": r[2],
+                    "timestamp": int(r[3] or 0),
+                    "sessionTitle": r[4],
+                    "snippet": _build_history_snippet(r[5], query),
+                }
+                for r in rows
+            ]
+
+    def get_full_state(self) -> dict:
+        return {
+            "engine": "sqlite",
+            "ftsEnabled": self.fts_available,
+            "sessions": self.get_sessions(),
+            "routines": self.get_routines(),
+            "kv": self.get_all_kv(),
+        }
+
+
+_SQLITE_STORE: FoundrySqliteStore | None = None
+_SQLITE_STORE_LOCK = threading.Lock()
+
+
+def get_sqlite_store() -> FoundrySqliteStore:
+    global _SQLITE_STORE
+    with _SQLITE_STORE_LOCK:
+        if _SQLITE_STORE is None:
+            _SQLITE_STORE = FoundrySqliteStore(os.environ.get("FOUNDRY_DB_PATH"))
+        return _SQLITE_STORE
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -907,6 +1300,102 @@ def html_to_clean_markdown(raw_html: str, source_url: str | None = None) -> tupl
     return title, markdown
 
 
+_SSL_CONTEXT_LOCK = threading.Lock()
+_CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def _get_public_ssl_context() -> ssl.SSLContext:
+    """Builds a hardened TLS context with OS root store support (including Windows cert stores and certifi if present)."""
+    global _CACHED_SSL_CONTEXT
+    if _CACHED_SSL_CONTEXT is not None:
+        return _CACHED_SSL_CONTEXT
+    with _SSL_CONTEXT_LOCK:
+        if _CACHED_SSL_CONTEXT is not None:
+            return _CACHED_SSL_CONTEXT
+        ctx = ssl.create_default_context()
+        try:
+            ctx.load_default_certs(ssl.Purpose.SERVER_AUTH)
+        except Exception:
+            pass
+        # On Windows, explicitly pull ROOT & CA certificate stores so corporate/updated roots work reliably.
+        if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
+            for store_name in ("ROOT", "CA"):
+                try:
+                    der_blobs = [
+                        cert_bytes
+                        for cert_bytes, encoding, trust in ssl.enum_certificates(store_name)
+                        if encoding == "x509_asn" and (trust is True or "1.3.6.1.5.5.7.3.1" in trust)
+                    ]
+                    if der_blobs:
+                        pem_bundle = "\n".join(ssl.DER_cert_to_PEM_cert(b) for b in der_blobs)
+                        ctx.load_verify_locations(cadata=pem_bundle)
+                except Exception:
+                    pass
+        # Optional certifi CA bundle if installed in the user's Python environment.
+        try:
+            import certifi  # type: ignore[import-not-found]
+            ca_file = certifi.where()
+            if ca_file and os.path.isfile(ca_file):
+                ctx.load_verify_locations(cafile=ca_file)
+        except Exception:
+            pass
+        for env_var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+            env_ca = os.environ.get(env_var, "").strip()
+            if env_ca and os.path.isfile(env_ca):
+                try:
+                    ctx.load_verify_locations(cafile=env_ca)
+                except Exception:
+                    pass
+        _CACHED_SSL_CONTEXT = ctx
+        return ctx
+
+
+def _format_tls_or_network_error(err: Exception, fallback: str = "Network request failed.") -> tuple[str, bool, bool]:
+    """Returns (clean_message, is_tls_error, is_retryable)."""
+    inner = getattr(err, "reason", None)
+    text = f"{inner or ''} {err}".strip()
+    is_ssl = isinstance(err, ssl.SSLError) or isinstance(inner, ssl.SSLError) or bool(
+        re.search(r"certificate|ssl:|tls|x509|verify failed", text, re.I)
+    )
+    is_transient_eof = isinstance(err, (ssl.SSLEOFError, ConnectionResetError, TimeoutError, socket.timeout)) or isinstance(
+        inner, (ssl.SSLEOFError, ConnectionResetError, TimeoutError, socket.timeout)
+    ) or bool(re.search(r"unexpected eof|eof occurred|timed out|connection reset", text, re.I))
+    if is_ssl:
+        short_reason = re.sub(r"\s*\(_ssl\.c:\d+\)", "", str(inner or err)).strip()
+        if len(short_reason) > 160:
+            short_reason = short_reason[:157] + "..."
+        return (
+            f"TLS/SSL certificate error ({short_reason}). Verify system root certificates or set SSL_CERT_FILE.",
+            True,
+            is_transient_eof,
+        )
+    if isinstance(err, (TimeoutError, socket.timeout)) or isinstance(inner, (TimeoutError, socket.timeout)):
+        return ("Request timed out.", False, True)
+    clean = str(inner or err).strip()
+    return (clean or fallback, False, is_transient_eof)
+
+
+def _open_public_request(req: urllib.request.Request, timeout: float, opener: urllib.request.OpenerDirector | None = None):
+    """Opens a public HTTPS/HTTP request with the hardened SSL context and 1 retry on transient TLS/socket resets."""
+    ctx = _get_public_ssl_context()
+    last_err: Exception | None = None
+    for attempt in range(2):
+        try:
+            if opener is not None:
+                return opener.open(req, timeout=timeout)
+            return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        except urllib.error.HTTPError:
+            raise
+        except Exception as err:
+            last_err = err
+            _msg, _is_tls, retryable = _format_tls_or_network_error(err)
+            if attempt == 0 and retryable:
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -915,7 +1404,10 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
     limit = max(500, min(30000, int(max_chars or 14000)))
     current_url = (raw_url or "").strip()
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = urllib.request.build_opener(
+        _NoRedirectHandler(),
+        urllib.request.HTTPSHandler(context=_get_public_ssl_context()),
+    )
 
     for _ in range(WEB_MAX_REDIRECTS + 1):
         ok, validated_or_err = validate_public_fetch_url(current_url)
@@ -931,7 +1423,7 @@ def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
             method="GET",
         )
         try:
-            with opener.open(req, timeout=10.0) as res:
+            with _open_public_request(req, timeout=10.0, opener=opener) as res:
                 content_type = (res.headers.get("Content-Type") or "text/plain").lower()
                 mime_type = content_type.split(";")[0].strip()
 
@@ -1003,7 +1495,8 @@ def fetch_public_url_as_markdown(raw_url: str, max_chars: int = 14000) -> dict:
                 "error": f"Remote server returned HTTP {err.code}.",
             }
         except Exception as err:
-            return {"ok": False, "url": raw_url, "error": str(err) or "Failed to fetch URL."}
+            clean_msg, _is_tls, _retryable = _format_tls_or_network_error(err, "Failed to fetch URL.")
+            return {"ok": False, "url": raw_url, "error": clean_msg}
 
     return {"ok": False, "url": raw_url, "error": "Too many redirects."}
 
@@ -1140,7 +1633,7 @@ def _fetch_api_json(url: str, timeout: float = 5.5) -> tuple[bool, object]:
                 "Accept": "application/json",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as res:
+        with _open_public_request(req, timeout=timeout) as res:
             if res.status != 200:
                 return False, None
             raw = res.read(WEB_MAX_BYTES)
@@ -1467,7 +1960,7 @@ def _search_google_news_rss(query: str, limit: int, recency: str | None) -> tupl
                 "Accept-Language": "en-US,en;q=0.9",
             },
         )
-        with urllib.request.urlopen(req, timeout=6.5) as res:
+        with _open_public_request(req, timeout=6.5) as res:
             if res.status != 200:
                 return ("google-news", False, [])
             raw_xml = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
@@ -1476,10 +1969,11 @@ def _search_google_news_rss(query: str, limit: int, recency: str | None) -> tupl
         return ("google-news", False, [])
 
 
-def _search_ddg_html(encoded: str, limit: int, recency: str | None) -> tuple[str, list[dict]] | None:
+def _search_ddg_html(encoded: str, limit: int, recency: str | None) -> tuple[str, list[dict], str | None] | None:
     df_code = _DDG_RECENCY_MAP.get(recency or "")
     df_param = f"&df={df_code}" if df_code else ""
     ddg_challenged = False
+    last_tls_error: str | None = None
     for provider, url, timeout in (
         ("duckduckgo-html", f"https://html.duckduckgo.com/html/?q={encoded}{df_param}", 6.5),
         ("duckduckgo-lite", f"https://lite.duckduckgo.com/lite/?q={encoded}{df_param}", 4.5),
@@ -1495,7 +1989,7 @@ def _search_ddg_html(encoded: str, limit: int, recency: str | None) -> tuple[str
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
-            with urllib.request.urlopen(req, timeout=timeout) as res:
+            with _open_public_request(req, timeout=timeout) as res:
                 if res.status == 202:
                     ddg_challenged = True
                     break
@@ -1503,10 +1997,13 @@ def _search_ddg_html(encoded: str, limit: int, recency: str | None) -> tuple[str
                     raw_html = res.read(WEB_MAX_BYTES).decode("utf-8", errors="replace")
                     parsed = parse_duckduckgo_html_results(raw_html, limit)
                     if parsed:
-                        return (provider, parsed)
-        except Exception:
+                        return (provider, parsed, None)
+        except Exception as err:
+            msg, is_tls, _retry = _format_tls_or_network_error(err)
+            if is_tls:
+                last_tls_error = msg
             continue
-    return None
+    return ("duckduckgo-html", [], last_tls_error) if last_tls_error else None
 
 
 def search_web_free(
@@ -1523,6 +2020,7 @@ def search_web_free(
     encoded = urllib.parse.quote_plus(query)
     news_mode = topic == "news" or is_news_like_query(query)
     effective_recency = recency if recency in _DDG_RECENCY_MAP else ("week" if news_mode else None)
+    tls_error_msg: str | None = None
 
     if news_mode:
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -1530,14 +2028,18 @@ def search_web_free(
             ddg_future = executor.submit(_search_ddg_html, encoded, min(limit, 4), effective_recency)
             news_name, _news_ok, news_items = news_future.result()
             ddg_match = ddg_future.result()
+        if ddg_match and ddg_match[2]:
+            tls_error_msg = ddg_match[2]
         news_buckets: list[tuple[str, list[dict]]] = [(news_name, news_items)]
         if ddg_match and ddg_match[1]:
-            news_buckets.append(ddg_match)
+            news_buckets.append((ddg_match[0], ddg_match[1]))
         results, providers = interleave_search_results(news_buckets, limit)
         if results:
             return {"ok": True, "query": query, "provider": "+".join(providers), "results": results}
 
     ddg_result = _search_ddg_html(encoded, limit, effective_recency)
+    if ddg_result and ddg_result[2]:
+        tls_error_msg = ddg_result[2]
     if ddg_result and ddg_result[1]:
         return {"ok": True, "query": query, "provider": ddg_result[0], "results": ddg_result[1]}
 
@@ -1566,14 +2068,17 @@ def search_web_free(
         "ok": False,
         "query": query,
         "results": [],
-        "error": "Search providers are unreachable offline or temporarily unavailable.",
+        "error": tls_error_msg or "Search providers are unreachable offline or temporarily unavailable.",
     }
 
 
 def fetch_public_web_image(raw_url: str, max_bytes: int = WEB_IMAGE_MAX_BYTES) -> dict:
     limit = max(64 * 1024, min(WEB_IMAGE_MAX_BYTES, int(max_bytes or WEB_IMAGE_MAX_BYTES)))
     current_url = (raw_url or "").strip()
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+    opener = urllib.request.build_opener(
+        _NoRedirectHandler(),
+        urllib.request.HTTPSHandler(context=_get_public_ssl_context()),
+    )
 
     for _ in range(WEB_MAX_REDIRECTS + 1):
         ok, validated_or_err = validate_public_fetch_url(current_url)
@@ -1629,7 +2134,8 @@ def fetch_public_web_image(raw_url: str, max_bytes: int = WEB_IMAGE_MAX_BYTES) -
                 continue
             return {"ok": False, "status": 502, "error": f"Image server returned HTTP {err.code}."}
         except Exception as err:
-            return {"ok": False, "status": 502, "error": str(err) or "Failed to fetch web image."}
+            clean_msg, _is_tls, _retryable = _format_tls_or_network_error(err, "Failed to fetch web image.")
+            return {"ok": False, "status": 502, "error": clean_msg}
 
     return {"ok": False, "status": 502, "error": "Too many redirects."}
 
@@ -1700,7 +2206,7 @@ def _search_bing_images(encoded: str, limit: int) -> tuple[str, bool, list[dict]
                     "Accept-Language": "en-US,en;q=0.9",
                 },
             )
-            with urllib.request.urlopen(req, timeout=6.5) as res:
+            with _open_public_request(req, timeout=6.5) as res:
                 if res.status != 200:
                     continue
                 any_ok = True
@@ -2170,6 +2676,14 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_ollama_health()
         elif parsed.path == "/api/ollama/ps":
             self._handle_ollama_ps()
+        elif parsed.path == "/api/openai/models":
+            self._handle_openai_models()
+        elif parsed.path == "/api/storage/state":
+            self._handle_storage_state()
+        elif parsed.path == "/api/storage/routines":
+            self._handle_storage_get_routines()
+        elif parsed.path == "/api/storage/search":
+            self._handle_storage_search(parsed.query)
         else:
             self._serve_static(parsed.path)
 
@@ -2191,6 +2705,17 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_ollama_stream("/api/chat")
         elif parsed.path == "/api/ollama/pull":
             self._handle_ollama_stream("/api/pull")
+        elif parsed.path == "/api/openai/chat":
+            self._handle_openai_chat()
+        elif parsed.path == "/api/storage/sessions":
+            self._handle_storage_save_sessions()
+        elif parsed.path == "/api/storage/routines":
+            self._handle_storage_save_routines()
+        elif parsed.path == "/api/storage/migrate":
+            self._handle_storage_migrate()
+        elif parsed.path.startswith("/api/storage/kv/"):
+            key = urllib.parse.unquote(parsed.path[len("/api/storage/kv/") :])
+            self._handle_storage_save_kv(key)
         elif parsed.path == "/api/workspace/bind":
             self._handle_workspace_bind()
         elif parsed.path == "/api/workspace/write":
@@ -2570,6 +3095,171 @@ class FoundryHandler(BaseHTTPRequestHandler):
             return
         result = compile_latex_local(source)
         self._send_json(HTTPStatus.OK, result)
+
+    def _get_openai_base(self) -> str | None:
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw = self.headers.get("x-openai-url") or (qs.get("url", [None])[0])
+        return normalize_openai_base(raw)
+
+    def _handle_openai_models(self) -> None:
+        base = self._get_openai_base()
+        if not base:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid OpenAI-compatible URL."})
+            return
+        headers = {"Accept": "application/json"}
+        api_key = (self.headers.get("x-provider-key") or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(f"{base}/models", headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=5.0, context=_get_public_ssl_context()) as res:
+                raw = res.read()
+                self.send_response(res.status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+        except urllib.error.HTTPError as err:
+            err_body = err.read().decode("utf-8", errors="replace") if err.fp else f"HTTP {err.code}"
+            self._send_json(err.code, {"ok": False, "error": err_body})
+        except Exception as err:
+            err_msg, _, _ = _format_tls_or_network_error(err, base)
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": err_msg})
+
+    def _handle_openai_chat(self) -> None:
+        base = self._get_openai_base()
+        if not base:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid OpenAI-compatible URL."})
+            return
+        raw_body = self._read_raw_body()
+        if raw_body is None:
+            return
+        headers = {"Content-Type": "application/json"}
+        api_key = (self.headers.get("x-provider-key") or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        is_stream = False
+        try:
+            parsed_body = json.loads(raw_body.decode("utf-8"))
+            is_stream = bool(parsed_body.get("stream"))
+        except Exception:
+            is_stream = False
+        req = urllib.request.Request(f"{base}/chat/completions", data=raw_body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=600.0, context=_get_public_ssl_context()) as res:
+                if not is_stream:
+                    body = res.read()
+                    self.send_response(res.status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-transform")
+                self.end_headers()
+                while True:
+                    chunk = res.read(4096)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+        except urllib.error.HTTPError as err:
+            err_body = err.read().decode("utf-8", errors="replace") if err.fp else f"HTTP {err.code}"
+            self._send_json(err.code, {"error": err_body})
+        except Exception as err:
+            err_msg, _, _ = _format_tls_or_network_error(err, base)
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": err_msg})
+
+    def _handle_storage_state(self) -> None:
+        try:
+            state = get_sqlite_store().get_full_state()
+            self._send_json(HTTPStatus.OK, {"ok": True, **state})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+
+    def _handle_storage_save_sessions(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        sessions = data.get("sessions")
+        if not isinstance(sessions, list):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "sessions array is required."})
+            return
+        try:
+            get_sqlite_store().save_sessions(sessions)
+            self._send_json(HTTPStatus.OK, {"ok": True, "count": len(sessions)})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+
+    def _handle_storage_save_routines(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        routines = data.get("routines")
+        if not isinstance(routines, list):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "routines array is required."})
+            return
+        try:
+            get_sqlite_store().save_routines(routines)
+            self._send_json(HTTPStatus.OK, {"ok": True, "count": len(routines)})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+
+    def _handle_storage_get_routines(self) -> None:
+        try:
+            self._send_json(HTTPStatus.OK, {"ok": True, "routines": get_sqlite_store().get_routines()})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+
+    def _handle_storage_save_kv(self, key: str) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        if not key.strip():
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Key is required."})
+            return
+        try:
+            get_sqlite_store().save_kv(key, data.get("value"))
+            self._send_json(HTTPStatus.OK, {"ok": True, "key": key})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+
+    def _handle_storage_migrate(self) -> None:
+        data = self._read_json_body()
+        if data is None:
+            return
+        store = get_sqlite_store()
+        try:
+            sessions = data.get("sessions")
+            routines = data.get("routines")
+            kv = data.get("kv")
+            if isinstance(sessions, list) and len(store.get_sessions()) == 0:
+                store.save_sessions(sessions)
+            if isinstance(routines, list) and len(store.get_routines()) == 0:
+                store.save_routines(routines)
+            if isinstance(kv, dict):
+                for k, v in kv.items():
+                    if store.get_kv(str(k)) is None:
+                        store.save_kv(str(k), v)
+            self._send_json(HTTPStatus.OK, {"ok": True, **store.get_full_state()})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err)})
+
+    def _handle_storage_search(self, query_string: str) -> None:
+        qs = urllib.parse.parse_qs(query_string)
+        q = (qs.get("q", [""])[0] or "").strip()
+        try:
+            limit = int(qs.get("limit", ["25"])[0])
+        except Exception:
+            limit = 25
+        try:
+            hits = get_sqlite_store().search_history(q, limit)
+            self._send_json(HTTPStatus.OK, {"ok": True, "query": q, "hits": hits})
+        except Exception as err:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(err), "hits": []})
 
     def _serve_static(self, req_path: str) -> None:
         if not DIST_DIR.exists():

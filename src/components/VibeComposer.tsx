@@ -8,9 +8,11 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Command,
   FileText,
   FolderUp,
+  Gauge,
   Globe,
   Image as ImageIcon,
   ListPlus,
@@ -35,6 +37,7 @@ import type {
   WorkspaceFile,
 } from '../types/harness';
 import type { QueuedPrompt } from '../utils/promptQueue';
+import type { ContextBudgetSnapshot } from '../utils/contextBudget';
 import { estimateTokens } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 
@@ -61,6 +64,9 @@ interface VibeComposerProps {
   demoMode: boolean;
   agentMode: boolean;
   onToggleAgentMode: () => void;
+  planMode?: boolean;
+  onTogglePlanMode?: () => void;
+  contextBudget?: ContextBudgetSnapshot | null;
   thinkingSupported: boolean;
   thinkEnabled: boolean;
   onToggleThinkEnabled: () => void;
@@ -117,6 +123,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   demoMode,
   agentMode,
   onToggleAgentMode,
+  planMode = false,
+  onTogglePlanMode,
+  contextBudget = null,
   thinkingSupported,
   thinkEnabled,
   onToggleThinkEnabled,
@@ -148,6 +157,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [budgetMenuOpen, setBudgetMenuOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [dictationInterim, setDictationInterim] = useState('');
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -155,6 +165,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const budgetMenuRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<{
     stop: () => void;
     abort?: () => void;
@@ -300,6 +311,24 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       document.removeEventListener('keydown', handleKey);
     };
   }, [profileMenuOpen]);
+
+  useEffect(() => {
+    if (!budgetMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (budgetMenuRef.current && !budgetMenuRef.current.contains(e.target as Node)) {
+        setBudgetMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBudgetMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [budgetMenuOpen]);
 
   // @file or @url mention autocomplete detection
   const rawMention = useMemo(() => {
@@ -1034,6 +1063,28 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               <span className="hidden sm:inline">Agent</span>
             </button>
 
+            {onTogglePlanMode && (
+              <button
+                type="button"
+                data-testid="composer-plan-mode-toggle"
+                onClick={onTogglePlanMode}
+                aria-pressed={planMode}
+                title={
+                  planMode
+                    ? 'Plan Mode ON — read-only exploration producing an editable plan for approval'
+                    : 'Plan Mode OFF — click to explore read-only and review a plan before executing'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
+                  planMode
+                    ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Plan</span>
+              </button>
+            )}
+
             {agentMode && onToggleAutoVerify && (
               <button
                 type="button"
@@ -1180,11 +1231,78 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               </button>
             )}
 
-            {promptTokenCount > 0 && (
+            {contextBudget ? (
+              <div ref={budgetMenuRef} className="relative hidden sm:block">
+                <button
+                  type="button"
+                  data-testid="context-budget-btn"
+                  onClick={() => setBudgetMenuOpen((v) => !v)}
+                  aria-expanded={budgetMenuOpen}
+                  title="Inspect per-category context window budget"
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-mono tabular-nums transition-colors ${
+                    contextBudget.status === 'critical'
+                      ? 'bg-red-500/12 text-red-600 dark:text-red-400'
+                      : contextBudget.status === 'warning'
+                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                      : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Gauge className="w-3 h-3 shrink-0" />
+                  <span>{contextBudget.percentUsed}%</span>
+                </button>
+                {budgetMenuOpen && (
+                  <div
+                    data-testid="context-budget-popover"
+                    className="absolute bottom-full right-0 mb-2 w-72 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-3.5 z-40 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                        Context Budget
+                      </span>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {contextBudget.totalUsed.toLocaleString()} / {contextBudget.numCtx.toLocaleString()} tok
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-white/[0.08] overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${
+                          contextBudget.status === 'critical'
+                            ? 'bg-red-500'
+                            : contextBudget.status === 'warning'
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${Math.min(100, contextBudget.percentUsed)}%` }}
+                      />
+                    </div>
+                    <div className="space-y-1 text-[11px] font-mono">
+                      {[
+                        ['System Prompt', contextBudget.categories.system],
+                        ['Tool Schemas', contextBudget.categories.tools],
+                        ['Memory & Skills', contextBudget.categories.memoryAndSkills],
+                        ['Chat History', contextBudget.categories.history],
+                        ['Attachments', contextBudget.categories.attachments],
+                        ['Tool Outputs', contextBudget.categories.toolOutputs],
+                        ...(promptTokenCount > 0 ? [['Draft Input', promptTokenCount]] : []),
+                      ].map(([label, val]) => (
+                        <div key={String(label)} className="flex items-center justify-between text-zinc-600 dark:text-zinc-300">
+                          <span className="text-zinc-500 dark:text-zinc-400">{label}</span>
+                          <span className="tabular-nums">{Number(val).toLocaleString()} tok</span>
+                        </div>
+                      ))}
+                      <div className="pt-1.5 mt-1 border-t border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between text-zinc-700 dark:text-zinc-200 font-semibold">
+                        <span>Remaining</span>
+                        <span className="tabular-nums">{contextBudget.remaining.toLocaleString()} tok</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : promptTokenCount > 0 ? (
               <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums hidden 2xl:inline whitespace-nowrap">
                 {demoMode ? 'Demo · ' : ''}{promptTokenCount}/{Math.round(numCtx / 1024)}K
               </span>
-            )}
+            ) : null}
 
             {isStreaming ? (
               <div className="flex items-center gap-1.5 shrink-0">

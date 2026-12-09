@@ -34,6 +34,12 @@ import {
   FOLLOW_UPS_SYSTEM_PROMPT,
   parseFollowUpSuggestions,
 } from './followUps';
+import {
+  checkOpenAiHealth,
+  completeOpenAiChat,
+  streamOpenAiWireTurn,
+} from './openaiClient';
+import { resolveRoutedModel } from './modelRouting';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -114,6 +120,8 @@ export interface StreamThinkingMeta {
   thinking?: string;
   isThinking: boolean;
   toolCalls?: NativeToolCall[];
+  /** True when tokens stopped arriving mid-stream while Ollama buffers a native tool call. */
+  bufferingToolCall?: boolean;
 }
 
 const thinkingSupportCache = new Map<string, boolean>();
@@ -237,8 +245,15 @@ export async function resolveModelCapabilities(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
+  provider?: 'ollama' | 'openai';
 }): Promise<{ thinking: boolean; vision: boolean }> {
-  const { model, endpoint, transport } = params;
+  const { model, endpoint, transport, provider = 'ollama' } = params;
+  if (provider === 'openai') {
+    return {
+      thinking: isReasoningModelName(model),
+      vision: isVisionModelName(model),
+    };
+  }
   const key = modelCapCacheKey(endpoint, transport, model);
   const cachedThinking = thinkingSupportCache.get(key);
   const cachedVision = visionSupportCache.get(key);
@@ -288,6 +303,7 @@ export async function resolveModelThinkingSupport(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
+  provider?: 'ollama' | 'openai';
 }): Promise<boolean> {
   const caps = await resolveModelCapabilities(params);
   return caps.thinking;
@@ -297,9 +313,23 @@ export async function resolveModelVisionSupport(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
+  provider?: 'ollama' | 'openai';
 }): Promise<boolean> {
   const caps = await resolveModelCapabilities(params);
   return caps.vision;
+}
+
+export async function checkProviderHealth(
+  settings: Pick<InferenceSettings, 'provider' | 'endpoint' | 'transport' | 'openaiEndpoint' | 'openaiApiKey'>
+): Promise<OllamaHealthResult> {
+  if (settings.provider === 'openai') {
+    return checkOpenAiHealth(
+      settings.openaiEndpoint || 'http://127.0.0.1:1234/v1',
+      settings.transport,
+      settings.openaiApiKey
+    );
+  }
+  return checkOllamaHealth(settings.endpoint, settings.transport);
 }
 
 export async function checkOllamaHealth(
@@ -637,6 +667,9 @@ export async function streamOllamaWireTurn(params: {
   stats: GenerationStats;
   interruption?: StreamInterruption;
 }> {
+  if (params.settings.provider === 'openai') {
+    return streamOpenAiWireTurn(params);
+  }
   const { model, wireMessages, settings, tools, signal, onChunk } = params;
   const cleanEndpoint = getCleanEndpoint(settings.endpoint);
   const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
@@ -688,6 +721,47 @@ export async function streamOllamaWireTurn(params: {
     let cutByBudget = false;
     let receivedDone = false;
     let doneReason: string | undefined;
+    const hasToolsEnabled = Boolean(tools && tools.length > 0);
+    let bufferingToolCall = false;
+    let bufferingTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastTokenChunkAt: number | null = null;
+    let avgChunkGapMs = 80;
+
+    const clearBufferingTimer = () => {
+      if (bufferingTimer !== null) {
+        clearTimeout(bufferingTimer);
+        bufferingTimer = null;
+      }
+    };
+
+    const scheduleBufferingCheck = () => {
+      clearBufferingTimer();
+      if (
+        !hasToolsEnabled ||
+        receivedDone ||
+        turnAbort.signal.aborted ||
+        toolCalls.length > 0 ||
+        (deltas.thinking.length === 0 && deltas.content.length === 0)
+      ) {
+        return;
+      }
+      // Ollama's server-side tool parser buffers native tool_calls silently until the closing tag.
+      // Once tokens have been streaming and suddenly go silent well beyond the observed inter-token
+      // cadence, surface a live tool-call-in-progress state so the UI never looks frozen.
+      const thresholdMs = Math.max(850, Math.min(2500, Math.round(avgChunkGapMs * 6)));
+      bufferingTimer = setTimeout(() => {
+        bufferingTimer = null;
+        if (receivedDone || turnAbort.signal.aborted || toolCalls.length > 0) return;
+        bufferingToolCall = true;
+        onChunk(deltas.content, finalStats, {
+          thinking: deltas.thinking || undefined,
+          isThinking: false,
+          toolCalls: undefined,
+          bufferingToolCall: true,
+        });
+      }, thresholdMs);
+    };
+
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -712,19 +786,37 @@ export async function streamOllamaWireTurn(params: {
         if (parsed.error) {
           throw new Error(parsed.error);
         }
+        const incomingToolCalls =
+          Array.isArray(parsed.message?.tool_calls) && parsed.message.tool_calls.length > 0
+            ? (parsed.message.tool_calls as NativeToolCall[])
+            : [];
         const next = accumulateChatDeltas(deltas, parsed.message);
-        if (
-          (next.content !== deltas.content || next.thinking !== deltas.thinking) &&
-          ttftMs === undefined
-        ) {
+        const contentGrew = next.content !== deltas.content;
+        const thinkingGrew = next.thinking !== deltas.thinking;
+        if ((contentGrew || thinkingGrew || incomingToolCalls.length > 0) && ttftMs === undefined) {
           ttftMs = Math.round(performance.now() - startedAt);
         }
+        if (contentGrew || thinkingGrew) {
+          const nowTs = performance.now();
+          if (lastTokenChunkAt !== null) {
+            const gap = nowTs - lastTokenChunkAt;
+            if (gap > 0 && gap < 3000) {
+              avgChunkGapMs = avgChunkGapMs * 0.7 + gap * 0.3;
+            }
+          }
+          lastTokenChunkAt = nowTs;
+          bufferingToolCall = false;
+        }
         deltas = next;
-        if (Array.isArray(parsed.message?.tool_calls) && parsed.message.tool_calls.length > 0) {
-          toolCalls = [...toolCalls, ...parsed.message.tool_calls];
+        if (incomingToolCalls.length > 0) {
+          toolCalls = [...toolCalls, ...incomingToolCalls];
+          bufferingToolCall = false;
+          clearBufferingTimer();
         }
         if (parsed.done) {
           receivedDone = true;
+          bufferingToolCall = false;
+          clearBufferingTimer();
           if (typeof parsed.done_reason === 'string' && parsed.done_reason.trim()) {
             doneReason = parsed.done_reason.trim();
           }
@@ -747,12 +839,37 @@ export async function streamOllamaWireTurn(params: {
             ttftMs,
             durationMs: Math.round(performance.now() - startedAt),
           };
+        } else if (
+          hasToolsEnabled &&
+          deltas.thinking.length > 0 &&
+          deltas.content.length === 0 &&
+          toolCalls.length === 0 &&
+          !thinkingGrew &&
+          !contentGrew
+        ) {
+          // Empty post-thinking boundary chunk emitted by Ollama before buffering a native tool call.
+          bufferingToolCall = true;
+          clearBufferingTimer();
         }
+
+        const isThinkingNow =
+          deltas.thinking.length > 0 &&
+          deltas.content.length === 0 &&
+          toolCalls.length === 0 &&
+          !bufferingToolCall &&
+          !parsed.done;
+
         onChunk(deltas.content, finalStats, {
           thinking: deltas.thinking || undefined,
-          isThinking: deltas.thinking.length > 0 && deltas.content.length === 0 && !parsed.done,
+          isThinking: isThinkingNow,
           toolCalls: toolCalls.length > 0 ? [...toolCalls] : undefined,
+          ...(bufferingToolCall ? { bufferingToolCall: true } : {}),
         });
+
+        if (!parsed.done && toolCalls.length === 0 && (contentGrew || thinkingGrew)) {
+          scheduleBufferingCheck();
+        }
+
         if (
           pass.budget !== null &&
           deltas.content.length === 0 &&
@@ -798,6 +915,7 @@ export async function streamOllamaWireTurn(params: {
       }
       throw e;
     } finally {
+      clearBufferingTimer();
       signal.removeEventListener('abort', onUserAbort);
     }
 
@@ -929,6 +1047,37 @@ export async function summarizeCompactionWithOllama(params: {
     return buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
   }
 
+  const routedModel = resolveRoutedModel({
+    task: 'fast',
+    activeModel: model,
+    settings,
+  }).model;
+
+  if (settings.provider === 'openai') {
+    try {
+      const summary = await completeOpenAiChat({
+        model: routedModel,
+        settings,
+        temperature: 0.1,
+        maxTokens: 600,
+        signal,
+        messages: [
+          {
+            role: 'system',
+            content: 'You compact conversation logs into concise, accurate state summaries.',
+          },
+          {
+            role: 'user',
+            content: buildCompactionPrompt(previousSummary, messagesToCompact, focus),
+          },
+        ],
+      });
+      return summary || buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+    } catch {
+      return buildExtractiveCompactionSummary(previousSummary, messagesToCompact);
+    }
+  }
+
   try {
     const cleanEndpoint = getCleanEndpoint(settings.endpoint);
     const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
@@ -943,12 +1092,12 @@ export async function summarizeCompactionWithOllama(params: {
       headers,
       signal,
       body: JSON.stringify({
-        model,
+        model: routedModel,
         stream: false,
         messages: [
           {
             role: 'system',
-            content: 'You compact engineering chat logs into concise technical state summaries.',
+            content: 'You compact conversation logs into concise, accurate state summaries.',
           },
           {
             role: 'user',
@@ -990,6 +1139,40 @@ export async function generateChatTitleWithOllama(params: {
     return fallback;
   }
 
+  const routed = resolveRoutedModel({
+    task: 'fast',
+    activeModel: model,
+    settings,
+  });
+  const targetModel = routed.model;
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), 12_000);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  if (settings.provider === 'openai') {
+    try {
+      const rawTitle = await completeOpenAiChat({
+        model: targetModel,
+        settings,
+        temperature: 0.25,
+        maxTokens: 36,
+        signal: timeoutController.signal,
+        messages: [
+          { role: 'system', content: CHAT_TITLE_SYSTEM_PROMPT },
+          { role: 'user', content: buildChatTitlePrompt(userPrompt, assistantReply) },
+        ],
+      });
+      return sanitizeGeneratedChatTitle(rawTitle) || fallback;
+    } catch {
+      return fallback;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
+    }
+  }
+
   const cleanEndpoint = getCleanEndpoint(settings.endpoint);
   const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -998,15 +1181,11 @@ export async function generateChatTitleWithOllama(params: {
     Object.assign(headers, foundryAuthHeaders());
   }
 
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), 12_000);
-  const onParentAbort = () => timeoutController.abort();
-  signal?.addEventListener('abort', onParentAbort, { once: true });
-
   const numCtx = settings.numCtx || 4096;
-  const usePrefix = canReuseAuxiliaryCachePrefix(cachePrefix, numCtx, 256);
+  // Only reuse the main chat KV-cache prefix when running on the same model.
+  const usePrefix = !routed.routed && canReuseAuxiliaryCachePrefix(cachePrefix, numCtx, 256);
   const body: Record<string, unknown> = {
-    model,
+    model: targetModel,
     stream: false,
     messages: usePrefix
       ? [
@@ -1034,7 +1213,7 @@ export async function generateChatTitleWithOllama(params: {
       num_predict: 36,
     },
   };
-  if (thinkRequestValue(model, settings) !== undefined) {
+  if (thinkRequestValue(targetModel, settings) !== undefined) {
     body.think = false;
   }
   if (usePrefix && cachePrefix.tools && cachePrefix.tools.length > 0) {
@@ -1086,6 +1265,41 @@ export async function generateFollowUpsWithOllama(params: {
     return fallback;
   }
 
+  const routed = resolveRoutedModel({
+    task: 'fast',
+    activeModel: model,
+    settings,
+  });
+  const targetModel = routed.model;
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), 12_000);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  if (settings.provider === 'openai') {
+    try {
+      const raw = await completeOpenAiChat({
+        model: targetModel,
+        settings,
+        temperature: 0.4,
+        maxTokens: 120,
+        signal: timeoutController.signal,
+        messages: [
+          { role: 'system', content: FOLLOW_UPS_SYSTEM_PROMPT },
+          { role: 'user', content: buildFollowUpPrompt(userPrompt, assistantReply) },
+        ],
+      });
+      const parsed = parseFollowUpSuggestions(raw, 3);
+      return parsed.length > 0 ? parsed : fallback;
+    } catch {
+      return fallback;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
+    }
+  }
+
   const cleanEndpoint = getCleanEndpoint(settings.endpoint);
   const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1094,15 +1308,10 @@ export async function generateFollowUpsWithOllama(params: {
     Object.assign(headers, foundryAuthHeaders());
   }
 
-  const timeoutController = new AbortController();
-  const timer = setTimeout(() => timeoutController.abort(), 12_000);
-  const onParentAbort = () => timeoutController.abort();
-  signal?.addEventListener('abort', onParentAbort, { once: true });
-
   const numCtx = settings.numCtx || 4096;
-  const usePrefix = canReuseAuxiliaryCachePrefix(cachePrefix, numCtx, 384);
+  const usePrefix = !routed.routed && canReuseAuxiliaryCachePrefix(cachePrefix, numCtx, 384);
   const body: Record<string, unknown> = {
-    model,
+    model: targetModel,
     stream: false,
     messages: usePrefix
       ? [
@@ -1130,7 +1339,7 @@ export async function generateFollowUpsWithOllama(params: {
       num_predict: 120,
     },
   };
-  if (thinkRequestValue(model, settings) !== undefined) {
+  if (thinkRequestValue(targetModel, settings) !== undefined) {
     body.think = false;
   }
   if (usePrefix && cachePrefix.tools && cachePrefix.tools.length > 0) {

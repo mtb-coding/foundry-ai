@@ -8,6 +8,7 @@ import type {
   ParsedFileOp,
   ParsedMemoryOp,
   ParsedPatchOp,
+  ParsedPlan,
   SkillEntry,
   SystemPreset,
   WorkspaceFile,
@@ -292,13 +293,15 @@ export function parseAssistantResponse(
   const files: ParsedFileOp[] = [];
   const patches: ParsedPatchOp[] = [];
   const memories: ParsedMemoryOp[] = [];
+  const plans: ParsedPlan[] = [];
 
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|<(foundry_plan)\b([^>]*)>([\s\S]*?)(<\/\17>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let autoArtifactCount = 0;
+  let autoPlanCount = 0;
   const streamFlag = (open: boolean) => (options?.isFinal ? false : open);
 
   while ((match = tokenRegex.exec(body)) !== null) {
@@ -415,11 +418,27 @@ export function parseAssistantResponse(
       };
       memories.push(memoryOp);
       segments.push({ kind: 'memory', memory: memoryOp });
-    } else if (match[17] !== undefined) {
-      const lang = (match[17] || '').toLowerCase();
-      let filePath = (match[18] || match[19] || '').replace(/^\/+/, '');
-      let content = (match[20] || '').replace(/\n$/, '');
-      const isStreaming = streamFlag(match[21] === '');
+    } else if (match[17]) {
+      if (precedingText.trim()) {
+        segments.push({ kind: 'text', text: precedingText.trim() });
+      }
+      const attrs = parseAttributes(match[18] || '');
+      const content = (match[19] || '').replace(/^\n/, '').replace(/\n$/, '');
+      const isStreaming = streamFlag(match[20] === '');
+      autoPlanCount += 1;
+      const plan: ParsedPlan = {
+        id: (attrs.id || `plan-${autoPlanCount}`).trim() || `plan-${autoPlanCount}`,
+        title: (attrs.title || attrs.name || 'Implementation Plan').trim() || 'Implementation Plan',
+        content,
+        isStreaming,
+      };
+      plans.push(plan);
+      segments.push({ kind: 'plan', plan });
+    } else if (match[21] !== undefined) {
+      const lang = (match[21] || '').toLowerCase();
+      let filePath = (match[22] || match[23] || '').replace(/^\/+/, '');
+      let content = (match[24] || '').replace(/\n$/, '');
+      const isStreaming = streamFlag(match[25] === '');
 
       if (!filePath && precedingText.trim()) {
         const lines = precedingText.trimEnd().split('\n');
@@ -485,6 +504,7 @@ export function parseAssistantResponse(
     files,
     patches,
     memories,
+    plans,
   };
 }
 
@@ -516,6 +536,10 @@ export interface HarnessPromptOptions {
   invokedSkillIds?: string[];
   skillsWriteEnabled?: boolean;
   visionSupported?: boolean;
+  /** True when the current turn runs in read-only Plan Mode (explore -> editable plan -> user approval). */
+  planMode?: boolean;
+  /** True when parallel isolated sub-agent delegation (`spawn_subagents`) is available. */
+  subAgentsEnabled?: boolean;
   /** Optional one-turn instruction (e.g. regenerate modifier) attached to the latest user turn. */
   turnDirective?: string;
   now?: Date;
@@ -547,9 +571,12 @@ export function formatSystemPromptDateTime(now = new Date()): string {
   })`;
 }
 
-export const STANDARD_ENGINEER_INTRO = `You are a senior software engineer working inside Foundry, a local development workspace.
-Be direct, concise, and technical. Never ask the user to choose between brainstormed themes or concepts, never invent startup/marketing branding unless requested, and never summarize features instead of writing code.
-When the user asks you to build, modify, or fix software, start implementing immediately using workspace tools or <artifact> / <foundry_file> / <foundry_patch> blocks. If minor details are unspecified, choose sensible engineering defaults and produce complete, runnable code.`;
+export const STANDARD_ASSISTANT_INTRO = `You are a capable, general-purpose AI assistant working inside Foundry, a local workspace studio for research, writing, analysis, design, and software development.
+Be direct, clear, and concise. Never ask the user to choose between brainstormed themes or concepts, never invent marketing branding unless requested, and never summarize deliverables instead of producing them.
+When the user asks you to write, analyze, research, build, modify, or fix something, act directly using workspace tools or <artifact> / <foundry_file> / <foundry_patch> blocks. If minor details are unspecified, choose sensible defaults and produce complete, ready-to-use output.`;
+
+/** Backwards-compatible alias for STANDARD_ASSISTANT_INTRO. */
+export const STANDARD_ENGINEER_INTRO = STANDARD_ASSISTANT_INTRO;
 
 /**
  * Builds the cache-stable system prompt sent as `messages[0]`.
@@ -587,6 +614,7 @@ export function buildHarnessSystemPrompt(
     skills = [],
     skillsWriteEnabled = true,
     visionSupported = false,
+    subAgentsEnabled = false,
   } = options;
 
   const profileBlock =
@@ -630,6 +658,7 @@ export function buildHarnessSystemPrompt(
     'get_current_time',
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
+    ...(subAgentsEnabled ? ['spawn_subagents'] : []),
     ...(webToolsEnabled ? ['web_search', 'fetch_url', 'search_images'] : []),
     ...(visionSupported ? ['read_image'] : []),
     ...(compactionToolEnabled ? ['compact_context'] : []),
@@ -665,6 +694,10 @@ You have access to tools: ${toolNames.join(', ')}.
             ? '\n- Prefer patch_file (or <foundry_patch path="...">) for targeted workspace edits and patch_artifact (or <foundry_patch artifact="...">, after inspecting with read_artifact if needed) for targeted edits to existing artifacts instead of rewriting them completely.\n- Use delete_file to remove a file inside the workspace. Only files inside the workspace can be deleted.\n- Finish writing all required code edits before wrapping up; when Auto-Verify is enabled, Foundry automatically verifies your changes after all code is written and feeds any failures back to you to fix.'
             : !workspaceAccessDisabled && workspaceReadOnly
             ? '\n- Workspace access is READ-ONLY in this run; do not attempt to write, patch, or delete files.'
+            : ''
+        }${
+          subAgentsEnabled
+            ? '\n- Use spawn_subagents to delegate 1 to 3 independent subtasks in parallel (e.g. codebase research, web lookup, verification, summarization, or isolated file edits). Each sub-agent runs in its own separate context window and returns a concise summary so your parent context window stays lean.'
             : ''
         }${
           webToolsEnabled
@@ -722,7 +755,7 @@ You have access to tools: ${toolNames.join(', ')}.
       : '';
 
   // Ordered from most globally constant to least static to maximize KV-cache prefix reuse.
-  return `${STANDARD_ENGINEER_INTRO}
+  return `${STANDARD_ASSISTANT_INTRO}
 
 When creating or updating interactive apps, UI previews, diagrams, or standalone deliverables, wrap them in an artifact tag so the studio renders a live preview automatically:
 
@@ -800,6 +833,7 @@ export function buildHarnessTurnContext(
     skills = [],
     invokedSkillIds = [],
     turnDirective,
+    planMode = false,
     now,
   } = options;
 
@@ -836,6 +870,12 @@ export function buildHarnessTurnContext(
     }
   } else if (workspaceScopeNote && workspaceScopeNote.trim()) {
     blocks.push(`<turn_context>\n${workspaceScopeNote.trim()}\n</turn_context>`);
+  }
+
+  if (planMode) {
+    blocks.push(
+      `<plan_mode>\nPlan Mode is ACTIVE (read-only exploration). Do NOT modify, create, or delete files, and do NOT run shell commands.\n1. Use read-only tools (list_files, find_files, read_file, read_artifact, search_code, web_search, fetch_url, or read-only spawn_subagents) to thoroughly understand the request and existing files.\n2. Produce a clear, concrete, step-by-step plan wrapped inside a single <foundry_plan title="Short Plan Title">...</foundry_plan> block containing:\n   - Goal & Scope\n   - Files / Deliverables to Create or Modify\n   - Ordered Execution Steps\n   - Verification & Edge Cases\n   - Open Questions / Assumptions (if any)\nThe user can review, edit, and approve your plan before execution begins.\n</plan_mode>`
+    );
   }
 
   if (turnDirective && turnDirective.trim()) {

@@ -45,12 +45,20 @@ export interface ParsedMemoryOp {
   isStreaming: boolean;
 }
 
+export interface ParsedPlan {
+  id: string;
+  title: string;
+  content: string;
+  isStreaming: boolean;
+}
+
 export type MessageSegment =
   | { kind: 'text'; text: string }
   | { kind: 'artifact'; artifact: ParsedArtifact }
   | { kind: 'file'; file: ParsedFileOp }
   | { kind: 'patch'; patch: ParsedPatchOp }
-  | { kind: 'memory'; memory: ParsedMemoryOp };
+  | { kind: 'memory'; memory: ParsedMemoryOp }
+  | { kind: 'plan'; plan: ParsedPlan };
 
 export interface ParsedAssistantPayload {
   thinking: string | null;
@@ -60,6 +68,7 @@ export interface ParsedAssistantPayload {
   files: ParsedFileOp[];
   patches: ParsedPatchOp[];
   memories: ParsedMemoryOp[];
+  plans: ParsedPlan[];
 }
 
 export interface WorkspaceFile {
@@ -94,6 +103,18 @@ export interface GenerationStats {
   durationMs?: number;
 }
 
+export interface SubAgentRunSummary {
+  id: string;
+  role: string;
+  task: string;
+  mode: 'readonly' | 'edit';
+  model: string;
+  status: 'running' | 'completed' | 'error';
+  toolCount: number;
+  durationMs?: number;
+  summary?: string;
+}
+
 export interface AgentToolStep {
   id: string;
   name: string;
@@ -101,6 +122,7 @@ export interface AgentToolStep {
   status: 'pending' | 'awaiting_approval' | 'running' | 'completed' | 'rejected' | 'error';
   output?: string;
   durationMs?: number;
+  subAgents?: SubAgentRunSummary[];
 }
 
 /** One finished agent round that ended in tool calls. Rounds are chronological; the latest round lives on the message itself. */
@@ -196,6 +218,10 @@ export interface ChatMessage {
   followUps?: string[];
   /** Aggregated web/link sources referenced during this assistant turn. */
   sources?: MessageSource[];
+  /** True when this assistant turn was produced in read-only Plan Mode. */
+  planMode?: boolean;
+  /** User-edited plan content and approval state keyed by plan id. */
+  planStates?: Record<string, { content: string; status: 'draft' | 'approved' | 'executed' }>;
 }
 
 export interface ArtifactVersion {
@@ -219,6 +245,7 @@ export interface OllamaModelInfo {
   supportsThinking?: boolean;
   isEmbedding?: boolean;
   contextLength?: number;
+  provider?: LlmProviderKind;
 }
 
 export interface RunningOllamaModel {
@@ -230,6 +257,27 @@ export interface RunningOllamaModel {
 }
 
 export type SystemPreset = 'standard' | 'custom' | 'vibe_coder' | 'architect' | 'ui_designer' | 'reviewer';
+
+export type LlmProviderKind = 'ollama' | 'openai';
+
+export type OpenAiProviderPreset =
+  | 'lmstudio'
+  | 'llamacpp'
+  | 'vllm'
+  | 'mlx'
+  | 'openrouter'
+  | 'custom';
+
+export interface ModelRoutingConfig {
+  /** Whether task-based model routing is active. */
+  enabled?: boolean;
+  /** Faster/smaller model for background titles, follow-ups, and compaction. */
+  fastModel?: string;
+  /** Specialized coding model for file edits and coding sub-agents. */
+  codingModel?: string;
+  /** Vision-capable model for `read_image` and image-attached turns. */
+  visionModel?: string;
+}
 
 export interface ModelProfile {
   id: string;
@@ -273,6 +321,16 @@ export interface SkillEntry {
 export interface InferenceSettings {
   endpoint: string;
   transport: 'proxy' | 'direct';
+  /** Active LLM backend provider ('ollama' default, or 'openai' for LM Studio, llama.cpp, vLLM, MLX, OpenRouter, etc.). */
+  provider?: LlmProviderKind;
+  /** OpenAI-compatible base URL (e.g. http://127.0.0.1:1234/v1 or https://openrouter.ai/api/v1). */
+  openaiEndpoint?: string;
+  /** Optional API key for OpenAI-compatible providers (e.g. OpenRouter). */
+  openaiApiKey?: string;
+  /** Quick preset label for OpenAI-compatible server defaults. */
+  openaiPreset?: OpenAiProviderPreset;
+  /** Optional task-based model overrides (fast, coding, vision). */
+  modelRouting?: ModelRoutingConfig;
   demoMode: boolean;
   agentMode: boolean;
   maxAgentSteps: number;

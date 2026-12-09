@@ -15,6 +15,7 @@ import {
   isLoopbackBindHost,
   isNullOriginStaticAssetPath,
   normalizeSafeOllamaBase,
+  normalizeSafeOpenAiBase,
   tokensMatch,
 } from './localSecurity';
 import {
@@ -31,6 +32,11 @@ import {
 } from './webTools';
 import { compileLatexLocal } from './latexCompiler';
 import { extractPdfFromBase64 } from './documentExtractor';
+import {
+  computeNextRoutineRunAt,
+  FoundrySqliteStore,
+  type StoredRoutineLike,
+} from './sqliteStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -633,6 +639,344 @@ async function startServer() {
     const result = await extractPdfFromBase64(base64);
     res.status(result.ok ? 200 : 400).json(result);
   });
+
+  // OpenAI-Compatible Provider Proxy (LM Studio, llama.cpp, vLLM, MLX, OpenRouter, custom)
+  app.get('/api/openai/models', requireFoundryToken, async (req, res) => {
+    const base = normalizeSafeOpenAiBase(
+      req.header('x-openai-url') || (req.query.url as string | undefined)
+    );
+    if (!base) {
+      res.status(400).json({ ok: false, error: 'Invalid OpenAI-compatible URL.' });
+      return;
+    }
+    const apiKey = (req.header('x-provider-key') || '').trim();
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const upstream = await fetch(`${base}/models`, {
+        headers,
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      clearTimeout(timer);
+      const text = await upstream.text();
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          ok: false,
+          error: text || `Upstream returned HTTP ${upstream.status}`,
+        });
+        return;
+      }
+      res.status(200).type('application/json').send(text);
+    } catch (err) {
+      clearTimeout(timer);
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to reach OpenAI-compatible endpoint',
+      });
+    }
+  });
+
+  app.post('/api/openai/chat', requireFoundryToken, async (req, res) => {
+    const base = normalizeSafeOpenAiBase(req.header('x-openai-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid OpenAI-compatible URL.' });
+      return;
+    }
+    const apiKey = (req.header('x-provider-key') || '').trim();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const controller = new AbortController();
+    req.on('close', () => controller.abort());
+
+    try {
+      const upstream = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(req.body),
+        signal: controller.signal,
+        redirect: 'error',
+      });
+
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => 'OpenAI-compatible error');
+        res.status(upstream.status || 502).json({ error: text });
+        return;
+      }
+
+      if (!req.body?.stream) {
+        const text = await upstream.text();
+        res.status(200).type('application/json').send(text);
+        return;
+      }
+
+      if (!upstream.body) {
+        res.status(502).json({ error: 'Empty streaming response from provider' });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+
+      const reader = upstream.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(Buffer.from(value));
+      }
+      res.end();
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        res.end();
+        return;
+      }
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Failed to connect to OpenAI-compatible server',
+        });
+      } else {
+        try {
+          res.write(`data: ${JSON.stringify({ error: err instanceof Error ? err.message : 'Stream interrupted' })}\n\n`);
+        } catch {
+          // socket closed
+        }
+        res.end();
+      }
+    }
+  });
+
+  // SQLite Persistence, FTS5 Full-Text History Search & Background Routine Execution
+  const sqliteStore = new FoundrySqliteStore(process.env.FOUNDRY_DB_PATH);
+  let lastClientHeartbeatAt = 0;
+
+  app.get('/api/storage/state', requireFoundryToken, (_req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    try {
+      res.json({ ok: true, ...sqliteStore.getFullState() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Storage read failed' });
+    }
+  });
+
+  app.post('/api/storage/sessions', requireFoundryToken, (req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    const sessions = Array.isArray(req.body?.sessions) ? req.body.sessions : null;
+    if (!sessions) {
+      res.status(400).json({ ok: false, error: 'sessions array is required.' });
+      return;
+    }
+    try {
+      sqliteStore.saveSessions(sessions);
+      res.json({ ok: true, count: sessions.length });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to save sessions' });
+    }
+  });
+
+  app.post('/api/storage/routines', requireFoundryToken, (req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    const routines = Array.isArray(req.body?.routines) ? req.body.routines : null;
+    if (!routines) {
+      res.status(400).json({ ok: false, error: 'routines array is required.' });
+      return;
+    }
+    try {
+      sqliteStore.saveRoutines(routines);
+      res.json({ ok: true, count: routines.length });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to save routines' });
+    }
+  });
+
+  app.get('/api/storage/routines', requireFoundryToken, (_req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    try {
+      res.json({ ok: true, routines: sqliteStore.getRoutines() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to read routines' });
+    }
+  });
+
+  app.post('/api/storage/kv/:key', requireFoundryToken, (req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    const key = String(req.params.key || '').trim();
+    if (!key) {
+      res.status(400).json({ ok: false, error: 'Key is required.' });
+      return;
+    }
+    try {
+      sqliteStore.saveKv(key, req.body?.value ?? null);
+      res.json({ ok: true, key });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to save key' });
+    }
+  });
+
+  app.post('/api/storage/migrate', requireFoundryToken, (req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    try {
+      const sessions = Array.isArray(req.body?.sessions) ? req.body.sessions : null;
+      const routines = Array.isArray(req.body?.routines) ? req.body.routines : null;
+      const kv = req.body?.kv && typeof req.body.kv === 'object' ? (req.body.kv as Record<string, unknown>) : null;
+      if (sessions && sqliteStore.getSessions().length === 0) {
+        sqliteStore.saveSessions(sessions);
+      }
+      if (routines && sqliteStore.getRoutines().length === 0) {
+        sqliteStore.saveRoutines(routines);
+      }
+      if (kv) {
+        for (const [k, v] of Object.entries(kv)) {
+          if (sqliteStore.getKv(k) === null) {
+            sqliteStore.saveKv(k, v);
+          }
+        }
+      }
+      res.json({ ok: true, ...sqliteStore.getFullState() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Migration failed' });
+    }
+  });
+
+  app.get('/api/storage/search', requireFoundryToken, (req, res) => {
+    lastClientHeartbeatAt = Date.now();
+    const q = String(req.query.q || '').trim();
+    const limit = Number(req.query.limit || 25);
+    try {
+      const hits = sqliteStore.searchHistory(q, limit);
+      res.json({ ok: true, query: q, hits });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Search failed', hits: [] });
+    }
+  });
+
+  // Server-side background routine execution (runs due routines when no active browser tab handles them)
+  const inFlightBackgroundRoutines = new Set<string>();
+  const runServerBackgroundRoutinesTick = async () => {
+    const now = Date.now();
+    // Give an open browser tab a 25s grace window so the tab can run routines with full workspace/tool context.
+    const browserGraceMs = now - lastClientHeartbeatAt < 45_000 ? 25_000 : 0;
+    const routines = sqliteStore.getRoutines();
+    const savedSettings = (sqliteStore.getKv<Record<string, unknown>>('foundry_settings_v1') ||
+      {}) as Record<string, unknown>;
+    const activeModel = String(sqliteStore.getKv<string>('foundry-active-model') || '').trim();
+
+    for (const routine of routines) {
+      if (!routine.enabled || !routine.id || inFlightBackgroundRoutines.has(routine.id)) continue;
+      const dueAt = Number(routine.nextRunAt || 0);
+      if (!dueAt || now < dueAt + browserGraceMs) continue;
+
+      const model = String(routine.model || activeModel || '').trim();
+      if (!model) continue;
+
+      inFlightBackgroundRoutines.add(routine.id);
+      const startedAt = Date.now();
+      const runId = `bg-run-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
+
+      try {
+        const provider = savedSettings.provider === 'openai' ? 'openai' : 'ollama';
+        let output = '';
+
+        if (provider === 'openai') {
+          const base = normalizeSafeOpenAiBase(String(savedSettings.openaiEndpoint || ''));
+          if (!base) throw new Error('Invalid OpenAI-compatible endpoint configured.');
+          const apiKey = String(savedSettings.openaiApiKey || '').trim();
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+          const resp = await fetch(`${base}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model,
+              stream: false,
+              messages: [
+                { role: 'system', content: 'You are a helpful scheduled routine assistant. Give a concise, structured response.' },
+                { role: 'user', content: String(routine.prompt || '') },
+              ],
+            }),
+            redirect: 'error',
+          });
+          if (!resp.ok) throw new Error(`Provider returned HTTP ${resp.status}`);
+          const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          output = String(data?.choices?.[0]?.message?.content || '').trim();
+        } else {
+          const base = normalizeOllamaBase(String(savedSettings.endpoint || DEFAULT_OLLAMA_URL));
+          if (!base) throw new Error('Invalid Ollama endpoint configured.');
+          const resp = await fetch(`${base}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model,
+              stream: false,
+              messages: [
+                { role: 'system', content: 'You are a helpful scheduled routine assistant. Give a concise, structured response.' },
+                { role: 'user', content: String(routine.prompt || '') },
+              ],
+            }),
+            redirect: 'error',
+          });
+          if (!resp.ok) throw new Error(`Ollama returned HTTP ${resp.status}`);
+          const data = (await resp.json()) as { message?: { content?: string } };
+          output = String(data?.message?.content || '').trim();
+        }
+
+        const finishedAt = Date.now();
+        const runEntry = {
+          id: runId,
+          startedAt,
+          finishedAt,
+          status: 'completed',
+          model,
+          output: output || '(Completed with empty output)',
+          trigger: 'background_server',
+        };
+        const prevRuns = Array.isArray(routine.runs) ? routine.runs : [];
+        const updatedRoutine: StoredRoutineLike = {
+          ...routine,
+          lastRunAt: finishedAt,
+          queuedAt: undefined,
+          nextRunAt: computeNextRoutineRunAt(routine, finishedAt + 1000),
+          runs: [runEntry, ...prevRuns].slice(0, 20),
+        };
+        sqliteStore.recordRoutineRun(routine.id, runEntry, updatedRoutine);
+      } catch (err) {
+        const finishedAt = Date.now();
+        const errMsg = err instanceof Error ? err.message : 'Background routine execution failed';
+        const isSkip = routine.offlinePolicy === 'skip';
+        const runEntry = {
+          id: runId,
+          startedAt,
+          finishedAt,
+          status: isSkip ? 'skipped' : 'error',
+          model,
+          output: '',
+          error: errMsg,
+          trigger: 'background_server',
+        };
+        const prevRuns = Array.isArray(routine.runs) ? routine.runs : [];
+        const updatedRoutine: StoredRoutineLike = {
+          ...routine,
+          queuedAt: isSkip ? undefined : routine.queuedAt || startedAt,
+          nextRunAt: computeNextRoutineRunAt(routine, finishedAt + 1000),
+          runs: [runEntry, ...prevRuns].slice(0, 20),
+        };
+        sqliteStore.recordRoutineRun(routine.id, runEntry, updatedRoutine);
+      } finally {
+        inFlightBackgroundRoutines.delete(routine.id);
+      }
+    }
+  };
+
+  const bgRoutineTimer = setInterval(() => {
+    runServerBackgroundRoutinesTick().catch(() => {
+      // Ignore transient scheduler errors
+    });
+  }, 30_000);
+  bgRoutineTimer.unref?.();
 
   const sendIndexedHtml = (res: Response, filePath: string) => {
     const html = injectFoundryToken(fs.readFileSync(filePath, 'utf-8'), FOUNDRY_TOKEN);

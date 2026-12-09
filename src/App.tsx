@@ -55,10 +55,15 @@ import type {
   UploadedAttachment,
   WorkspaceFile,
 } from './types/harness';
-import { getExtensionForArtifact, inferLanguageFromPath, parseAssistantResponse } from './utils/harnessParser';
+import {
+  buildHarnessSystemPrompt,
+  getExtensionForArtifact,
+  inferLanguageFromPath,
+  parseAssistantResponse,
+} from './utils/harnessParser';
 import { normalizeFilePath } from './utils/workspaceTree';
 import {
-  checkOllamaHealth,
+  checkProviderHealth,
   generateChatTitleWithOllama,
   generateFollowUpsWithOllama,
   generateOllamaEmbeddings,
@@ -72,7 +77,23 @@ import {
   DEMO_LOCAL_MODELS,
   streamDemoResponse,
 } from './utils/demoResponder';
-import { resolveArtifactVersionEntry, runLiveOllamaAgentLoop } from './utils/agentRunner';
+import {
+  AGENT_TOOL_DEFINITIONS,
+  resolveArtifactVersionEntry,
+  runLiveOllamaAgentLoop,
+} from './utils/agentRunner';
+import { computeContextBudget } from './utils/contextBudget';
+import { inferTurnRoutingTask, resolveRoutedModel } from './utils/modelRouting';
+import {
+  fetchServerRoutines,
+  hydratePersistenceState,
+  PERSISTENCE_KEYS,
+  persistKv,
+  persistRoutines,
+  persistSessions,
+  searchHistoryFullText,
+  type HistorySearchHit,
+} from './utils/persistence';
 import { applySurgicalPatch } from './utils/surgicalPatch';
 import { planContextCompaction } from './utils/contextCompaction';
 import {
@@ -267,6 +288,16 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   thinkEnabled: true,
   maxThinkingTokens: 1024,
   activeProfileId: 'standard',
+  provider: 'ollama',
+  openaiEndpoint: 'http://127.0.0.1:1234/v1',
+  openaiApiKey: '',
+  openaiPreset: 'lmstudio',
+  modelRouting: {
+    enabled: false,
+    fastModel: '',
+    codingModel: '',
+    visionModel: '',
+  },
 };
 
 const STARTER_CARDS = [
@@ -418,6 +449,11 @@ export default function App() {
   const [backupOpen, setBackupOpen] = useState(false);
   const [diffModalMessageId, setDiffModalMessageId] = useState<string | null>(null);
   const [sessionSearchQuery, setSessionSearchQuery] = useState('');
+  const [historySearchHits, setHistorySearchHits] = useState<HistorySearchHit[]>([]);
+  const [planMode, setPlanMode] = useState(false);
+  const planModeRef = useRef(planMode);
+  planModeRef.current = planMode;
+  const storageHydratedRef = useRef(false);
   const [activeView, setActiveView] = useState<'chat' | 'routines'>('chat');
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
@@ -568,30 +604,122 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Persist settings & sessions
+  // Hydrate persisted state from SQLite (or IndexedDB fallback) on mount with automatic localStorage migration
+  useEffect(() => {
+    let cancelled = false;
+    void hydratePersistenceState().then((hydrated) => {
+      if (cancelled) return;
+      if (hydrated.sessions && hydrated.sessions.length > 0) {
+        const sanitized = sanitizeInterruptedAgentSteps(hydrated.sessions);
+        setSessions(sanitized);
+        if (hydrated.activeSessionId && sanitized.some((s) => s.id === hydrated.activeSessionId)) {
+          setActiveSessionId(hydrated.activeSessionId);
+        }
+      }
+      if (hydrated.settings) {
+        setSettings((prev) => ({
+          ...DEFAULT_SETTINGS,
+          ...prev,
+          ...hydrated.settings,
+        }));
+      }
+      if (hydrated.memories) setMemories(hydrated.memories);
+      if (hydrated.projects) setProjects(hydrated.projects);
+      if (hydrated.skills && hydrated.skills.length > 0) setSkills(hydrated.skills);
+      if (hydrated.profiles) setCustomProfiles(hydrated.profiles);
+      if (hydrated.routines) setRoutines(hydrated.routines);
+      if (hydrated.routineRuns) setRoutineRuns(hydrated.routineRuns);
+      if (hydrated.theme) setTheme(hydrated.theme);
+      storageHydratedRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Sync background server-executed routine updates whenever the window regains focus
+  useEffect(() => {
+    const syncRoutinesFromServer = () => {
+      void fetchServerRoutines().then((serverRoutines) => {
+        if (!serverRoutines || serverRoutines.length === 0) return;
+        setRoutines((prev) => {
+          const byId = new Map(prev.map((r) => [r.id, r]));
+          let changed = false;
+          const next = serverRoutines.map((sr) => {
+            const local = byId.get(sr.id);
+            if (!local || (sr.lastRunAt || 0) > (local.lastRunAt || 0)) {
+              changed = true;
+              return sr;
+            }
+            return local;
+          });
+          return changed ? next : prev;
+        });
+      });
+    };
+    window.addEventListener('focus', syncRoutinesFromServer);
+    return () => window.removeEventListener('focus', syncRoutinesFromServer);
+  }, []);
+
+  // Full-text history search (SQLite FTS5 with local fallback)
+  useEffect(() => {
+    const q = sessionSearchQuery.trim();
+    if (!q) {
+      setHistorySearchHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void searchHistoryFullText(q, sessionsRef.current, 18).then((hits) => {
+        if (!cancelled) setHistorySearchHits(hits);
+      });
+    }, 160);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sessionSearchQuery, sessions]);
+
+  // Persist settings & sessions (SQLite + IndexedDB, with best-effort localStorage fallback for small metadata)
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
     } catch {
       // ignore
     }
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.settings, settings);
+    }
   }, [settings]);
 
   useEffect(() => {
+    const persistable = sessions.filter((s) => !s.incognito);
+    const activeToSave = activeSession.incognito
+      ? persistable[0]?.id || ''
+      : activeSession.id;
     try {
-      const persistable = sessions.filter((s) => !s.incognito);
-      localStorage.setItem(STORAGE_SESSIONS_KEY, JSON.stringify(persistable));
-      const activeToSave = activeSession.incognito
-        ? persistable[0]?.id || ''
-        : activeSession.id;
       localStorage.setItem(STORAGE_ACTIVE_ID_KEY, activeToSave);
+      // Keep localStorage best-effort only for small payloads; SQLite/IndexedDB hold full history without 5 MB cap
+      const serialized = JSON.stringify(persistable);
+      if (serialized.length < 3_500_000) {
+        localStorage.setItem(STORAGE_SESSIONS_KEY, serialized);
+      }
     } catch {
-      // ignore storage quota errors
+      // ignore localStorage quota errors — SQLite & IndexedDB persist full state
     }
+    if (!storageHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void persistSessions(persistable);
+      void persistKv(PERSISTENCE_KEYS.activeSessionId, activeToSave);
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [sessions, activeSession.id, activeSession.incognito]);
 
   useEffect(() => {
     saveProjects(projects);
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.projects, projects);
+    }
   }, [projects]);
 
   useEffect(() => {
@@ -623,14 +751,23 @@ export default function App() {
     } catch {
       // ignore
     }
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.memories, memories);
+    }
   }, [memories]);
 
   useEffect(() => {
     saveSkills(skills);
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.skills, skills);
+    }
   }, [skills]);
 
   useEffect(() => {
     saveCustomProfiles(customProfiles);
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.profiles, customProfiles);
+    }
   }, [customProfiles]);
 
   useEffect(() => {
@@ -650,10 +787,16 @@ export default function App() {
 
   useEffect(() => {
     saveRoutines(routines);
+    if (storageHydratedRef.current) {
+      void persistRoutines(routines);
+    }
   }, [routines]);
 
   useEffect(() => {
     saveRoutineRuns(routineRuns);
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.routineRuns, routineRuns);
+    }
   }, [routineRuns]);
 
   useEffect(() => {
@@ -664,11 +807,11 @@ export default function App() {
     saveRoutineNotificationsEnabled(routineNotificationsEnabled);
   }, [routineNotificationsEnabled]);
 
-  // Check local Ollama daemon health on mount
+  // Check active LLM provider health (Ollama or OpenAI-compatible)
   const testOllamaConnection = useCallback(
     async (autoSwitchToLive = false) => {
       setConnectionStatus((prev) => ({ ...prev, checking: true }));
-      const result = await checkOllamaHealth(settings.endpoint, settings.transport);
+      const result = await checkProviderHealth(settings);
       setConnectionStatus({
         ok: result.ok,
         version: result.version,
@@ -682,7 +825,13 @@ export default function App() {
         }
       }
     },
-    [settings.endpoint, settings.transport]
+    [
+      settings.provider,
+      settings.endpoint,
+      settings.transport,
+      settings.openaiEndpoint,
+      settings.openaiApiKey,
+    ]
   );
 
   useEffect(() => {
@@ -691,13 +840,13 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-test Ollama daemon whenever user switches from Demo Mode to Local Ollama
+  // Re-test provider whenever user switches provider, endpoint, or leaves Demo Mode
   useEffect(() => {
     if (!settings.demoMode) {
       testOllamaConnection(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.demoMode]);
+  }, [settings.demoMode, settings.provider]);
 
   useEffect(() => {
     const onResize = () => {
@@ -1151,10 +1300,10 @@ export default function App() {
       const now = Date.now();
       const targetModel = routine.model || activeModel;
 
-      // Verify live Ollama availability when not in Demo Mode
+      // Verify live provider availability when not in Demo Mode
       let liveOnline = connectionStatus.ok;
       if (!settings.demoMode && !liveOnline) {
-        const probe = await checkOllamaHealth(settings.endpoint, settings.transport);
+        const probe = await checkProviderHealth(settings);
         liveOnline = probe.ok;
         setConnectionStatus({
           ok: probe.ok,
@@ -2559,9 +2708,39 @@ export default function App() {
       workspaceSnapshot: Record<string, WorkspaceFile>,
       diskRoot?: string,
       overrideModel?: string,
-      regenerateModifier?: RegenerateModifierId
+      regenerateModifier?: RegenerateModifierId,
+      planModeOverride?: boolean
     ) => {
-      const turnModel = overrideModel || activeModel;
+      const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
+      const latestUserMsg = [...historyForModel].reverse().find((m) => m.role === 'user');
+      const latestUserHasImages = Boolean(
+        latestUserMsg?.attachments?.some((a) => a.kind === 'image')
+      );
+      const routingTask = inferTurnRoutingTask({
+        promptText: latestUserMsg?.content || '',
+        hasImages: latestUserHasImages,
+        planMode: effectivePlanMode,
+      });
+      const routedResolution = overrideModel
+        ? { model: overrideModel, routed: false, task: routingTask }
+        : resolveRoutedModel({
+            task: routingTask,
+            activeModel,
+            settings,
+            availableModels: chatModels,
+          });
+      const turnModel = routedResolution.model;
+      if (routedResolution.routed) {
+        updateActiveSession((sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) =>
+            m.id === assistantMsgId ? { ...m, model: turnModel } : m
+          ),
+        }));
+      }
+      if (storageHydratedRef.current) {
+        void persistKv(PERSISTENCE_KEYS.activeModel, activeModel);
+      }
       const turnWorkspaceBefore = cloneWorkspaceSnapshot(workspaceSnapshot);
       setIsStreaming(true);
       userStoppedRef.current = false;
@@ -2625,8 +2804,7 @@ export default function App() {
         .filter(Boolean)
         .join('\n\n');
 
-      const latestUserText =
-        [...historyForModel].reverse().find((m) => m.role === 'user')?.content || '';
+      const latestUserText = latestUserMsg?.content || '';
       const memoryQuery = buildMemoryQueryText(historyForModel) || latestUserText;
       const willRankMemories =
         effectiveMemoryEnabled &&
@@ -2711,6 +2889,7 @@ export default function App() {
         webToolsEnabled: settings.webToolsEnabled,
         compactionToolEnabled: true,
         routinesToolEnabled: true,
+        findFilesToolEnabled: true,
         rankedMemories: memoryRanking?.ranked,
         relevantMemoryIds: memoryRanking?.relevantIds,
         artifactVersions: activeSessionRef.current.artifactVersions,
@@ -2721,6 +2900,9 @@ export default function App() {
         skills: skillsRef.current,
         invokedSkillIds: invokedSkills.map((s) => s.id),
         turnDirective: regenerateDirective || undefined,
+        planMode: effectivePlanMode,
+        workspaceReadOnly: effectivePlanMode,
+        runCommandEnabled: !effectivePlanMode,
       };
 
       const turnSessionId = activeSessionRef.current.id;
@@ -2741,7 +2923,7 @@ export default function App() {
             routineActions,
             skills: skillsRef.current,
             skillActions,
-            autoVerifyEnabled: settings.autoVerifyEnabled,
+            autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
             autoVerifyCommand: settings.autoVerifyCommand,
             signal: controller.signal,
             onChunk: (accumulated, stats, steps) => {
@@ -2775,6 +2957,7 @@ export default function App() {
             model: turnModel,
             endpoint: settings.endpoint,
             transport: settings.transport,
+            provider: settings.provider,
           });
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
@@ -2783,6 +2966,11 @@ export default function App() {
             workspaceFiles: effectiveWorkspaceFiles,
             artifactVersions: activeSessionRef.current.artifactVersions,
             diskRoot,
+            workspaceReadOnly: effectivePlanMode,
+            disableRunCommand: effectivePlanMode,
+            enableFindFiles: true,
+            planMode: effectivePlanMode,
+            allowSubAgents: true,
             ragContextBlock,
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
@@ -3233,7 +3421,11 @@ export default function App() {
   const handleSubmit = useCallback(
     async (
       overridePrompt?: string,
-      queuedPayload?: { attachments?: UploadedAttachment[]; quotes?: QuotedExcerpt[] }
+      queuedPayload?: {
+        attachments?: UploadedAttachment[];
+        quotes?: QuotedExcerpt[];
+        planModeOverride?: boolean;
+      }
     ) => {
       const isFromComposer = overridePrompt === undefined && !queuedPayload;
       const text = (overridePrompt ?? prompt).trim();
@@ -3250,6 +3442,11 @@ export default function App() {
       if ((!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isStreaming) {
         return;
       }
+
+      const effectivePlanMode =
+        queuedPayload?.planModeOverride !== undefined
+          ? queuedPayload.planModeOverride
+          : planModeRef.current;
 
       const currentSess = activeSessionRef.current;
       const userMsg: ChatMessage = {
@@ -3272,6 +3469,7 @@ export default function App() {
         content: '',
         createdAt: Date.now(),
         model: activeModel,
+        ...(effectivePlanMode ? { planMode: true } : {}),
       };
 
       const nextTitle =
@@ -3301,7 +3499,10 @@ export default function App() {
         historyForModel,
         assistantMsgId,
         currentSess.files,
-        currentSess.diskRoot
+        currentSess.diskRoot,
+        undefined,
+        undefined,
+        effectivePlanMode
       );
     },
     [
@@ -3314,6 +3515,82 @@ export default function App() {
       executeAssistantTurn,
     ]
   );
+
+  const handleApprovePlan = useCallback(
+    (messageId: string, planId: string, editedPlan: string, planTitle: string) => {
+      if (isStreaming) return;
+      updateActiveSession((sess) => ({
+        ...sess,
+        messages: sess.messages.map((m) =>
+          m.id === messageId
+            ? {
+                ...m,
+                planStates: {
+                  ...(m.planStates || {}),
+                  [planId]: { content: editedPlan, status: 'executed' as const },
+                },
+              }
+            : m
+        ),
+      }));
+      setPlanMode(false);
+      planModeRef.current = false;
+      const execPrompt = `Execute the approved plan "${planTitle}":\n\n${editedPlan}`;
+      void handleSubmit(execPrompt, { planModeOverride: false });
+    },
+    [isStreaming, updateActiveSession, handleSubmit]
+  );
+
+  const handleRequestPlanChanges = useCallback((_messageId: string, planTitle: string) => {
+    setPlanMode(true);
+    setPrompt(`Please revise the plan "${planTitle}": `);
+    setQuoteFocusNonce((n) => n + 1);
+  }, []);
+
+  const activeContextBudget = useMemo(() => {
+    const sysPrompt = buildHarnessSystemPrompt(
+      settings.systemPreset,
+      settings.customSystemPrompt,
+      activeSession.files,
+      settings.agentMode,
+      {
+        activeEmbeddingModel: activeEmbeddingModel || undefined,
+        memories: settings.memoryEnabled && !activeSession.incognito ? memories : [],
+        sessionId: activeSession.id,
+        compactedSummary: activeSession.compactedSummary,
+        memoryEnabled: settings.memoryEnabled && !activeSession.incognito,
+        webToolsEnabled: settings.webToolsEnabled,
+        compactionToolEnabled: true,
+        routinesToolEnabled: true,
+        subAgentsEnabled: settings.agentMode,
+        skills,
+      }
+    );
+    return computeContextBudget({
+      systemPrompt: sysPrompt,
+      tools: settings.agentMode ? AGENT_TOOL_DEFINITIONS : undefined,
+      messages: activeSession.messages,
+      compactedMessageCount: activeSession.compactedMessageCount,
+      compactedSummary: activeSession.compactedSummary,
+      numCtx: settings.numCtx,
+    });
+  }, [
+    settings.systemPreset,
+    settings.customSystemPrompt,
+    settings.agentMode,
+    settings.memoryEnabled,
+    settings.webToolsEnabled,
+    settings.numCtx,
+    activeSession.files,
+    activeSession.incognito,
+    activeSession.id,
+    activeSession.compactedSummary,
+    activeSession.compactedMessageCount,
+    activeSession.messages,
+    activeEmbeddingModel,
+    memories,
+    skills,
+  ]);
 
   const handleQueuePrompt = useCallback(() => {
     const sid = activeSessionRef.current.id;
@@ -4328,6 +4605,44 @@ export default function App() {
                 })
               )}
             </div>
+
+            {sessionSearchQuery.trim() && historySearchHits.length > 0 && (
+              <div className="space-y-1 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06]" data-testid="sidebar-fts-results">
+                <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                  <span>Full-Text Matches</span>
+                  <span className="font-mono tabular-nums">{historySearchHits.length}</span>
+                </div>
+                {historySearchHits.map((hit) => (
+                  <button
+                    key={`${hit.sessionId}-${hit.messageId}`}
+                    type="button"
+                    onClick={() => {
+                      setActiveView('chat');
+                      setActiveSessionId(hit.sessionId);
+                      setHighlightedMessageId(hit.messageId);
+                      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+                      highlightTimerRef.current = window.setTimeout(() => {
+                        setHighlightedMessageId(null);
+                      }, 2800);
+                      window.setTimeout(() => {
+                        document
+                          .getElementById(`message-${hit.messageId}`)
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 120);
+                      if (window.innerWidth < 1024) setSidebarOpen(false);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-200/50 dark:hover:bg-white/[0.05] transition-colors space-y-0.5"
+                  >
+                    <div className="text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                      {hit.sessionTitle}
+                    </div>
+                    <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-snug">
+                      {hit.snippet}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Compact Workspace Nav & Bottom Utility Dock */}
@@ -4419,6 +4734,10 @@ export default function App() {
                 <span className="truncate">
                   {settings.demoMode
                     ? 'Demo Mode'
+                    : settings.provider === 'openai'
+                    ? connectionStatus.ok
+                      ? 'OpenAI Online'
+                      : 'OpenAI Offline'
                     : connectionStatus.ok
                     ? 'Ollama Online'
                     : 'Ollama Offline'}
@@ -4983,6 +5302,8 @@ export default function App() {
                         onRevertFile={handleRevertFile}
                         onRevertArtifactPatch={handleRevertArtifactPatch}
                         onApproveCommand={handleApproveCommand}
+                        onApprovePlan={handleApprovePlan}
+                        onRequestPlanChanges={handleRequestPlanChanges}
                         onEditAndRegenerate={handleEditAndRegenerate}
                         onRegenerateMessage={handleRegenerateAssistant}
                         onForkFromMessage={handleForkFromMessage}
@@ -5041,6 +5362,9 @@ export default function App() {
                   onToggleAgentMode={() =>
                     setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
                   }
+                  planMode={planMode}
+                  onTogglePlanMode={() => setPlanMode((v) => !v)}
+                  contextBudget={activeContextBudget}
                   thinkingSupported={thinkingSupported}
                   thinkEnabled={settings.thinkEnabled}
                   onToggleThinkEnabled={() =>

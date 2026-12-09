@@ -1894,5 +1894,54 @@ test('executeWorkspaceTool supports get_current_time even when workspace access 
   assert.match(artRes.output, /kanban-1 \("Kanban Board", type: react, v1, 2 lines\): Interactive task board\./);
 });
 
+test('extractStreamingToolSteps surfaces bufferingToolCall placeholder, Qwen3.5 XML function calls, and partial native args', () => {
+  // 1. Silent native tool-call buffering by Ollama after thinking/prose
+  const bufferingSteps = extractStreamingToolSteps('', undefined, 0, true);
+  assert.equal(bufferingSteps.length, 1);
+  assert.equal(bufferingSteps[0].name, 'preparing_tool_call');
+  assert.equal(bufferingSteps[0].status, 'running');
+  assert.match(String(bufferingSteps[0].arguments._liveProgress), /streaming tool call/i);
+
+  // Should not emit placeholder when bufferingToolCall is false
+  assert.deepEqual(extractStreamingToolSteps('', undefined, 0, false), []);
+
+  // 2. Partial and complete Qwen3.5 XML <function=...> / <parameter=...> tool calls
+  const partialQwenXml = `<tool_call>
+<function=write_file>
+<parameter=path>diagrams/web-app-architecture.mmd</parameter>
+<parameter=content>
+graph TD
+  A[Browser] --> B[API]
+  B --> C[DB]`;
+  const liveQwenSteps = extractStreamingToolSteps(partialQwenXml, undefined, 0, true);
+  assert.equal(liveQwenSteps.length, 1);
+  assert.equal(liveQwenSteps[0].name, 'write_file');
+  assert.equal(liveQwenSteps[0].arguments.path, 'diagrams/web-app-architecture.mmd');
+  assert.match(String(liveQwenSteps[0].arguments._liveProgress), /writing ~3 lines/);
+
+  const closedQwenXml = `${partialQwenXml}
+</parameter>
+</function>
+</tool_call>`;
+  const parsedXml = parseXmlToolCalls(closedQwenXml);
+  assert.equal(parsedXml.length, 1);
+  assert.equal(parsedXml[0].name, 'write_file');
+  assert.equal(parsedXml[0].arguments.path, 'diagrams/web-app-architecture.mmd');
+  assert.match(String(parsedXml[0].arguments.content), /graph TD/);
+
+  // 3. Partial JSON string arguments on nativeToolCalls
+  const partialNative = extractStreamingToolSteps(
+    '',
+    [{ function: { name: 'write_file', arguments: '{"path":"diagrams/arch.mmd","content":"graph TD\\nA-->B' } }],
+    1,
+    false
+  );
+  assert.equal(partialNative.length, 1);
+  assert.equal(partialNative[0].name, 'write_file');
+  assert.equal(partialNative[0].arguments.path, 'diagrams/arch.mmd');
+  assert.match(String(partialNative[0].arguments._liveProgress), /writing ~2 lines/);
+});
+
+
 
 

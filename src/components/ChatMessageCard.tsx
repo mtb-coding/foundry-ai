@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Code2,
   Copy,
   Database,
@@ -35,6 +36,7 @@ import {
   Sparkles,
   StopCircle,
   Terminal,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
@@ -46,6 +48,7 @@ import type {
   ParsedArtifact,
   ParsedFileOp,
   ParsedPatchOp,
+  ParsedPlan,
 } from '../types/harness';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { normalizeQuotedText } from '../utils/messageQuotes';
@@ -66,6 +69,7 @@ import {
   REGENERATE_MODIFIERS,
   type RegenerateModifierId,
 } from '../utils/regenerateModifiers';
+import { normalizeFollowUpList } from '../utils/followUps';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 
@@ -89,6 +93,8 @@ interface ChatMessageCardProps {
   onRevertFile?: (path: string) => void;
   onRevertArtifactPatch?: (artifactId: string) => void;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
+  onApprovePlan?: (messageId: string, planId: string, editedPlan: string, planTitle: string) => void;
+  onRequestPlanChanges?: (messageId: string, planTitle: string) => void;
   onEditAndRegenerate?: (messageId: string, newContent: string) => void;
   onRegenerateMessage?: (
     messageId: string,
@@ -124,6 +130,20 @@ function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): b
 
 function summarizeStepArgs(step: AgentToolStep): string {
   const args = step.arguments || {};
+  if (step.name === 'preparing_tool_call') {
+    return '';
+  }
+  if (step.name === 'spawn_subagents') {
+    if (step.subAgents && step.subAgents.length > 0) {
+      const roles = step.subAgents.map((s) => s.role).join(', ');
+      return `${step.subAgents.length} parallel (${roles})`;
+    }
+    if (Array.isArray(args.tasks)) {
+      return `${args.tasks.length} subtask${args.tasks.length === 1 ? '' : 's'}`;
+    }
+    if (typeof args.role === 'string' && args.role.trim()) return args.role.trim();
+    return 'parallel subtasks';
+  }
   if (step.name === 'get_current_time') {
     return 'local date & time';
   }
@@ -177,6 +197,16 @@ function summarizeStepArgs(step: AgentToolStep): string {
   return '';
 }
 
+const RunningElapsedBadge: React.FC = () => {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  if (elapsedSec <= 0) return null;
+  return <span className="text-zinc-400 tabular-nums">{elapsedSec}s</span>;
+};
+
 const ToolStepsPanel: React.FC<{
   steps: AgentToolStep[];
   isStreaming?: boolean;
@@ -197,6 +227,8 @@ const ToolStepsPanel: React.FC<{
     : activeRunningStep
     ? activeRunningStep.name === 'auto_verify'
       ? 'Verifying...'
+      : activeRunningStep.name === 'preparing_tool_call'
+      ? 'Preparing tool call...'
       : activeHeaderSummary
       ? `${activeRunningStep.name} ${activeHeaderSummary}`
       : `Running ${activeRunningStep.name}`
@@ -299,13 +331,21 @@ const ToolStepsPanel: React.FC<{
                       />
                     ) : isSkillTool ? (
                       <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    ) : step.name === 'spawn_subagents' ? (
+                      <Users className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                     ) : step.name === 'read_image' ? (
                       <Eye className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     ) : (
                       <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                     )}
                     <span className="font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">
-                      {isAutoVerify ? 'Auto-Verify' : step.name}
+                      {isAutoVerify
+                        ? 'Auto-Verify'
+                        : step.name === 'preparing_tool_call'
+                        ? 'Preparing tool call'
+                        : step.name === 'spawn_subagents'
+                        ? 'Parallel Sub-Agents'
+                        : step.name}
                     </span>
                     {summary && (
                       <span className="text-zinc-500 dark:text-zinc-400 truncate">
@@ -315,9 +355,11 @@ const ToolStepsPanel: React.FC<{
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
-                    {step.durationMs !== undefined && (
+                    {step.durationMs !== undefined ? (
                       <span className="text-zinc-400 tabular-nums">{step.durationMs}ms</span>
-                    )}
+                    ) : isRunning ? (
+                      <RunningElapsedBadge />
+                    ) : null}
                     <span
                       className={
                         step.status === 'completed'
@@ -341,6 +383,52 @@ const ToolStepsPanel: React.FC<{
                     </span>
                   </div>
                 </div>
+
+                {step.subAgents && step.subAgents.length > 0 && (
+                  <div
+                    data-testid="subagent-cards-grid"
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1.5"
+                  >
+                    {step.subAgents.map((sub) => (
+                      <div
+                        key={sub.id}
+                        className={`rounded-lg border px-2.5 py-2 space-y-1 text-[11px] ${
+                          sub.status === 'running'
+                            ? 'border-indigo-500/30 bg-indigo-500/5'
+                            : sub.status === 'error'
+                            ? 'border-red-500/30 bg-red-500/5'
+                            : 'border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#141418]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-800 dark:text-zinc-100 truncate">
+                            {sub.status === 'running' ? (
+                              <Loader2 className="w-3 h-3 text-indigo-500 animate-spin shrink-0" />
+                            ) : sub.status === 'error' ? (
+                              <AlertCircle className="w-3 h-3 text-red-500 shrink-0" />
+                            ) : (
+                              <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                            )}
+                            <span className="truncate">{sub.role}</span>
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-zinc-200/70 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
+                            {sub.mode === 'edit' ? 'edit' : 'read-only'}
+                          </span>
+                        </div>
+                        <div className="text-zinc-500 dark:text-zinc-400 line-clamp-2 leading-snug">
+                          {sub.task}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-400 pt-0.5">
+                          <span className="truncate">{sub.model || 'active model'}</span>
+                          <span className="shrink-0 tabular-nums">
+                            {sub.toolCount} tool{sub.toolCount === 1 ? '' : 's'}
+                            {sub.durationMs !== undefined ? ` · ${(sub.durationMs / 1000).toFixed(1)}s` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {step.status === 'awaiting_approval' && onApproveCommand && isStreaming ? (
                   <div className="relative z-10 flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
@@ -432,7 +520,11 @@ const ThinkingPanel: React.FC<{ text: string; live?: boolean }> = ({ text, live 
         className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
       >
         <span className="inline-flex items-center gap-2 font-medium">
-          <Brain className="w-3.5 h-3.5 text-zinc-400" />
+          {live ? (
+            <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin" />
+          ) : (
+            <Brain className="w-3.5 h-3.5 text-zinc-400" />
+          )}
           {live ? 'Thinking...' : 'Reasoning Trace'}
         </span>
         {expanded || live ? (
@@ -446,6 +538,121 @@ const ThinkingPanel: React.FC<{ text: string; live?: boolean }> = ({ text, live 
           {text}
         </div>
       )}
+    </div>
+  );
+};
+
+const EditablePlanCard: React.FC<{
+  plan: ParsedPlan;
+  messageId: string;
+  planState?: { content: string; status: 'draft' | 'approved' | 'executed' };
+  isStreaming?: boolean;
+  onApprovePlan?: (messageId: string, planId: string, editedPlan: string, planTitle: string) => void;
+  onRequestPlanChanges?: (messageId: string, planTitle: string) => void;
+}> = ({ plan, messageId, planState, isStreaming = false, onApprovePlan, onRequestPlanChanges }) => {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(planState?.content ?? plan.content);
+  const status = planState?.status || 'draft';
+
+  useEffect(() => {
+    if (!editing && !planState?.content) {
+      setDraft(plan.content);
+    }
+  }, [plan.content, editing, planState?.content]);
+
+  return (
+    <div
+      data-testid="editable-plan-card"
+      className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.04] dark:bg-[#151520] overflow-hidden"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-indigo-500/15">
+        <div className="flex items-center gap-2 min-w-0">
+          <ClipboardList className="w-4 h-4 text-indigo-500 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+              {plan.title}
+            </div>
+            <div className="text-[10.5px] font-mono text-indigo-600 dark:text-indigo-400">
+              {plan.isStreaming
+                ? 'Drafting read-only plan...'
+                : status === 'approved' || status === 'executed'
+                ? 'Approved · Executed'
+                : 'Plan Mode · Review & Edit before Execution'}
+            </div>
+          </div>
+        </div>
+
+        {!plan.isStreaming && !isStreaming && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="edit-plan-btn"
+              onClick={() => setEditing((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
+            >
+              <Pencil className="w-3 h-3" />
+              {editing ? 'Preview' : 'Edit Plan'}
+            </button>
+            {onRequestPlanChanges && (
+              <button
+                type="button"
+                onClick={() => onRequestPlanChanges(messageId, plan.title)}
+                className="px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] transition-colors"
+              >
+                Request Changes
+              </button>
+            )}
+            {onApprovePlan && (
+              <button
+                type="button"
+                data-testid="approve-execute-plan-btn"
+                onClick={() => {
+                  setEditing(false);
+                  onApprovePlan(messageId, plan.id, draft.trim() || plan.content, plan.title);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-colors ${
+                  status === 'approved' || status === 'executed'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                }`}
+              >
+                {status === 'approved' || status === 'executed' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current" />
+                )}
+                {status === 'approved' || status === 'executed' ? 'Re-Run Plan' : 'Approve & Execute'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="px-4 py-3">
+        {editing ? (
+          <div className="space-y-2">
+            <textarea
+              data-testid="plan-editor-textarea"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={12}
+              className="w-full rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-[#0E0E13] px-3 py-2.5 text-xs font-mono leading-relaxed text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-indigo-400 resize-y"
+            />
+            <div className="flex items-center justify-between text-[11px] text-zinc-500">
+              <span>Edits will be sent as the approved plan when you click Approve &amp; Execute.</span>
+              <button
+                type="button"
+                onClick={() => setDraft(plan.content)}
+                className="text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 underline"
+              >
+                Reset edits
+              </button>
+            </div>
+          </div>
+        ) : (
+          <MarkdownRenderer text={draft || plan.content} />
+        )}
+      </div>
     </div>
   );
 };
@@ -470,6 +677,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   onRevertFile,
   onRevertArtifactPatch,
   onApproveCommand,
+  onApprovePlan,
+  onRequestPlanChanges,
   onEditAndRegenerate,
   onRegenerateMessage,
   onForkFromMessage,
@@ -1450,8 +1659,42 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             );
           }
 
+          if (seg.kind === 'plan') {
+            return (
+              <EditablePlanCard
+                key={`plan-${seg.plan.id}-${i}`}
+                plan={seg.plan}
+                messageId={message.id}
+                planState={message.planStates?.[seg.plan.id]}
+                isStreaming={isStreaming}
+                onApprovePlan={onApprovePlan}
+                onRequestPlanChanges={onRequestPlanChanges}
+              />
+            );
+          }
+
           return null;
         })}
+
+        {!isStreaming &&
+          message.planMode &&
+          parsed.plans.length === 0 &&
+          message.content.trim() &&
+          onApprovePlan && (
+            <EditablePlanCard
+              plan={{
+                id: 'plan-fallback',
+                title: 'Proposed Plan',
+                content: message.content.trim(),
+                isStreaming: false,
+              }}
+              messageId={message.id}
+              planState={message.planStates?.['plan-fallback']}
+              isStreaming={false}
+              onApprovePlan={onApprovePlan}
+              onRequestPlanChanges={onRequestPlanChanges}
+            />
+          )}
 
         {isStreaming &&
           !isThinkingNow &&
@@ -1460,7 +1703,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               (seg.kind === 'artifact' && seg.artifact.isStreaming) ||
               (seg.kind === 'file' && seg.file.isStreaming) ||
               (seg.kind === 'patch' && seg.patch.isStreaming) ||
-              (seg.kind === 'memory' && seg.memory.isStreaming)
+              (seg.kind === 'memory' && seg.memory.isStreaming) ||
+              (seg.kind === 'plan' && seg.plan.isStreaming)
           ) &&
           !allSteps.some((s) => s.status === 'running' || s.status === 'awaiting_approval') && (
             <LiveStreamStatus
@@ -1846,28 +2090,31 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       {isLatestAssistant &&
         !isStreaming &&
         onSelectFollowUp &&
-        message.followUps &&
-        message.followUps.length > 0 && (
-          <div data-testid="suggested-followups" className="pt-2 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-              <Sparkles className="w-3 h-3 text-zinc-400 dark:text-zinc-500" />
-              <span>Follow-ups</span>
+        (() => {
+          const normalizedFollowUps = normalizeFollowUpList(message.followUps, 3);
+          if (normalizedFollowUps.length === 0) return null;
+          return (
+            <div data-testid="suggested-followups" className="pt-2 space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                <Sparkles className="w-3 h-3 text-zinc-400 dark:text-zinc-500" />
+                <span>Follow-ups</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {normalizedFollowUps.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    data-testid="suggested-followup-btn"
+                    onClick={() => onSelectFollowUp(suggestion)}
+                    className="text-left px-3.5 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.16] text-[13px] text-zinc-700 dark:text-zinc-200 transition-all"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              {message.followUps.map((suggestion) => (
-                <button
-                  key={suggestion}
-                  type="button"
-                  data-testid="suggested-followup-btn"
-                  onClick={() => onSelectFollowUp(suggestion)}
-                  className="text-left px-3.5 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.16] text-[13px] text-zinc-700 dark:text-zinc-200 transition-all"
-                >
-                  {suggestion}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+          );
+        })()}
     </div>
   );
 };

@@ -10,6 +10,7 @@ import type {
   Routine,
   SkillEntry,
   StreamInterruption,
+  SubAgentRunSummary,
   WorkspaceFile,
 } from '../types/harness';
 import {
@@ -69,6 +70,19 @@ import {
   type OllamaWireMessage,
   type StreamThinkingMeta,
 } from './ollamaClient';
+import {
+  paginateNumberedLines,
+  truncateToolOutputSmart,
+  validateToolCallArguments,
+} from './contextBudget';
+import {
+  buildSubAgentDirective,
+  formatSubAgentBatchReport,
+  normalizeSubAgentTasks,
+  SUBAGENT_DEFAULT_MAX_STEPS,
+  summarizeSubAgentOutput,
+} from './subAgents';
+import { resolveRoutedModel } from './modelRouting';
 
 export const AGENT_TOOL_DEFINITIONS = [
   {
@@ -637,46 +651,134 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'spawn_subagents',
+      description:
+        'Spawn 1 to 3 isolated sub-agents in parallel, each with its own separate context window, to handle independent subtasks (codebase research, web research, analysis, isolated file edits, verification, or summarization) and return concise final reports to conserve parent context.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            description:
+              'Array of 1 to 3 subtask objects: [{ role: string, task: string, mode?: "readonly" | "edit", model?: string }]',
+          },
+          role: { type: 'string', description: 'Optional shorthand single-subagent role label' },
+          task: { type: 'string', description: 'Optional shorthand single-subagent task description' },
+          mode: {
+            type: 'string',
+            enum: ['readonly', 'edit'],
+            description: 'Optional shorthand mode for single-subagent delegation (default "readonly")',
+          },
+          model: { type: 'string', description: 'Optional model override for single-subagent delegation' },
+        },
+        required: [],
+      },
+    },
+  },
 ];
 
-export function parseXmlToolCalls(text: string): Array<{ name: string; arguments: Record<string, unknown> }> {
-  const calls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+export interface ParsedToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+  parseError?: string;
+}
+
+function parseXmlFunctionParameters(body: string): ParsedToolCall | null {
+  const fnMatch = body.match(/<function\s*=\s*([a-zA-Z0-9_.-]+)\s*>/i);
+  if (!fnMatch) return null;
+  const name = fnMatch[1].trim();
+  const args: Record<string, unknown> = {};
+  const paramRegex = /<parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)<\/parameter>/gi;
+  let pm: RegExpExecArray | null;
+  while ((pm = paramRegex.exec(body)) !== null) {
+    const key = pm[1].trim();
+    const rawVal = pm[2].replace(/^\n/, '').replace(/\n$/, '');
+    args[key] = rawVal;
+  }
+  return { name, arguments: args };
+}
+
+export function parseXmlToolCalls(text: string): ParsedToolCall[] {
+  const calls: ParsedToolCall[] = [];
   const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
+    const body = m[1];
+    let jsonErr: string | undefined;
     try {
-      const parsed = JSON.parse(m[1]);
+      const parsed = JSON.parse(body);
       if (parsed && typeof parsed.name === 'string') {
-        calls.push({
-          name: parsed.name,
-          arguments:
-            typeof parsed.arguments === 'object' && parsed.arguments !== null
-              ? parsed.arguments
-              : {},
-        });
+        if (
+          parsed.arguments !== undefined &&
+          (typeof parsed.arguments !== 'object' ||
+            parsed.arguments === null ||
+            Array.isArray(parsed.arguments))
+        ) {
+          calls.push({
+            name: parsed.name,
+            arguments: {},
+            parseError: '"arguments" must be a JSON object',
+          });
+        } else {
+          calls.push({
+            name: parsed.name,
+            arguments:
+              typeof parsed.arguments === 'object' && parsed.arguments !== null
+                ? parsed.arguments
+                : {},
+          });
+        }
+        continue;
       }
-    } catch {
-      // Ignore malformed XML tool_call
+    } catch (err) {
+      jsonErr = err instanceof Error ? err.message : 'Malformed JSON';
+      // Fall through to XML <function=...> / <parameter=...> format (Qwen3.5 / Qwen3-Coder)
+    }
+    const xmlFn = parseXmlFunctionParameters(body);
+    if (xmlFn) {
+      calls.push(xmlFn);
+      continue;
+    }
+    if (jsonErr && body.trim()) {
+      const hintedName = body.match(/"name"\s*:\s*"([^"]+)"/)?.[1]?.trim() || 'tool_call';
+      calls.push({
+        name: hintedName,
+        arguments: {},
+        parseError: jsonErr,
+      });
     }
   }
   return calls;
 }
 
-export function normalizeNativeToolCall(raw: NativeToolCall): {
-  name: string;
-  arguments: Record<string, unknown>;
-} {
+export function normalizeNativeToolCall(raw: NativeToolCall): ParsedToolCall {
   let args: Record<string, unknown> = {};
+  let parseError: string | undefined;
   if (typeof raw.function.arguments === 'string') {
-    try {
-      args = JSON.parse(raw.function.arguments);
-    } catch {
-      args = {};
+    const trimmed = raw.function.arguments.trim();
+    if (trimmed) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed as Record<string, unknown>;
+        } else {
+          parseError = `Expected JSON object for tool arguments, got ${Array.isArray(parsed) ? 'array' : typeof parsed}`;
+        }
+      } catch (err) {
+        parseError = err instanceof Error ? err.message : 'Malformed JSON arguments';
+      }
     }
   } else if (raw.function.arguments && typeof raw.function.arguments === 'object') {
     args = raw.function.arguments;
   }
-  return { name: raw.function.name, arguments: args };
+  return {
+    name: raw.function.name,
+    arguments: args,
+    ...(parseError ? { parseError } : {}),
+  };
 }
 
 /**
@@ -695,6 +797,31 @@ function extractPartialXmlToolCallArgs(rawBody: string): {
   name: string;
   arguments: Record<string, unknown>;
 } {
+  const xmlFnMatch = rawBody.match(/<function\s*=\s*([a-zA-Z0-9_.-]+)\s*>/i);
+  if (xmlFnMatch) {
+    const name = xmlFnMatch[1].trim() || 'tool_call';
+    const args: Record<string, unknown> = {};
+    const paramRegex = /<parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)(?:<\/parameter>|$)/gi;
+    let pm: RegExpExecArray | null;
+    while ((pm = paramRegex.exec(rawBody)) !== null) {
+      const key = pm[1].trim();
+      const val = pm[2].replace(/^\n/, '').replace(/\n$/, '');
+      if (key === 'content' || key === 'replace' || key === 'instructions') {
+        const lineCount = Math.max(1, val.split('\n').length);
+        args._liveProgress =
+          name === 'patch_file' || name === 'patch_artifact'
+            ? `patching (~${lineCount} ${lineCount === 1 ? 'line' : 'lines'})...`
+            : `writing ~${lineCount} ${lineCount === 1 ? 'line' : 'lines'}...`;
+      } else if (val.trim()) {
+        args[key] = val.trim();
+      }
+    }
+    if (!args._liveProgress) {
+      args._liveProgress = 'streaming arguments...';
+    }
+    return { name, arguments: args };
+  }
+
   const nameMatch = rawBody.match(/"name"\s*:\s*"([^"]+)"/);
   const name = nameMatch?.[1]?.trim() || 'tool_call';
   const args: Record<string, unknown> = {};
@@ -737,25 +864,34 @@ function extractPartialXmlToolCallArgs(rawBody: string): {
 /**
  * Extracts live in-progress AgentToolSteps while a model turn is still streaming:
  * - Native Ollama tool_calls emitted mid-stream
- * - Closed or partially streamed <tool_call>{...} payloads (e.g. write_file / patch_file / patch_artifact)
- * - In-progress <foundry_file> / <foundry_patch> tags written directly in text
+ * - Closed or partially streamed <tool_call>{...} or <tool_call><function=...> payloads
+ * - In-progress <foundry_file> / <foundry_patch> / <artifact> tags written directly in text
+ * - Silent native tool-call buffering by Ollama after thinking/prose (`bufferingToolCall`)
  */
 export function extractStreamingToolSteps(
   accumulatedText: string,
   nativeToolCalls: NativeToolCall[] | undefined,
-  turnIndex: number
+  turnIndex: number,
+  bufferingToolCall = false
 ): AgentToolStep[] {
   const live: AgentToolStep[] = [];
 
   if (nativeToolCalls && nativeToolCalls.length > 0) {
     nativeToolCalls.forEach((raw, idx) => {
       const normalized = normalizeNativeToolCall(raw);
-      const args: Record<string, unknown> = { ...normalized.arguments };
+      let args: Record<string, unknown> = { ...normalized.arguments };
+      if (
+        Object.keys(args).length === 0 &&
+        typeof raw.function.arguments === 'string' &&
+        raw.function.arguments.trim().length > 0
+      ) {
+        args = extractPartialXmlToolCallArgs(raw.function.arguments).arguments;
+      }
       if (normalized.name === 'write_file' && typeof args.content === 'string') {
         const lines = args.content.split('\n').length;
         args._liveProgress = `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...`;
       } else if (normalized.name === 'patch_file' || normalized.name === 'patch_artifact') {
-        args._liveProgress = 'preparing patch...';
+        args._liveProgress = args._liveProgress || 'preparing patch...';
       }
       live.push({
         id: `stream-native-${turnIndex}-${idx}`,
@@ -788,7 +924,7 @@ export function extractStreamingToolSteps(
             };
           }
         } catch {
-          parsedCall = null;
+          parsedCall = parseXmlFunctionParameters(body);
         }
       }
       if (!parsedCall) {
@@ -865,6 +1001,17 @@ export function extractStreamingToolSteps(
         },
         status: p.isStreaming ? 'running' : 'completed',
       });
+    });
+  }
+
+  if (live.length === 0 && bufferingToolCall) {
+    live.push({
+      id: `stream-buffering-${turnIndex}`,
+      name: 'preparing_tool_call',
+      arguments: {
+        _liveProgress: 'streaming tool call arguments...',
+      },
+      status: 'running',
     });
   }
 
@@ -1036,6 +1183,45 @@ export interface ToolExecutionContext {
   now?: () => Date;
 }
 
+function getImmediateFileDiagnostics(
+  path: string,
+  files: Record<string, WorkspaceFile>
+): string {
+  const file = files[path];
+  if (!file) return '';
+  if (!/\.(?:tsx?|jsx?|mjs|cjs|py|json)$/i.test(path)) return '';
+  try {
+    const res = verifyWorkspaceStatic({ [path]: file });
+    if (res.exitCode !== 0) {
+      const detail = (res.stderr || res.stdout || '').trim();
+      if (detail) {
+        return `\n\n[Immediate Diagnostics for ${path}]\n${truncateToolOutputSmart(detail, { maxChars: 2400 })}`;
+      }
+    }
+  } catch {
+    // Ignore unexpected static verifier failures so tool edits still succeed.
+  }
+  return '';
+}
+
+function getImmediateArtifactDiagnostics(artifact: ParsedArtifact): string {
+  if (artifact.type !== 'react' && !(artifact.type === 'code' && isPythonLanguage(artifact.language))) {
+    return '';
+  }
+  try {
+    const res = verifyWorkspaceStatic({}, [artifact]);
+    if (res.exitCode !== 0) {
+      const detail = (res.stderr || res.stdout || '').trim();
+      if (detail) {
+        return `\n\n[Immediate Diagnostics for artifact "${artifact.title}"]\n${truncateToolOutputSmart(detail, { maxChars: 2400 })}`;
+      }
+    }
+  } catch {
+    // Ignore unexpected static verifier failures.
+  }
+  return '';
+}
+
 export async function executeWorkspaceTool(
   name: string,
   args: Record<string, unknown>,
@@ -1107,7 +1293,13 @@ export async function executeWorkspaceTool(
         return { status: 'completed', output: 'Workspace is empty (0 files).' };
       }
       const lines = keys.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
-      return { status: 'completed', output: lines.join('\n') };
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(lines.join('\n'), {
+          maxChars: 10_000,
+          hint: 'Pass directory="..." or use find_files to narrow results.',
+        }),
+      };
     }
 
     if (name === 'find_files') {
@@ -1126,7 +1318,10 @@ export async function executeWorkspaceTool(
         };
       }
       const lines = matches.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
-      return { status: 'completed', output: lines.join('\n') };
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(lines.join('\n'), { maxChars: 10_000 }),
+      };
     }
 
     if (name === 'read_file') {
@@ -1135,14 +1330,12 @@ export async function executeWorkspaceTool(
       if (!file) {
         return { status: 'error', output: `File not found: ${target}` };
       }
-      const allLines = file.content.split('\n');
-      const start = Math.max(1, Number(args.start_line || 1));
-      const end = Math.min(allLines.length, Number(args.end_line || allLines.length));
-      const numbered = allLines
-        .slice(start - 1, end)
-        .map((line, i) => `${start + i}: ${line}`)
-        .join('\n');
-      return { status: 'completed', output: numbered };
+      const paged = paginateNumberedLines(file.content, {
+        startLine: args.start_line !== undefined ? Number(args.start_line) : undefined,
+        endLine: args.end_line !== undefined ? Number(args.end_line) : undefined,
+        toolCallHintPrefix: `read_file(path="${target}"`,
+      });
+      return { status: 'completed', output: paged.output };
     }
 
     if (name === 'read_artifact') {
@@ -1174,16 +1367,14 @@ export async function executeWorkspaceTool(
             : `Artifact not found: "${requested}" (no artifacts exist in this session yet).`,
         };
       }
-      const allLines = resolved.latest.artifact.content.split('\n');
-      const start = Math.max(1, Number(args.start_line || 1));
-      const end = Math.min(allLines.length, Number(args.end_line || allLines.length));
-      const numbered = allLines
-        .slice(start - 1, end)
-        .map((line, i) => `${start + i}: ${line}`)
-        .join('\n');
+      const paged = paginateNumberedLines(resolved.latest.artifact.content, {
+        startLine: args.start_line !== undefined ? Number(args.start_line) : undefined,
+        endLine: args.end_line !== undefined ? Number(args.end_line) : undefined,
+        toolCallHintPrefix: `read_artifact(id="${resolved.id}"`,
+      });
       return {
         status: 'completed',
-        output: `Artifact "${resolved.latest.artifact.title}" (id: ${resolved.id}, type: ${resolved.latest.artifact.type}, v${resolved.latest.version}, lines ${start}-${end} of ${allLines.length}):\n${numbered}`,
+        output: `Artifact "${resolved.latest.artifact.title}" (id: ${resolved.id}, type: ${resolved.latest.artifact.type}, v${resolved.latest.version}, lines ${paged.start}-${paged.end} of ${paged.totalLines}):\n${paged.output}`,
       };
     }
 
@@ -1223,7 +1414,10 @@ export async function executeWorkspaceTool(
         status: 'completed',
         output:
           matches.length > 0
-            ? matches.join('\n')
+            ? truncateToolOutputSmart(matches.join('\n'), {
+                maxChars: 12_000,
+                hint: 'Narrow with path_filter or lower max_results.',
+              })
             : `No matches found for "${query}"${pathFilter ? ` in files matching "${pathFilter}"` : ''}.`,
       };
     }
@@ -1248,7 +1442,10 @@ export async function executeWorkspaceTool(
             `${h.path}:${h.startLine}-${h.endLine} (${Math.round(h.score * 100)}%)\n${h.text}`
         )
         .join('\n\n---\n\n');
-      return { status: 'completed', output: out };
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(out, { maxChars: 12_000 }),
+      };
     }
 
     if (name === 'write_file') {
@@ -1265,9 +1462,10 @@ export async function executeWorkspaceTool(
         previousContent: prev !== content ? prev : undefined,
       };
       ctx.onUpsertFile(path, content, prev);
+      const diagnostics = getImmediateFileDiagnostics(path, ctx.files);
       return {
         status: 'completed',
-        output: `Wrote ${path} (${content.split('\n').length} lines).`,
+        output: `Wrote ${path} (${content.split('\n').length} lines).${diagnostics}`,
       };
     }
 
@@ -1328,9 +1526,10 @@ export async function executeWorkspaceTool(
         matchType,
       });
       const latestVersion = updatedVersions[updatedVersions.length - 1];
+      const diagnostics = getImmediateArtifactDiagnostics(latestVersion.artifact);
       return {
         status: 'completed',
-        output: `Patched artifact "${latestVersion.artifact.title}" (id: ${resolved.id}, v${latestVersion.version}) at line ${lineStart} (${matchType}).`,
+        output: `Patched artifact "${latestVersion.artifact.title}" (id: ${resolved.id}, v${latestVersion.version}) at line ${lineStart} (${matchType}).${diagnostics}`,
       };
     }
 
@@ -1372,9 +1571,10 @@ export async function executeWorkspaceTool(
         previousContent: existing.content,
       };
       ctx.onUpsertFile(path, res.patchedContent, existing.content);
+      const diagnostics = getImmediateFileDiagnostics(path, ctx.files);
       return {
         status: 'completed',
-        output: `Patched ${path} at line ${res.hunkResults[0]?.lineStart || 1} (${res.hunkResults[0]?.matchType}).`,
+        output: `Patched ${path} at line ${res.hunkResults[0]?.lineStart || 1} (${res.hunkResults[0]?.matchType}).${diagnostics}`,
       };
     }
 
@@ -1421,7 +1621,11 @@ export async function executeWorkspaceTool(
         .join('\n\n');
       return {
         status: res.exitCode === 0 ? 'completed' : 'error',
-        output: combined,
+        output: truncateToolOutputSmart(combined, {
+          maxChars: 12_000,
+          headRatio: 0.45,
+          hint: 'Filter command output (e.g. head/tail/grep) if you need specific lines.',
+        }),
       };
     }
 
@@ -1915,6 +2119,8 @@ export async function runLiveOllamaAgentLoop(params: {
   workspaceAccessDisabled?: boolean;
   enableFindFiles?: boolean;
   disableRunCommand?: boolean;
+  planMode?: boolean;
+  allowSubAgents?: boolean;
   ragContextBlock?: string;
   promptOptions?: HarnessPromptOptions;
   compactedMessageCount?: number;
@@ -1966,6 +2172,8 @@ export async function runLiveOllamaAgentLoop(params: {
     workspaceAccessDisabled = false,
     enableFindFiles = false,
     disableRunCommand = false,
+    planMode = false,
+    allowSubAgents = true,
     ragContextBlock,
     promptOptions,
     compactedMessageCount,
@@ -1989,6 +2197,8 @@ export async function runLiveOllamaAgentLoop(params: {
     streamTurn = streamOllamaWireTurn,
   } = params;
 
+  const effectiveReadOnly = workspaceReadOnly || planMode;
+  const effectiveDisableRunCommand = disableRunCommand || planMode;
   const localFiles: Record<string, WorkspaceFile> = { ...workspaceFiles };
   const localArtifacts: Record<string, ArtifactVersion[]> = {};
   for (const [artId, list] of Object.entries(artifactVersions || promptOptions?.artifactVersions || {})) {
@@ -1998,14 +2208,23 @@ export async function runLiveOllamaAgentLoop(params: {
   }
   const mutatedArtifactIds = new Set<string>();
   const sessionImages = collectSessionImageAttachments(messages);
+  const routedVision = resolveRoutedModel({
+    task: 'vision',
+    activeModel: model,
+    settings,
+  });
+  const hasVisionCapability = Boolean(visionSupported) || routedVision.routed;
   const canReadImage =
-    Boolean(visionSupported) && (Boolean(webActions?.readImage) || sessionImages.length > 0);
+    hasVisionCapability && (Boolean(webActions?.readImage) || sessionImages.length > 0);
   const readImageBudget = { used: 0, max: MAX_READ_IMAGES_PER_TURN };
-  let activePromptOptions: HarnessPromptOptions | undefined = promptOptions
-    ? { ...promptOptions, visionSupported: canReadImage }
-    : canReadImage
-    ? { visionSupported: true }
-    : undefined;
+  let activePromptOptions: HarnessPromptOptions | undefined = {
+    ...(promptOptions || {}),
+    visionSupported: canReadImage,
+    subAgentsEnabled: allowSubAgents,
+    workspaceReadOnly: effectiveReadOnly,
+    runCommandEnabled: !effectiveDisableRunCommand,
+    ...(planMode ? { planMode: true } : {}),
+  };
   let activeCompactedCount = compactedMessageCount || 0;
   let wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
     messages,
@@ -2030,9 +2249,9 @@ export async function runLiveOllamaAgentLoop(params: {
   const autoVerifyActive =
     Boolean(settings.autoVerifyEnabled) &&
     Boolean(autoVerifyCommand) &&
-    !workspaceReadOnly &&
+    !effectiveReadOnly &&
     !workspaceAccessDisabled &&
-    !disableRunCommand;
+    !effectiveDisableRunCommand;
   const autoVerifyMaxRetries = Math.max(1, Math.min(3, Number(settings.autoVerifyMaxRetries || 2)));
   const maxSteps = autoVerifyActive
     ? Math.min(14, baseMaxSteps + autoVerifyMaxRetries)
@@ -2047,6 +2266,7 @@ export async function runLiveOllamaAgentLoop(params: {
 
     const activeTools = AGENT_TOOL_DEFINITIONS.filter((tool) => {
       const fnName = tool.function.name;
+      if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
       if (
         workspaceAccessDisabled &&
         (fnName === 'list_files' ||
@@ -2064,7 +2284,7 @@ export async function runLiveOllamaAgentLoop(params: {
         return false;
       }
       if (
-        workspaceReadOnly &&
+        effectiveReadOnly &&
         (fnName === 'write_file' ||
           fnName === 'patch_file' ||
           fnName === 'patch_artifact' ||
@@ -2073,7 +2293,7 @@ export async function runLiveOllamaAgentLoop(params: {
       ) {
         return false;
       }
-      if (disableRunCommand && fnName === 'run_command') return false;
+      if (effectiveDisableRunCommand && fnName === 'run_command') return false;
       if (!enableFindFiles && fnName === 'find_files') return false;
       if (!semanticSearch && fnName === 'semantic_search') return false;
       if (!webActions && (fnName === 'web_search' || fnName === 'fetch_url' || fnName === 'search_images')) {
@@ -2129,7 +2349,12 @@ export async function runLiveOllamaAgentLoop(params: {
       onChunk: (accumulated, stats, thinking) => {
         if (stats) lastStats = stats;
         if (thinking?.thinking) lastThinking = thinking.thinking;
-        const liveSteps = extractStreamingToolSteps(accumulated, thinking?.toolCalls, turn);
+        const liveSteps = extractStreamingToolSteps(
+          accumulated,
+          thinking?.toolCalls,
+          turn,
+          Boolean(thinking?.bufferingToolCall)
+        );
         const visibleText = stripStreamingToolCallMarkup(accumulated);
         onUpdate(
           visibleText,
@@ -2511,6 +2736,162 @@ export async function runLiveOllamaAgentLoop(params: {
       round.stepIds.push(stepId);
       emitStepUpdate();
 
+      const started = performance.now();
+
+      // 1. Graceful JSON & schema validation — feed clear validation errors back for self-correction
+      const validation = validateToolCallArguments(
+        call.name,
+        call.arguments,
+        call.parseError,
+        activeTools
+      );
+      if (!validation.valid) {
+        step.status = 'error';
+        step.output = validation.error || `Invalid arguments for tool "${call.name}".`;
+        step.durationMs = Math.round(performance.now() - started);
+        emitStepUpdate();
+        wireMessages.push({
+          role: 'tool',
+          content: step.output,
+        });
+        continue;
+      }
+
+      // 2. Parallel isolated sub-agent orchestration (`spawn_subagents`)
+      if (call.name === 'spawn_subagents') {
+        const normalized = normalizeSubAgentTasks(call.arguments, {
+          forceReadOnly: effectiveReadOnly,
+        });
+        if (normalized.error || normalized.tasks.length === 0) {
+          step.status = 'error';
+          step.output = normalized.error || 'No valid sub-agent tasks supplied.';
+          step.durationMs = Math.round(performance.now() - started);
+          emitStepUpdate();
+          wireMessages.push({ role: 'tool', content: step.output });
+          continue;
+        }
+
+        const subSummaries: SubAgentRunSummary[] = normalized.tasks.map((spec) => {
+          const resolvedModel =
+            spec.model ||
+            (spec.mode === 'edit'
+              ? resolveRoutedModel({ task: 'coding', activeModel: model, settings }).model
+              : model);
+          return {
+            id: spec.id,
+            role: spec.role,
+            task: spec.task,
+            mode: spec.mode,
+            model: resolvedModel,
+            status: 'running',
+            toolCount: 0,
+          };
+        });
+        step.subAgents = subSummaries.map((s) => ({ ...s }));
+        emitStepUpdate();
+
+        await Promise.all(
+          normalized.tasks.map(async (spec, idx) => {
+            const subStart = performance.now();
+            const subModel = subSummaries[idx].model || model;
+            const subReadOnly = effectiveReadOnly || spec.mode === 'readonly';
+            const subSettings: InferenceSettings = {
+              ...settings,
+              maxAgentSteps: Math.min(settings.maxAgentSteps || 4, SUBAGENT_DEFAULT_MAX_STEPS),
+              autoVerifyEnabled: false,
+            };
+            const subUserMessage: ChatMessage = {
+              id: `sub-msg-${spec.id}`,
+              role: 'user',
+              content: spec.task,
+              createdAt: Date.now(),
+            };
+            try {
+              const subResult = await runLiveOllamaAgentLoop({
+                model: subModel,
+                messages: [subUserMessage],
+                settings: subSettings,
+                workspaceFiles: localFiles,
+                artifactVersions: localArtifacts,
+                diskRoot,
+                workspaceReadOnly: subReadOnly,
+                workspaceAccessDisabled,
+                enableFindFiles: true,
+                disableRunCommand: effectiveDisableRunCommand || subReadOnly,
+                allowSubAgents: false,
+                promptOptions: {
+                  ...(promptOptions || {}),
+                  turnDirective: buildSubAgentDirective(spec),
+                  planMode: false,
+                  subAgentsEnabled: false,
+                  workspaceReadOnly: subReadOnly,
+                  runCommandEnabled: !(effectiveDisableRunCommand || subReadOnly),
+                },
+                signal,
+                onUpdate: (_subText, subSteps) => {
+                  subSummaries[idx].toolCount = subSteps.length;
+                  step.subAgents = subSummaries.map((s) => ({ ...s }));
+                  emitStepUpdate();
+                },
+                onUpsertFile: (filePath, content, prev) => {
+                  localFiles[filePath] = {
+                    path: filePath,
+                    content,
+                    language: inferLanguageFromPath(filePath),
+                    updatedAt: Date.now(),
+                    createdBy: 'model',
+                    previousContent: prev !== content ? prev : undefined,
+                  };
+                  onUpsertFile(filePath, content, prev);
+                },
+                onPatchArtifact: (artId, patchedContent, meta) => {
+                  mutatedArtifactIds.add(artId);
+                  onPatchArtifact?.(artId, patchedContent, meta);
+                },
+                onDeleteFile: (filePath) => {
+                  delete localFiles[filePath];
+                  return onDeleteFile?.(filePath);
+                },
+                execCommand,
+                requestPatchApproval,
+                requestCommandApproval,
+                requestDeleteApproval,
+                semanticSearch,
+                memoryActions,
+                webActions,
+                visionSupported,
+                skills,
+                streamTurn,
+              });
+              subSummaries[idx].status = 'completed';
+              subSummaries[idx].toolCount = subResult.steps.length;
+              subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
+              subSummaries[idx].summary = summarizeSubAgentOutput(subResult.text);
+            } catch (err) {
+              subSummaries[idx].status = 'error';
+              subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
+              subSummaries[idx].summary =
+                err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
+            }
+            step.subAgents = subSummaries.map((s) => ({ ...s }));
+            emitStepUpdate();
+          })
+        );
+
+        const allErrored = subSummaries.every((s) => s.status === 'error');
+        step.status = allErrored ? 'error' : 'completed';
+        step.output = formatSubAgentBatchReport(subSummaries, normalized.cappedFrom);
+        step.durationMs = Math.round(performance.now() - started);
+        step.subAgents = subSummaries.map((s) => ({ ...s }));
+        emitStepUpdate();
+
+        wireMessages.push({
+          role: 'tool',
+          content: step.output,
+        });
+        continue;
+      }
+
       let compactionUpdate: CompactContextToolResult | null = null;
       const wrappedCompactContext: ToolExecutionContext['compactContext'] = compactContext
         ? async (opts) => {
@@ -2532,14 +2913,13 @@ export async function runLiveOllamaAgentLoop(params: {
             }
           : undefined;
 
-      const started = performance.now();
       const result = await executeWorkspaceTool(call.name, call.arguments, {
         files: localFiles,
         artifactVersions: localArtifacts,
         diskRoot,
-        workspaceReadOnly,
+        workspaceReadOnly: effectiveReadOnly,
         workspaceAccessDisabled,
-        disableRunCommand,
+        disableRunCommand: effectiveDisableRunCommand,
         onUpsertFile,
         onPatchArtifact: (artId, patchedContent, meta) => {
           mutatedArtifactIds.add(artId);
@@ -2573,18 +2953,49 @@ export async function runLiveOllamaAgentLoop(params: {
         skillActions,
       });
 
+      let finalToolOutput = result.output;
+      if (result.images && result.images.length > 0) {
+        if (routedVision.routed && !visionSupported) {
+          // Delegate visual inspection to the configured routed vision model and return a rich text observation.
+          try {
+            const visionTurn = await streamTurn({
+              model: routedVision.model,
+              wireMessages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are a precise vision inspection helper. Describe the attached image clearly, noting subject, text/labels, quality, clarity, and any watermarks or issues in 3-6 concise sentences.',
+                },
+                {
+                  role: 'user',
+                  content: `Inspect this image (${result.images[0].label || result.images[0].source}) and summarize what is visible.`,
+                  images: result.images.map((img) => img.base64),
+                },
+              ],
+              settings: { ...settings, maxTokens: Math.min(settings.maxTokens || 512, 512) },
+              signal,
+              onChunk: () => {},
+            });
+            const description = (visionTurn.text || '').trim();
+            if (description) {
+              finalToolOutput = `${result.output}\n\n[Vision analysis via ${routedVision.model}]\n${description}`;
+            }
+          } catch (visionErr) {
+            finalToolOutput = `${result.output}\n\n[Vision routing note: ${visionErr instanceof Error ? visionErr.message : 'vision model unavailable'}]`;
+          }
+        } else {
+          roundInspectedImages.push(...result.images);
+        }
+      }
+
       step.status = result.status;
-      step.output = result.output;
+      step.output = finalToolOutput;
       step.durationMs = Math.round(performance.now() - started);
       emitStepUpdate();
 
-      if (result.images && result.images.length > 0) {
-        roundInspectedImages.push(...result.images);
-      }
-
       wireMessages.push({
         role: 'tool',
-        content: result.output,
+        content: finalToolOutput,
       });
 
       // Immediately refresh live wireMessages with the compacted summary & trimmed history

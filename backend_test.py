@@ -619,8 +619,53 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(res["images"][0]["provider"], "bing-images")
         self.assertEqual(res["images"][1]["provider"], "wikipedia-images")
 
+    def test_sqlite_persistence_fts_openai_base_and_tls_errors(self) -> None:
+        import ssl
+        from backend import FoundrySqliteStore, _format_tls_or_network_error, normalize_openai_base
+
+        self.assertEqual(normalize_openai_base("https://openrouter.ai/api/v1/"), "https://openrouter.ai/api/v1")
+        self.assertIsNone(normalize_openai_base("http://169.254.169.254/latest"))
+        self.assertIsNone(normalize_openai_base("http://user:pass@127.0.0.1:1234/v1"))
+
+        ssl_err = ssl.SSLCertVerificationError("certificate verify failed: unable to get local issuer certificate")
+        formatted, is_tls, _is_retryable = _format_tls_or_network_error(ssl_err, "https://example.com")
+        self.assertTrue(is_tls)
+        self.assertIn("TLS/SSL certificate error", formatted)
+
+        store = FoundrySqliteStore(":memory:")
+        try:
+            store.save_sessions(
+                [
+                    {
+                        "id": "s1",
+                        "title": "Foundry SQLite Store",
+                        "updatedAt": 1700000000000,
+                        "files": {"app.py": {"language": "python", "content": "print('ok')", "updatedAt": 1700000000000}},
+                        "messages": [
+                            {
+                                "id": "m1",
+                                "role": "user",
+                                "content": "Index conversation history with FTS5 full-text search",
+                                "createdAt": 1700000000000,
+                            }
+                        ],
+                    }
+                ]
+            )
+            store.save_kv("foundry_theme_v1", "dark")
+            state = store.get_full_state()
+            self.assertEqual(state["engine"], "sqlite")
+            self.assertEqual(len(state["sessions"]), 1)
+            self.assertEqual(state["kv"]["foundry_theme_v1"], "dark")
+            hits = store.search_history("FTS5 search")
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["sessionId"], "s1")
+        finally:
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

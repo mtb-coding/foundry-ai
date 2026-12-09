@@ -19,6 +19,7 @@ import type {
   MemoryEntry,
   ModelProfile,
   OllamaModelInfo,
+  OpenAiProviderPreset,
   RunningOllamaModel,
   WorkspaceFile,
 } from '../types/harness';
@@ -33,6 +34,7 @@ import {
   RECOMMENDED_EMBEDDING_MODELS,
   resolveActiveEmbeddingModel,
 } from '../utils/embeddings';
+import { OPENAI_PROVIDER_PRESETS } from '../utils/modelRouting';
 import { buildHarnessSystemPrompt } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 
@@ -268,28 +270,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
-          {/* Runtime Mode Switch */}
+          {/* Runtime Mode & Provider Switch */}
           <section className="space-y-3">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Runtime Backend
+                  Runtime Provider
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  Connect to your local Ollama daemon or use Demo Mode offline.
+                  Connect to local Ollama, any OpenAI-compatible server (LM Studio, llama.cpp, vLLM, MLX, OpenRouter), or Demo Mode.
                 </p>
               </div>
               <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
                 <button
                   type="button"
-                  onClick={() => update('demoMode', false)}
+                  onClick={() => onChange({ ...settings, demoMode: false, provider: 'ollama' })}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
-                    !settings.demoMode
+                    !settings.demoMode && (settings.provider || 'ollama') === 'ollama'
                       ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
-                  Local Ollama
+                  Ollama
+                </button>
+                <button
+                  type="button"
+                  data-testid="provider-openai-btn"
+                  onClick={() =>
+                    onChange({
+                      ...settings,
+                      demoMode: false,
+                      provider: 'openai',
+                      openaiEndpoint:
+                        settings.openaiEndpoint || OPENAI_PROVIDER_PRESETS.lmstudio.defaultEndpoint,
+                      openaiPreset: settings.openaiPreset || 'lmstudio',
+                    })
+                  }
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                    !settings.demoMode && settings.provider === 'openai'
+                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  OpenAI-Compatible
                 </button>
                 <button
                   type="button"
@@ -300,12 +323,126 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
-                  Demo Mode
+                  Demo
                 </button>
               </div>
             </div>
 
-            {!settings.demoMode && (
+            {!settings.demoMode && settings.provider === 'openai' && (
+              <div className={`${cardClass} space-y-4`} data-testid="openai-provider-panel">
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Server Preset
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(Object.keys(OPENAI_PROVIDER_PRESETS) as OpenAiProviderPreset[]).map((presetKey) => {
+                      const preset = OPENAI_PROVIDER_PRESETS[presetKey];
+                      const active = (settings.openaiPreset || 'lmstudio') === presetKey;
+                      return (
+                        <button
+                          key={presetKey}
+                          type="button"
+                          onClick={() =>
+                            onChange({
+                              ...settings,
+                              openaiPreset: presetKey,
+                              openaiEndpoint: preset.defaultEndpoint,
+                            })
+                          }
+                          title={preset.description}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                            active
+                              ? 'border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                              : 'border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-white/[0.18]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="openai-endpoint"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                    >
+                      Base URL (ending in /v1)
+                    </label>
+                    <input
+                      id="openai-endpoint"
+                      value={settings.openaiEndpoint || ''}
+                      onChange={(e) => update('openaiEndpoint', e.target.value)}
+                      placeholder="http://127.0.0.1:1234/v1"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="openai-transport"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                    >
+                      Transport
+                    </label>
+                    <select
+                      id="openai-transport"
+                      value={settings.transport}
+                      onChange={(e) => update('transport', e.target.value as 'proxy' | 'direct')}
+                      className={inputClass}
+                    >
+                      <option value="proxy">Server Proxy (/api/openai)</option>
+                      <option value="direct">Direct Browser Fetch</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="openai-api-key"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                  >
+                    API Key (optional for local servers; required for OpenRouter / cloud endpoints)
+                  </label>
+                  <input
+                    id="openai-api-key"
+                    type="password"
+                    value={settings.openaiApiKey || ''}
+                    onChange={(e) => update('openaiApiKey', e.target.value)}
+                    placeholder="sk-... or leave blank for LM Studio / llama.cpp / vLLM / MLX"
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="text-xs">
+                    {connectionStatus.checking ? (
+                      <span className="text-zinc-500 dark:text-zinc-400">Checking OpenAI-compatible server...</span>
+                    ) : connectionStatus.ok ? (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                        <Check className="w-3.5 h-3.5" />
+                        Connected · {models.length} model{models.length === 1 ? '' : 's'}
+                      </span>
+                    ) : (
+                      <span className="text-amber-600 dark:text-amber-400">
+                        Unreachable: {connectionStatus.error || 'Verify endpoint & API key'}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onTestConnection}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`} />
+                    Test &amp; Refresh Models
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!settings.demoMode && (settings.provider || 'ollama') === 'ollama' && (
               <div className={`${cardClass} space-y-4`}>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
@@ -516,6 +653,115 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             )}
           </section>
+
+          {/* Task-Based Model Routing */}
+          {!settings.demoMode && (
+            <section className="space-y-3" data-testid="model-routing-section">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    Task-Based Model Routing <span className="text-xs font-normal text-zinc-400">(Optional)</span>
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Off by default. Optionally route lightweight tasks (titles, compaction, follow-ups), coding edits, or visual inspection to specialized models; leave any field blank to use your active model.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    data-testid="model-routing-toggle"
+                    checked={Boolean(settings.modelRouting?.enabled)}
+                    onChange={(e) =>
+                      update('modelRouting', {
+                        enabled: e.target.checked,
+                        fastModel: settings.modelRouting?.fastModel || '',
+                        codingModel: settings.modelRouting?.codingModel || '',
+                        visionModel: settings.modelRouting?.visionModel || '',
+                      })
+                    }
+                    className="rounded border-zinc-300 dark:border-white/20"
+                  />
+                  Enable Routing
+                </label>
+              </div>
+
+              {settings.modelRouting?.enabled && (
+                <div className={`${cardClass} grid grid-cols-1 sm:grid-cols-3 gap-3`}>
+                  <datalist id="foundry-available-models-list">
+                    {nonEmbeddingModels.map((m) => (
+                      <option key={m.name} value={m.name} />
+                    ))}
+                  </datalist>
+                  <div>
+                    <label
+                      htmlFor="routing-fast-model"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                    >
+                      Fast Model
+                    </label>
+                    <input
+                      id="routing-fast-model"
+                      list="foundry-available-models-list"
+                      value={settings.modelRouting?.fastModel || ''}
+                      onChange={(e) =>
+                        update('modelRouting', {
+                          ...settings.modelRouting,
+                          enabled: true,
+                          fastModel: e.target.value,
+                        })
+                      }
+                      placeholder="Titles, follow-ups, compaction"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="routing-coding-model"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                    >
+                      Coding Model
+                    </label>
+                    <input
+                      id="routing-coding-model"
+                      list="foundry-available-models-list"
+                      value={settings.modelRouting?.codingModel || ''}
+                      onChange={(e) =>
+                        update('modelRouting', {
+                          ...settings.modelRouting,
+                          enabled: true,
+                          codingModel: e.target.value,
+                        })
+                      }
+                      placeholder="Code edits & edit sub-agents"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="routing-vision-model"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                    >
+                      Vision Model
+                    </label>
+                    <input
+                      id="routing-vision-model"
+                      list="foundry-available-models-list"
+                      value={settings.modelRouting?.visionModel || ''}
+                      onChange={(e) =>
+                        update('modelRouting', {
+                          ...settings.modelRouting,
+                          enabled: true,
+                          visionModel: e.target.value,
+                        })
+                      }
+                      placeholder="read_image & image uploads"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Embedding Model & Semantic Search (RAG) */}
           <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">

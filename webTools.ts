@@ -728,15 +728,80 @@ export async function fetchPublicUrlAsMarkdown(
       };
     } catch (err) {
       clearTimeout(timer);
-      const msg =
-        (err as Error)?.name === 'AbortError'
-          ? 'Request timed out after 10s.'
-          : err instanceof Error
-          ? err.message
-          : 'Failed to fetch URL.';
-      return { ok: false, url: rawUrl, error: msg };
+      const info = formatNetworkOrTlsError(err, 'Failed to fetch URL.');
+      return { ok: false, url: rawUrl, error: info.message };
     }
   }
+}
+
+const TLS_ERROR_CODES = new Set([
+  'CERT_HAS_EXPIRED',
+  'CERT_NOT_YET_VALID',
+  'CERT_REVOKED',
+  'CERT_SIGNATURE_FAILURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'HOSTNAME_MISMATCH',
+]);
+
+const RETRYABLE_NET_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+]);
+
+export function formatNetworkOrTlsError(
+  err: unknown,
+  fallback = 'Network request failed.'
+): { message: string; isTls: boolean; isRetryable: boolean } {
+  const rec = (err && typeof err === 'object' ? err : {}) as {
+    name?: string;
+    message?: string;
+    code?: string;
+    cause?: { code?: string; message?: string; reason?: string };
+  };
+  if (rec.name === 'AbortError') {
+    return { message: 'Request timed out.', isTls: false, isRetryable: true };
+  }
+  const code = String(rec.cause?.code || rec.code || '').toUpperCase();
+  const detail = String(rec.cause?.message || rec.cause?.reason || rec.message || '').trim();
+  const isTls =
+    TLS_ERROR_CODES.has(code) ||
+    code.startsWith('ERR_SSL_') ||
+    code.startsWith('ERR_TLS_') ||
+    /certificate|ssl|tls handshake|unable to verify|self[- ]signed|x509/i.test(detail);
+  const isTransientTls =
+    code === 'ERR_TLS_HANDSHAKE_TIMEOUT' ||
+    /unexpected eof|eof occurred in violation of protocol|handshake timeout/i.test(detail);
+  const isRetryable =
+    isTransientTls ||
+    RETRYABLE_NET_CODES.has(code) ||
+    /socket hang up|econnreset|other side closed/i.test(detail);
+
+  if (isTls) {
+    const reason = code || detail || 'certificate verification error';
+    return {
+      message: `TLS/SSL certificate error (${reason}). Verify system root certificates or proxy TLS settings.`,
+      isTls: true,
+      isRetryable,
+    };
+  }
+  if (detail && detail.toLowerCase() !== 'fetch failed') {
+    return { message: detail, isTls: false, isRetryable };
+  }
+  if (code) {
+    return { message: `${fallback} (${code})`, isTls: false, isRetryable };
+  }
+  return { message: fallback, isTls: false, isRetryable };
 }
 
 async function readResponseBufferWithLimit(
@@ -1016,28 +1081,35 @@ async function fetchJsonWithTimeout(
   url: string,
   fetchFn: typeof fetch,
   timeoutMs = 5500
-): Promise<{ ok: boolean; status: number; data: unknown }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchFn(url, {
-      method: 'GET',
-      headers: {
-        'User-Agent': API_USER_AGENT,
-        Accept: 'application/json',
-      },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) {
-      return { ok: false, status: res.status, data: null };
+): Promise<{ ok: boolean; status: number; data: unknown; tlsError?: string }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchFn(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': API_USER_AGENT,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        return { ok: false, status: res.status, data: null };
+      }
+      const data = await res.json();
+      return { ok: true, status: res.status, data };
+    } catch (err) {
+      clearTimeout(timer);
+      const info = formatNetworkOrTlsError(err);
+      if (attempt === 0 && info.isRetryable) {
+        continue;
+      }
+      return { ok: false, status: 0, data: null, ...(info.isTls ? { tlsError: info.message } : {}) };
     }
-    const data = await res.json();
-    return { ok: true, status: res.status, data };
-  } catch {
-    clearTimeout(timer);
-    return { ok: false, status: 0, data: null };
   }
+  return { ok: false, status: 0, data: null };
 }
 
 async function fetchApiJson<T>(
@@ -1444,43 +1516,53 @@ async function searchDuckDuckGoHtml(
   limit: number,
   recency: WebSearchRecency | undefined,
   fetchFn: typeof fetch
-): Promise<{ provider: string; results: WebSearchResult[] } | null> {
+): Promise<{ provider: string; results: WebSearchResult[]; tlsError?: string } | null> {
   const dfParam = recency ? `&df=${DDG_RECENCY_MAP[recency]}` : '';
   let ddgChallenged = false;
+  let lastTlsError: string | undefined;
   for (const candidate of [
     { name: 'duckduckgo-html', url: `https://html.duckduckgo.com/html/?q=${encoded}${dfParam}`, timeoutMs: 6500 },
     { name: 'duckduckgo-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}${dfParam}`, timeoutMs: 4500 },
   ]) {
     if (ddgChallenged) break;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), candidate.timeoutMs);
-    try {
-      const res = await fetchFn(candidate.url, {
-        method: 'GET',
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (res.status === 202) {
-        ddgChallenged = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), candidate.timeoutMs);
+      try {
+        const res = await fetchFn(candidate.url, {
+          method: 'GET',
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+          },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (res.status === 202) {
+          ddgChallenged = true;
+          break;
+        }
+        if (res.status === 200) {
+          const html = await res.text();
+          const parsed = parseDuckDuckGoHtmlResults(html, limit);
+          if (parsed.length > 0) {
+            return { provider: candidate.name, results: parsed };
+          }
+        }
+        break;
+      } catch (err) {
+        clearTimeout(timer);
+        const info = formatNetworkOrTlsError(err);
+        if (info.isTls) lastTlsError = info.message;
+        if (attempt === 0 && info.isRetryable) {
+          continue;
+        }
         break;
       }
-      if (res.status === 200) {
-        const html = await res.text();
-        const parsed = parseDuckDuckGoHtmlResults(html, limit);
-        if (parsed.length > 0) {
-          return { provider: candidate.name, results: parsed };
-        }
-      }
-    } catch {
-      clearTimeout(timer);
     }
   }
-  return null;
+  return lastTlsError ? { provider: 'duckduckgo-html', results: [], tlsError: lastTlsError } : null;
 }
 
 export async function searchWebFree(
@@ -1498,6 +1580,7 @@ export async function searchWebFree(
   const encoded = encodeURIComponent(query);
   const newsMode = options?.topic === 'news' || isNewsLikeQuery(query);
   const effectiveRecency: WebSearchRecency | undefined = options?.recency || (newsMode ? 'week' : undefined);
+  let tlsErrorMessage: string | undefined;
 
   // 0. For news/current-events queries, run real-time Google News RSS (sorted newest-first with pubDate)
   //    in parallel with recency-filtered DuckDuckGo HTML (for direct fetchable publisher links).
@@ -1506,6 +1589,7 @@ export async function searchWebFree(
       searchGoogleNewsRss(query, limit, effectiveRecency, fetchFn),
       searchDuckDuckGoHtml(encoded, Math.min(limit, 4), effectiveRecency, fetchFn),
     ]);
+    if (ddgMatch?.tlsError) tlsErrorMessage = ddgMatch.tlsError;
     const newsBuckets: Array<{ provider: string; results: WebSearchResult[] }> = [newsBucket];
     if (ddgMatch && ddgMatch.results.length > 0) {
       newsBuckets.push({ provider: ddgMatch.provider, results: ddgMatch.results });
@@ -1523,6 +1607,7 @@ export async function searchWebFree(
 
   // 1. Primary general-web search via DuckDuckGo HTML (free, no API key).
   const ddgResult = await searchDuckDuckGoHtml(encoded, limit, effectiveRecency, fetchFn);
+  if (ddgResult?.tlsError) tlsErrorMessage = ddgResult.tlsError;
   if (ddgResult && ddgResult.results.length > 0) {
     return { ok: true, query, provider: ddgResult.provider, results: ddgResult.results };
   }
@@ -1561,7 +1646,7 @@ export async function searchWebFree(
     ok: false,
     query,
     results: [],
-    error: 'Search providers are unreachable offline or temporarily unavailable.',
+    error: tlsErrorMessage || 'Search providers are unreachable offline or temporarily unavailable.',
   };
 }
 
