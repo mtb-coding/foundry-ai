@@ -10,8 +10,10 @@ import {
 import { normalizeFollowUpList, parseFollowUpSuggestions } from './followUps';
 import { ensureNodeSystemCaCertificates, formatNetworkOrTlsError } from '../../webTools';
 import {
+  buildMultiLineToolOutputDigest,
   computeContextBudget,
   paginateNumberedLines,
+  pruneHistoricalToolMessages,
   truncateToolOutputSmart,
   validateToolCallArguments,
 } from './contextBudget';
@@ -19,6 +21,8 @@ import {
   AGENT_TOOL_DEFINITIONS,
   executeWorkspaceTool,
   filterActiveAgentTools,
+  formatAskUserAnswersForModel,
+  normalizeAskUserQuestions,
   normalizeNativeToolCall,
   parseXmlToolCalls,
   runLiveOllamaAgentLoop,
@@ -41,6 +45,19 @@ import { normalizeSafeOpenAiBase } from '../../localSecurity';
 import { FoundrySqliteStore } from '../../sqliteStore';
 import { searchSessionsLocally } from './persistence';
 import { normalizeFilePath } from './workspaceTree';
+import {
+  buildCompactionPrompt,
+  estimateConversationTokens,
+  planContextCompaction,
+} from './contextCompaction';
+import { chunkWorkspaceFile } from './embeddings';
+import {
+  buildMcpToolName,
+  formatMcpCallResult,
+  isMcpToolName,
+  validateMcpServerConfig,
+} from '../../mcpBridge';
+import { mcpToolToSchemaDefinition } from './mcpClient';
 
 const BASE_SETTINGS: InferenceSettings = {
   endpoint: 'http://127.0.0.1:11434',
@@ -913,5 +930,438 @@ test('Schema-aware coercion, OpenAI tool_call_id & XML fallback safety, path gua
   assert.doesNotMatch(capturedSystemPrompt, /\broutine_create\b/);
   assert.doesNotMatch(capturedSystemPrompt, /\bwrite_skill\b/);
 });
+
+test('Audit #1 & #7: SQLite incremental session writes skip unchanged rows and sync normalized routine runs', () => {
+  const store = new FoundrySqliteStore(':memory:');
+  try {
+    const s1: StudioSession = {
+      id: 'sess-inc-1',
+      title: 'Session One',
+      updatedAt: 1000,
+      model: 'qwen2.5:7b',
+      messages: [{ id: 'm1', role: 'user', content: 'Hello world', createdAt: 1000 }],
+      files: {},
+      artifactVersions: {},
+    };
+    const s2: StudioSession = {
+      id: 'sess-inc-2',
+      title: 'Session Two',
+      updatedAt: 2000,
+      model: 'qwen2.5:7b',
+      messages: [{ id: 'm2', role: 'user', content: 'Second session', createdAt: 2000 }],
+      files: {},
+      artifactVersions: {},
+    };
+
+    const first = store.saveSessions([
+      s1 as unknown as Record<string, unknown> & { id: string },
+      s2 as unknown as Record<string, unknown> & { id: string },
+    ]);
+    assert.equal(first.updated, 2);
+    assert.equal(first.skipped, 0);
+
+    // Identical save should skip both sessions
+    const second = store.saveSessions([
+      s1 as unknown as Record<string, unknown> & { id: string },
+      s2 as unknown as Record<string, unknown> & { id: string },
+    ]);
+    assert.equal(second.updated, 0);
+    assert.equal(second.skipped, 2);
+
+    // Modifying only s2 updates 1 and skips 1
+    const s2Updated: StudioSession = { ...s2, title: 'Session Two Edited', updatedAt: 3000 };
+    const third = store.saveSessions([
+      s1 as unknown as Record<string, unknown> & { id: string },
+      s2Updated as unknown as Record<string, unknown> & { id: string },
+    ]);
+    assert.equal(third.updated, 1);
+    assert.equal(third.skipped, 1);
+
+    // Background routine run persistence normalizes & mirrors to KV + getRoutineRuns()
+    store.recordRoutineRun(
+      'rt-daily',
+      {
+        id: 'run-bg-1',
+        routineId: 'rt-daily',
+        routineName: 'Daily Digest',
+        prompt: 'Summarize recent notes',
+        status: 'completed',
+        trigger: 'scheduled',
+        startedAt: 5000,
+        completedAt: 5400,
+        output: 'All systems nominal.',
+        model: 'qwen2.5:7b',
+      },
+      {
+        id: 'rt-daily',
+        name: 'Daily Digest',
+        prompt: 'Summarize recent notes',
+        enabled: true,
+        lastRunAt: 5400,
+        lastStatus: 'completed',
+      }
+    );
+    const runs = store.getRoutineRuns(10);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].id, 'run-bg-1');
+    assert.equal(runs[0].routineId, 'rt-daily');
+    assert.equal(runs[0].routineName, 'Daily Digest');
+    assert.equal(runs[0].trigger, 'scheduled');
+    assert.equal(runs[0].completedAt, 5400);
+
+    const kv = store.getAllKv();
+    const kvRuns = kv['foundry_routine_runs_v1'] as Array<{ id: string }>;
+    assert.ok(Array.isArray(kvRuns));
+    assert.equal(kvRuns[0]?.id, 'run-bg-1');
+  } finally {
+    store.close();
+  }
+});
+
+test('Audit #4: Compaction excludes historical agentSteps, accounts for overheadTokens, and generalizes summary prompt', () => {
+  const msgs: ChatMessage[] = [
+    { id: 'u1', role: 'user', content: 'Hello', createdAt: 1 },
+    {
+      id: 'a1',
+      role: 'assistant',
+      content: 'Done!',
+      createdAt: 2,
+      agentSteps: [
+        {
+          id: 'st-1',
+          name: 'read_file',
+          arguments: { path: 'big.txt' },
+          status: 'completed',
+          output: 'x'.repeat(20_000),
+        },
+      ],
+    },
+    { id: 'u2', role: 'user', content: 'Next question', createdAt: 3 },
+    { id: 'a2', role: 'assistant', content: 'Answer', createdAt: 4 },
+  ];
+
+  const tokensWithoutOverhead = estimateConversationTokens(msgs);
+  assert.ok(
+    tokensWithoutOverhead < 500,
+    `Historical agentSteps should not bloat estimateConversationTokens (got ${tokensWithoutOverhead})`
+  );
+
+  const planWithOverhead = planContextCompaction({
+    messages: msgs,
+    numCtx: 8192,
+    thresholdRatio: 0.7,
+    keepRecentCount: 2,
+    overheadTokens: 6000,
+  });
+  assert.equal(planWithOverhead.needsCompaction, true);
+  assert.ok(planWithOverhead.estimatedTokens >= 6000);
+
+  const prompt = buildCompactionPrompt(undefined, msgs.slice(0, 2));
+  assert.doesNotMatch(prompt, /software-engineering/i);
+  assert.match(prompt, /working notes/i);
+});
+
+test('Audit #5: Model routing does not misroute ordinary prose with abbreviations or domains to coding', () => {
+  assert.equal(
+    inferTurnRoutingTask({ promptText: 'Write a memo, e.g. summarizing Q3 results and Dr. Lee feedback.' }),
+    'chat'
+  );
+  assert.equal(
+    inferTurnRoutingTask({ promptText: 'Check google.com and i.e. compare pricing tiers for v2.0.' }),
+    'chat'
+  );
+  assert.equal(
+    inferTurnRoutingTask({ promptText: 'Explain what happened in 1998. Also list 3 books.' }),
+    'chat'
+  );
+  assert.equal(inferTurnRoutingTask({ promptText: 'Fix the TypeScript bug in src/server.ts' }), 'coding');
+  assert.equal(
+    inferTurnRoutingTask({ promptText: 'Refactor utils/parser.py to handle edge cases' }),
+    'coding'
+  );
+});
+
+test('Audit #8: Context budget calibrates totalUsed from latest promptEvalCount when available', () => {
+  const uncalibrated = computeContextBudget({
+    systemPrompt: 'You are helpful.',
+    messages: [
+      { id: 'u1', role: 'user', content: 'Hi', createdAt: 1 },
+      { id: 'a1', role: 'assistant', content: 'Hello!', createdAt: 2 },
+    ],
+    numCtx: 32768,
+  });
+  assert.equal(uncalibrated.calibrated, false);
+
+  const calibrated = computeContextBudget({
+    systemPrompt: 'You are helpful.',
+    messages: [
+      { id: 'u1', role: 'user', content: 'Hi', createdAt: 1 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: 'Hello there, how can I help?',
+        createdAt: 2,
+        stats: { promptEvalCount: 4200, evalCount: 20 },
+      },
+    ],
+    numCtx: 32768,
+  });
+  assert.equal(calibrated.calibrated, true);
+  assert.equal(calibrated.lastPromptEvalCount, 4200);
+  assert.ok(calibrated.totalUsed >= 4200, `Expected calibrated totalUsed >= 4200, got ${calibrated.totalUsed}`);
+});
+
+test('Audit #9: Structure-aware chunking splits on code declarations and Markdown headings', () => {
+  const tsCode = [
+    ...Array.from({ length: 18 }, (_, i) => `const header_${i} = ${i};`),
+    'export function alphaHelper(x: number) {',
+    ...Array.from({ length: 22 }, (_, i) => `  const a${i} = x + ${i};`),
+    '  return a0;',
+    '}',
+    'export class BetaService {',
+    ...Array.from({ length: 22 }, (_, i) => `  field${i} = ${i};`),
+    '}',
+  ].join('\n');
+
+  const chunks = chunkWorkspaceFile('src/service.ts', tsCode);
+  assert.ok(chunks.length >= 2, `Expected multiple structure-aware chunks, got ${chunks.length}`);
+  const betaChunk = chunks.find((c) => c.text.includes('export class BetaService'));
+  assert.ok(betaChunk, 'Expected BetaService declaration to be present in a chunk');
+  assert.ok(
+    betaChunk.text.trimStart().startsWith('export class BetaService'),
+    `Expected BetaService chunk to start at declaration boundary, got: ${betaChunk.text.slice(0, 60)}`
+  );
+
+  const mdDoc = [
+    '# Overview',
+    ...Array.from({ length: 25 }, (_, i) => `Overview paragraph line ${i}`),
+    '## Installation',
+    ...Array.from({ length: 25 }, (_, i) => `Install step ${i}`),
+  ].join('\n');
+  const mdChunks = chunkWorkspaceFile('README.md', mdDoc);
+  assert.ok(mdChunks.length >= 2);
+  assert.ok(mdChunks.some((c) => c.text.trimStart().startsWith('## Installation')));
+});
+
+test('Audit #10: Multi-line in-loop tool pruning preserves recent 3 results verbatim and digests older large outputs into multiple lines', () => {
+  const longOutput = [
+    'Header line 1: Search results for TypeScript compiler API',
+    'Header line 2: Found 40 matching entries',
+    'https://typescriptlang.org/docs/handbook/compiler-api',
+    ...Array.from(
+      { length: 60 },
+      (_, i) => `detail row ${i}: normal verbose log line with filler content ${'a'.repeat(50)}`
+    ),
+    'export function createProgram(files: string[]) {',
+    'Error: TS2304 cannot find name Foo',
+    'Footer summary: 40 items processed in 120ms',
+    'Done.',
+  ].join('\n');
+
+  const digest = buildMultiLineToolOutputDigest('web_search', longOutput);
+  const digestLines = digest.split('\n');
+  assert.ok(digestLines.length >= 5, `Digest must be multi-line, got ${digestLines.length} lines`);
+  assert.ok(digest.length < longOutput.length / 2, 'Digest should significantly compact verbose output');
+  assert.match(digest, /\[Earlier web_search output condensed/);
+  assert.match(digest, /typescriptlang\.org/);
+  assert.match(digest, /TS2304|Footer summary/);
+
+  const wire: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_name?: string }> = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'go' },
+    { role: 'tool', tool_name: 'read_file', content: longOutput }, // older -> pruned
+    { role: 'tool', tool_name: 'read_file', content: longOutput }, // recent #3 -> verbatim
+    { role: 'tool', tool_name: 'read_file', content: longOutput }, // recent #2 -> verbatim
+    { role: 'tool', tool_name: 'read_file', content: longOutput }, // recent #1 -> verbatim
+  ];
+  const pruned = pruneHistoricalToolMessages(wire, { keepRecentCount: 3 });
+  assert.equal(pruned.prunedCount, 1);
+  assert.ok(pruned.messages[2].content.startsWith('[Earlier read_file output condensed'));
+  assert.equal(pruned.messages[3].content, longOutput);
+  assert.equal(pruned.messages[4].content, longOutput);
+  assert.equal(pruned.messages[5].content, longOutput);
+});
+
+test('Audit #6 & #11: run_command forwards timeout_sec and streams live chunks into step.streamingOutput', async () => {
+  let receivedTimeout: number | undefined;
+  const observedStreamingOutputs: string[] = [];
+
+  await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:7b',
+    messages: [{ id: 'u1', role: 'user', content: 'Run tests', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, requireCommandApproval: false },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: (_acc, steps) => {
+      const running = steps.find((s) => s.name === 'run_command' && s.streamingOutput);
+      if (running?.streamingOutput) {
+        observedStreamingOutputs.push(running.streamingOutput);
+      }
+    },
+    onUpsertFile: () => {},
+    execCommand: async (_cmd, _files, _diskRoot, opts) => {
+      receivedTimeout = opts?.timeoutSec;
+      opts?.onChunk?.('stdout', 'line 1\n');
+      await new Promise((r) => setTimeout(r, 95));
+      opts?.onChunk?.('stderr', 'warn 2\n');
+      return { exitCode: 0, stdout: 'line 1\n', stderr: 'warn 2\n' };
+    },
+    streamTurn: (() => {
+      let turn = 0;
+      return async () => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              {
+                function: {
+                  name: 'run_command',
+                  arguments: { command: 'npm test', timeout_sec: 45 },
+                },
+              },
+            ],
+            stats: {},
+          };
+        }
+        return { text: 'Tests passed.', thinking: '', toolCalls: [], stats: {} };
+      };
+    })(),
+  });
+
+  assert.equal(receivedTimeout, 45);
+  assert.ok(
+    observedStreamingOutputs.some((s) => s.includes('line 1') && s.includes('warn 2')),
+    `Expected live streamed stdout+stderr in step.streamingOutput, got ${JSON.stringify(observedStreamingOutputs)}`
+  );
+});
+
+test('Audit #12: MCP helpers validate configs, namespace tools safely, and merge into active agent tools', () => {
+  assert.equal(buildMcpToolName('GitHub-Server', 'list_issues'), 'mcp__github_server__list_issues');
+  assert.equal(isMcpToolName('mcp__github_server__list_issues'), true);
+  assert.equal(isMcpToolName('read_file'), false);
+
+  const metaCheck = validateMcpServerConfig({
+    id: 'bad-http',
+    name: 'Metadata',
+    transport: 'http',
+    enabled: true,
+    url: 'http://169.254.169.254/latest/meta-data/',
+  });
+  assert.equal(metaCheck.ok, false);
+  assert.match(metaCheck.error || '', /metadata|blocked/i);
+
+  const stdioCheck = validateMcpServerConfig({
+    id: 'bad-stdio',
+    name: 'Shell Inject',
+    transport: 'stdio',
+    enabled: true,
+    command: 'npx; rm -rf /',
+  });
+  assert.equal(stdioCheck.ok, false);
+  assert.match(stdioCheck.error || '', /shell|executable|operator|metacharacter|invalid/i);
+
+  const goodCheck = validateMcpServerConfig({
+    id: 'good-stdio',
+    name: 'Filesystem',
+    transport: 'stdio',
+    enabled: true,
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+  });
+  assert.equal(goodCheck.ok, true);
+
+  const formatted = formatMcpCallResult({
+    content: [{ type: 'text', text: 'Issue #42: Fix login' }],
+  });
+  assert.match(formatted, /Issue #42/);
+
+  const descriptor = {
+    serverId: 'gh',
+    serverName: 'GitHub',
+    originalName: 'list_issues',
+    namespacedName: 'mcp__github__list_issues',
+    description: 'List repo issues',
+    inputSchema: { type: 'object', properties: { repo: { type: 'string' } }, required: ['repo'] },
+  };
+  const schemaDef = mcpToolToSchemaDefinition(descriptor);
+  assert.equal(schemaDef.function.name, 'mcp__github__list_issues');
+  assert.deepEqual(schemaDef.function.parameters?.required, ['repo']);
+
+  const active = filterActiveAgentTools({ mcpTools: [descriptor] });
+  assert.ok(active.some((t) => t.function.name === 'mcp__github__list_issues'));
+});
+
+test('Audit #13: ask_user normalizes questions, pauses agent loop for answers, and resumes cleanly', async () => {
+  const normalized = normalizeAskUserQuestions({
+    title: 'Project Preferences',
+    questions: [
+      { id: 'framework', question: 'Which framework?', options: ['React', 'Vue'], multi_select: false },
+      { id: 'features', question: 'Which extras?', options: ['Auth', 'Tests'], multi_select: true },
+    ],
+  });
+  assert.equal(normalized.questions.length, 2);
+  assert.equal(normalized.questions[0].id, 'framework');
+  assert.equal(normalized.questions[1].multiSelect, true);
+
+  const formatted = formatAskUserAnswersForModel(normalized.questions, {
+    framework: 'React',
+    features: 'Auth, Tests; Dark mode',
+  });
+  assert.equal(formatted.status, 'completed');
+  assert.match(formatted.output, /React/);
+  assert.match(formatted.output, /Auth, Tests/);
+  assert.match(formatted.output, /Dark mode/);
+
+  let receivedClarificationToolReply = '';
+  const result = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:7b',
+    messages: [{ id: 'u1', role: 'user', content: 'Build a dashboard', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    requestUserClarification: async (req) => {
+      assert.equal(req.questions.length, 1);
+      return { [req.questions[0].id]: 'SQLite' };
+    },
+    streamTurn: (() => {
+      let turn = 0;
+      return async ({ wireMessages }) => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              {
+                function: {
+                  name: 'ask_user',
+                  arguments: {
+                    questions: [{ id: 'db', question: 'Which database?', options: ['SQLite', 'Postgres'] }],
+                  },
+                },
+              },
+            ],
+            stats: {},
+          };
+        }
+        const toolMsg = wireMessages.find((m) => m.role === 'tool');
+        receivedClarificationToolReply = toolMsg?.content || '';
+        return { text: 'Proceeding with SQLite.', thinking: '', toolCalls: [], stats: {} };
+      };
+    })(),
+  });
+
+  assert.match(receivedClarificationToolReply, /SQLite/);
+  assert.equal(result.text, 'Proceeding with SQLite.');
+  const askStep = result.steps.find((s) => s.name === 'ask_user');
+  assert.equal(askStep?.status, 'completed');
+  assert.deepEqual(askStep?.askUserAnswers, { db: 'SQLite' });
+});
+
 
 

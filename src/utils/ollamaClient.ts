@@ -63,6 +63,8 @@ export interface OllamaWireMessage {
   thinking?: string;
   images?: string[];
   tool_calls?: NativeToolCall[];
+  tool_name?: string;
+  tool_call_id?: string;
 }
 
 export interface OllamaCachePrefix {

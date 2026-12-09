@@ -61,6 +61,30 @@ export function computeContentHash(text: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+const MARKDOWN_EXT_RE = /\.(md|mdx|markdown|rst|txt)$/i;
+const PYTHON_EXT_RE = /\.(py|pyi|pyw)$/i;
+
+const CODE_BOUNDARY_RE =
+  /^(?:export\s+(?:default\s+)?)?(?:(?:async\s+)?function\b|class\b|interface\b|type\s+[A-Za-z_$][\w$]*\s*=|enum\b|pub(?:\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\b|(?:async\s+)?fn\b|struct\b|impl\b|trait\b|func\b|package\b|module\b)/;
+const PY_BOUNDARY_RE = /^(?:async\s+def\s+|def\s+|class\s+)/;
+const MD_HEADING_RE = /^#{1,6}\s+\S/;
+
+function isSemanticBoundaryLine(line: string, path: string): boolean {
+  if (!line || /^\s/.test(line)) return false;
+  if (MARKDOWN_EXT_RE.test(path)) {
+    return MD_HEADING_RE.test(line);
+  }
+  if (PYTHON_EXT_RE.test(path)) {
+    return PY_BOUNDARY_RE.test(line);
+  }
+  return CODE_BOUNDARY_RE.test(line);
+}
+
+/**
+ * Splits a workspace file into structure-aware semantic chunks (preferring function,
+ * class, type, and Markdown heading boundaries) while falling back to sliding windows
+ * with line overlap for flat or oversized blocks.
+ */
 export function chunkWorkspaceFile(
   path: string,
   content: string,
@@ -71,28 +95,58 @@ export function chunkWorkspaceFile(
   if (!normalized.trim()) return [];
 
   const lines = normalized.split('\n');
-  const step = Math.max(1, maxLines - overlap);
+  const safeMax = Math.max(8, maxLines);
+  const safeOverlap = Math.max(0, Math.min(overlap, safeMax - 1));
+  const minBoundaryOffset = Math.max(6, Math.floor(safeMax * 0.35));
   const chunks: CodeChunk[] = [];
 
-  for (let idx = 0; idx < lines.length; idx += step) {
-    const slice = lines.slice(idx, idx + maxLines);
+  let idx = 0;
+  while (idx < lines.length) {
+    const hardEnd = Math.min(lines.length, idx + safeMax);
+    let endIdx = hardEnd;
+    let splitAtSemanticBoundary = false;
+
+    if (hardEnd < lines.length) {
+      // Search backward from hardEnd down to idx + minBoundaryOffset for a top-level semantic boundary
+      for (let probe = hardEnd; probe >= idx + minBoundaryOffset; probe--) {
+        if (probe < lines.length && isSemanticBoundaryLine(lines[probe], path)) {
+          endIdx = probe;
+          splitAtSemanticBoundary = true;
+          break;
+        }
+      }
+      // If no top-level declaration boundary found, prefer a clean blank-line break near the tail
+      if (!splitAtSemanticBoundary) {
+        const blankFloor = Math.max(idx + Math.floor(safeMax * 0.65), idx + minBoundaryOffset);
+        for (let probe = hardEnd - 1; probe >= blankFloor; probe--) {
+          if (lines[probe].trim() === '' && probe + 1 < lines.length && lines[probe + 1].trim() !== '') {
+            endIdx = probe + 1;
+            splitAtSemanticBoundary = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const slice = lines.slice(idx, endIdx);
     const body = slice.join('\n').trim();
-    if (!body) continue;
+    if (body) {
+      const startLine = idx + 1;
+      const endLine = idx + slice.length;
+      const textForEmbedding = `File: ${path} (lines ${startLine}-${endLine})\n${body}`;
+      const hash = computeContentHash(textForEmbedding);
+      chunks.push({
+        id: `${path}:${startLine}-${endLine}`,
+        path,
+        startLine,
+        endLine,
+        text: body,
+        hash,
+      });
+    }
 
-    const startLine = idx + 1;
-    const endLine = idx + slice.length;
-    const textForEmbedding = `File: ${path} (lines ${startLine}-${endLine})\n${body}`;
-    const hash = computeContentHash(textForEmbedding);
-    chunks.push({
-      id: `${path}:${startLine}-${endLine}`,
-      path,
-      startLine,
-      endLine,
-      text: body,
-      hash,
-    });
-
-    if (endLine >= lines.length) break;
+    if (endIdx >= lines.length) break;
+    idx = splitAtSemanticBoundary ? endIdx : Math.max(idx + 1, endIdx - safeOverlap);
   }
 
   return chunks;

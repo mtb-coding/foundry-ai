@@ -261,7 +261,7 @@ export class FoundrySqliteStore {
     return out;
   }
 
-  saveSessions(sessions: StoredSessionLike[]): void {
+  saveSessions(sessions: StoredSessionLike[]): { updated: number; skipped: number; deleted: number } {
     const upsertSession = this.db.prepare(
       `INSERT INTO sessions (id, title, updated_at, project_id, data_json)
        VALUES (?, ?, ?, ?, ?)
@@ -295,17 +295,37 @@ export class FoundrySqliteStore {
            VALUES (?, ?, ?, ?, ?, ?)`
         )
       : null;
+    const deleteSessionStmt = this.db.prepare('DELETE FROM sessions WHERE id = ?');
+
+    let updated = 0;
+    let skipped = 0;
+    let deleted = 0;
 
     this.db.exec('BEGIN');
     try {
+      const existingRows = this.db
+        .prepare('SELECT id, data_json FROM sessions')
+        .all() as Array<{ id: string; data_json: string }>;
+      const existingById = new Map<string, string>();
+      for (const row of existingRows) {
+        existingById.set(row.id, row.data_json);
+      }
+
       const incomingIds = new Set<string>();
       for (const s of sessions) {
         if (!s || typeof s.id !== 'string' || !s.id) continue;
         incomingIds.add(s.id);
+        const serialized = JSON.stringify(s);
+        // Incremental skip: avoid rewriting unchanged sessions, files, checkpoints, and FTS5 rows
+        if (existingById.get(s.id) === serialized) {
+          skipped += 1;
+          continue;
+        }
+        updated += 1;
         const title = String(s.title || 'Untitled');
         const updatedAt = Number(s.updatedAt || Date.now());
         const projectId = typeof s.projectId === 'string' ? s.projectId : null;
-        upsertSession.run(s.id, title, updatedAt, projectId, JSON.stringify(s));
+        upsertSession.run(s.id, title, updatedAt, projectId, serialized);
 
         deleteFilesForSession.run(s.id);
         const sessionFiles = (s.files || s.workspaceFiles) as
@@ -354,10 +374,10 @@ export class FoundrySqliteStore {
       }
 
       // Remove sessions deleted by user
-      const existingRows = this.db.prepare('SELECT id FROM sessions').all() as Array<{ id: string }>;
       for (const row of existingRows) {
         if (!incomingIds.has(row.id)) {
-          this.db.prepare('DELETE FROM sessions WHERE id = ?').run(row.id);
+          deleted += 1;
+          deleteSessionStmt.run(row.id);
           deleteFilesForSession.run(row.id);
           deleteCheckpointsForSession.run(row.id);
           deleteMsgIdxForSession.run(row.id);
@@ -366,6 +386,7 @@ export class FoundrySqliteStore {
       }
 
       this.db.exec('COMMIT');
+      return { updated, skipped, deleted };
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -417,11 +438,85 @@ export class FoundrySqliteStore {
     }
   }
 
+  private normalizeRoutineRunEntry(
+    run: Record<string, unknown>,
+    fallbackRoutine?: StoredRoutineLike
+  ): Record<string, unknown> {
+    const startedAt = Number(run.startedAt || Date.now());
+    const completedAtRaw = run.completedAt ?? run.finishedAt;
+    const completedAt = completedAtRaw !== undefined && completedAtRaw !== null ? Number(completedAtRaw) : undefined;
+    const rawTrigger = String(run.trigger || 'scheduled');
+    const trigger =
+      rawTrigger === 'manual' || rawTrigger === 'queued_retry' || rawTrigger === 'scheduled'
+        ? rawTrigger
+        : 'scheduled';
+    const reason =
+      typeof run.reason === 'string'
+        ? run.reason
+        : typeof run.error === 'string'
+        ? run.error
+        : undefined;
+    return {
+      id: String(run.id || `run-${startedAt}`),
+      routineId: String(run.routineId || fallbackRoutine?.id || ''),
+      routineName: String(run.routineName || fallbackRoutine?.name || 'Scheduled Routine'),
+      model: String(run.model || fallbackRoutine?.model || ''),
+      prompt: String(run.prompt || fallbackRoutine?.prompt || ''),
+      trigger,
+      status: String(run.status || 'completed'),
+      startedAt,
+      ...(completedAt !== undefined ? { completedAt } : {}),
+      ...(typeof run.output === 'string' ? { output: run.output } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  }
+
+  getRoutineRuns(limit = 100): Array<Record<string, unknown>> {
+    const byId = new Map<string, Record<string, unknown>>();
+    const kvRuns = this.getKv<Array<Record<string, unknown>>>('foundry_routine_runs_v1');
+    if (Array.isArray(kvRuns)) {
+      for (const r of kvRuns) {
+        if (r && typeof r === 'object' && typeof r.id === 'string') {
+          byId.set(r.id, this.normalizeRoutineRunEntry(r));
+        }
+      }
+    }
+    const tableRows = this.db
+      .prepare('SELECT routine_id, data_json FROM routine_runs ORDER BY started_at DESC LIMIT ?')
+      .all(Math.max(1, Math.min(200, limit))) as Array<{ routine_id: string; data_json: string }>;
+    const routinesById = new Map(this.getRoutines().map((r) => [r.id, r]));
+    for (const row of tableRows) {
+      try {
+        const parsed = JSON.parse(row.data_json) as Record<string, unknown>;
+        const normalized = this.normalizeRoutineRunEntry(
+          { ...parsed, routineId: parsed.routineId || row.routine_id },
+          routinesById.get(row.routine_id)
+        );
+        const id = String(normalized.id);
+        if (!byId.has(id)) {
+          byId.set(id, normalized);
+        }
+      } catch {
+        // skip malformed
+      }
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0))
+      .slice(0, limit);
+  }
+
   recordRoutineRun(
     routineId: string,
     run: Record<string, unknown>,
     updatedRoutine: StoredRoutineLike
   ): void {
+    const normalizedRun = this.normalizeRoutineRunEntry(
+      { ...run, routineId },
+      updatedRoutine
+    );
+    const finishedAtVal =
+      normalizedRun.completedAt !== undefined ? Number(normalizedRun.completedAt) : null;
+
     this.db.exec('BEGIN');
     try {
       this.db
@@ -430,12 +525,12 @@ export class FoundrySqliteStore {
            VALUES (?, ?, ?, ?, ?, ?)`
         )
         .run(
-          String(run.id || `run-${Date.now()}`),
+          String(normalizedRun.id),
           routineId,
-          String(run.status || 'completed'),
-          Number(run.startedAt || Date.now()),
-          run.finishedAt !== undefined ? Number(run.finishedAt) : null,
-          JSON.stringify(run)
+          String(normalizedRun.status || 'completed'),
+          Number(normalizedRun.startedAt || Date.now()),
+          finishedAtVal,
+          JSON.stringify(normalizedRun)
         );
       this.db
         .prepare(
@@ -452,6 +547,23 @@ export class FoundrySqliteStore {
           Number(updatedRoutine.nextRunAt || 0),
           JSON.stringify(updatedRoutine)
         );
+
+      // Keep kv_store['foundry_routine_runs_v1'] in sync so the UI immediately sees background runs
+      const existingKvRuns = this.getKv<Array<Record<string, unknown>>>('foundry_routine_runs_v1');
+      const mergedRuns = [
+        normalizedRun,
+        ...(Array.isArray(existingKvRuns)
+          ? existingKvRuns.filter((r) => r && r.id !== normalizedRun.id)
+          : []),
+      ].slice(0, 100);
+      this.db
+        .prepare(
+          `INSERT INTO kv_store (key, value_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+        )
+        .run('foundry_routine_runs_v1', JSON.stringify(mergedRuns), Date.now());
+
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');

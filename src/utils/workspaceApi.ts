@@ -55,18 +55,112 @@ export async function deleteDiskFile(
 export async function execWorkspaceCommand(
   command: string,
   workspaceFiles: Record<string, WorkspaceFile>,
-  diskRoot?: string
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  diskRoot?: string,
+  options?: {
+    timeoutSec?: number;
+    onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+    signal?: AbortSignal;
+  }
+): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut?: boolean }> {
   const flatFiles: Record<string, string> = {};
   if (!diskRoot) {
     for (const [k, v] of Object.entries(workspaceFiles)) {
       flatFiles[k] = v.content;
     }
   }
+  const payload = JSON.stringify({
+    command,
+    directory: diskRoot || '',
+    files: flatFiles,
+    timeoutSec: options?.timeoutSec,
+  });
+
+  if (options?.onChunk) {
+    try {
+      const res = await fetch('/api/workspace/exec/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+        body: payload,
+        signal: options.signal,
+      });
+
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let stdout = '';
+        let stderr = '';
+        let exitCode = 0;
+        let timedOut = false;
+
+        const processLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          try {
+            const event = JSON.parse(trimmed) as {
+              type?: string;
+              chunk?: string;
+              exitCode?: number;
+              stdout?: string;
+              stderr?: string;
+              timedOut?: boolean;
+              error?: string;
+            };
+            if (event.type === 'stdout' && typeof event.chunk === 'string') {
+              stdout += event.chunk;
+              options.onChunk?.('stdout', event.chunk);
+            } else if (event.type === 'stderr' && typeof event.chunk === 'string') {
+              stderr += event.chunk;
+              options.onChunk?.('stderr', event.chunk);
+            } else if (event.type === 'exit') {
+              if (typeof event.exitCode === 'number') exitCode = event.exitCode;
+              if (typeof event.stdout === 'string') stdout = event.stdout;
+              if (typeof event.stderr === 'string') stderr = event.stderr;
+              if (event.timedOut) timedOut = true;
+            } else if (event.type === 'error') {
+              exitCode = 1;
+              if (typeof event.error === 'string') {
+                stderr = stderr ? `${stderr}\n${event.error}` : event.error;
+              }
+            }
+          } catch {
+            // ignore malformed NDJSON line
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx = buffer.indexOf('\n');
+          while (nlIdx !== -1) {
+            const line = buffer.slice(0, nlIdx);
+            buffer = buffer.slice(nlIdx + 1);
+            processLine(line);
+            nlIdx = buffer.indexOf('\n');
+          }
+        }
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+        return { exitCode, stdout, stderr, timedOut };
+      }
+    } catch (err) {
+      if (options.signal?.aborted) {
+        return { exitCode: 130, stdout: '', stderr: 'Command aborted.' };
+      }
+      // Fall back to standard non-streaming exec endpoint
+      if (err instanceof TypeError) {
+        // network error — let fallback handle or throw
+      }
+    }
+  }
+
   const res = await fetch('/api/workspace/exec', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
-    body: JSON.stringify({ command, directory: diskRoot || '', files: flatFiles }),
+    body: payload,
+    signal: options?.signal,
   });
   return await res.json();
 }

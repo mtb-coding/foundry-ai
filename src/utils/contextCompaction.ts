@@ -11,25 +11,32 @@ export interface CompactionPlan {
 
 export function estimateConversationTokens(
   messages: ChatMessage[],
-  compactedSummary?: string
+  compactedSummary?: string,
+  overheadTokens = 0
 ): number {
-  let total = compactedSummary ? estimateTokens(compactedSummary) + 60 : 0;
+  let total = Math.max(0, Math.floor(overheadTokens));
+  if (compactedSummary) {
+    total += estimateTokens(compactedSummary) + 60;
+  }
   for (const m of messages) {
+    if (m.role === 'system') continue;
     total += estimateTokens(m.content) + 16;
+    if (m.quotes && m.quotes.length > 0) {
+      for (const q of m.quotes) {
+        total += estimateTokens(q.text) + 8;
+      }
+    }
     if (m.attachments) {
       for (const att of m.attachments) {
         if (att.kind === 'text' && att.textContent) {
-          total += estimateTokens(att.textContent);
+          total += estimateTokens(att.textContent) + 12;
         } else if (att.kind === 'image') {
           total += 512;
         }
       }
     }
-    if (m.agentSteps) {
-      for (const step of m.agentSteps) {
-        total += estimateTokens(step.output || '') + 24;
-      }
-    }
+    // Historical agentSteps are NOT resent on subsequent turns by formatActiveChatMessagesToWire,
+    // so omit them here to avoid over-estimating context usage and triggering premature compaction.
   }
   return total;
 }
@@ -41,6 +48,7 @@ export function planContextCompaction(params: {
   numCtx: number;
   thresholdRatio?: number;
   keepRecentCount?: number;
+  overheadTokens?: number;
 }): CompactionPlan {
   const {
     messages,
@@ -49,11 +57,16 @@ export function planContextCompaction(params: {
     numCtx,
     thresholdRatio = 0.72,
     keepRecentCount = 4,
+    overheadTokens = 0,
   } = params;
 
   const safeStart = Math.max(0, Math.min(compactedMessageCount, messages.length));
   const activeMessages = messages.slice(safeStart);
-  const estimatedTokens = estimateConversationTokens(activeMessages, compactedSummary);
+  const estimatedTokens = estimateConversationTokens(
+    activeMessages,
+    compactedSummary,
+    overheadTokens
+  );
   const thresholdTokens = Math.max(1200, Math.floor(numCtx * thresholdRatio));
 
   if (activeMessages.length <= keepRecentCount + 1) {
@@ -131,8 +144,8 @@ export function buildCompactionPrompt(
     .map((m) => {
       const compactBody = m.content
         .replace(/<think>[\s\S]*?<\/think>/g, '')
-        .replace(/<artifact\b([^>]*)>[\s\S]*?<\/artifact>/g, '<artifact $1>[code omitted]</artifact>')
-        .replace(/<(foundry_file|file)\b([^>]*)>[\s\S]*?<\/\1>/g, '<$1 $2>[code omitted]</$1>');
+        .replace(/<artifact\b([^>]*)>[\s\S]*?<\/artifact>/g, '<artifact $1>[content omitted]</artifact>')
+        .replace(/<(foundry_file|file)\b([^>]*)>[\s\S]*?<\/\1>/g, '<$1 $2>[content omitted]</$1>');
       return `[${m.role.toUpperCase()}]: ${compactBody.slice(0, 1400)}`;
     })
     .join('\n\n');
@@ -141,11 +154,11 @@ export function buildCompactionPrompt(
     ? `\n4. Pay extra attention to preserving details related to: ${focus.trim()}`
     : '';
 
-  return `Summarize the earlier conversation turns into concise engineering notes so work can continue seamlessly.
+  return `Summarize the earlier conversation turns into concise working notes so the conversation can continue seamlessly.
 Preserve:
-1. User requirements, constraints, and tech stack choices.
-2. Files created or modified and architectural decisions made.
-3. Unresolved bugs or next steps.${focusLine}
+1. User goals, preferences, constraints, and key facts established.
+2. Important decisions, conclusions, and any files or artifacts created or modified.
+3. Open questions, unresolved issues, or next steps.${focusLine}
 Do not include conversational filler. Keep under 300 words.
 
 ${previousSummary ? `Previous Summary:\n${previousSummary}\n\n` : ''}Turns to compact:\n${transcript}`;

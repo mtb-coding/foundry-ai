@@ -109,6 +109,8 @@ export interface SubAgentStepTrace {
   target?: string;
   status: 'pending' | 'awaiting_approval' | 'running' | 'completed' | 'rejected' | 'error';
   durationMs?: number;
+  parallelBatchId?: string;
+  parallelBatchDurationMs?: number;
 }
 
 export interface SubAgentRunSummary {
@@ -132,14 +134,37 @@ export interface SubAgentRunSummary {
   summary?: string;
 }
 
+export interface AskUserQuestionItem {
+  id: string;
+  question: string;
+  options?: string[];
+  multiSelect?: boolean;
+  allowFreeText?: boolean;
+}
+
+export interface AskUserRequest {
+  stepId: string;
+  title?: string;
+  questions: AskUserQuestionItem[];
+}
+
+export interface AskUserAnswerMap {
+  [questionId: string]: string;
+}
+
 export interface AgentToolStep {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
   status: 'pending' | 'awaiting_approval' | 'running' | 'completed' | 'rejected' | 'error';
   output?: string;
+  streamingOutput?: string;
   durationMs?: number;
+  parallelBatchId?: string;
+  parallelBatchDurationMs?: number;
   subAgents?: SubAgentRunSummary[];
+  askUserQuestions?: AskUserQuestionItem[];
+  askUserAnswers?: AskUserAnswerMap;
 }
 
 /** One finished agent round that ended in tool calls. Rounds are chronological; the latest round lives on the message itself. */
@@ -335,6 +360,41 @@ export interface SkillEntry {
   updatedAt: number;
 }
 
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  enabled: boolean;
+  /** For stdio servers: executable command (e.g. "npx", "python3", "node"). */
+  command?: string;
+  /** For stdio servers: argument list (never passed through a shell). */
+  args?: string[];
+  /** Optional environment variables for stdio servers. */
+  env?: Record<string, string>;
+  /** For HTTP/SSE MCP servers: endpoint URL (e.g. "http://127.0.0.1:8081/mcp"). */
+  url?: string;
+  /** Optional custom HTTP headers (e.g. Authorization). */
+  headers?: Record<string, string>;
+  /** When true, tools from this MCP server run without prompting for per-call approval. */
+  autoApprove?: boolean;
+}
+
+export interface McpToolDescriptor {
+  serverId: string;
+  serverName: string;
+  /** Original tool name on the MCP server. */
+  originalName: string;
+  /** Namespaced tool name exposed to the LLM (`mcp__<server>__<tool>`). */
+  namespacedName: string;
+  description: string;
+  inputSchema: {
+    type?: string;
+    properties?: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
+  autoApprove?: boolean;
+}
+
 export interface InferenceSettings {
   endpoint: string;
   transport: 'proxy' | 'direct';
@@ -348,6 +408,8 @@ export interface InferenceSettings {
   openaiPreset?: OpenAiProviderPreset;
   /** Optional task-based model overrides (fast, coding, vision). */
   modelRouting?: ModelRoutingConfig;
+  /** Configured Model Context Protocol (MCP) servers (stdio or HTTP). */
+  mcpServers?: McpServerConfig[];
   demoMode: boolean;
   agentMode: boolean;
   maxAgentSteps: number;

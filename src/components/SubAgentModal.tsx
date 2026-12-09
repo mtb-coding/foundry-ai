@@ -51,6 +51,8 @@ interface NormalizedModalStep {
   status: AgentToolStep['status'];
   durationMs?: number;
   output?: string;
+  parallelBatchId?: string;
+  parallelBatchDurationMs?: number;
 }
 
 function normalizeModalSteps(sub: SubAgentRunSummary): NormalizedModalStep[] {
@@ -62,6 +64,8 @@ function normalizeModalSteps(sub: SubAgentRunSummary): NormalizedModalStep[] {
       status: st.status,
       durationMs: st.durationMs,
       output: st.output,
+      parallelBatchId: st.parallelBatchId,
+      parallelBatchDurationMs: st.parallelBatchDurationMs,
     }));
   }
   if (sub.steps && sub.steps.length > 0) {
@@ -71,6 +75,8 @@ function normalizeModalSteps(sub: SubAgentRunSummary): NormalizedModalStep[] {
       target: st.target,
       status: st.status,
       durationMs: st.durationMs,
+      parallelBatchId: st.parallelBatchId,
+      parallelBatchDurationMs: st.parallelBatchDurationMs,
     }));
   }
   return [];

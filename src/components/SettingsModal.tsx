@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   InferenceSettings,
+  McpToolDescriptor,
   MemoryEntry,
   ModelProfile,
   OllamaModelInfo,
@@ -37,6 +38,7 @@ import {
 import { OPENAI_PROVIDER_PRESETS } from '../utils/modelRouting';
 import { buildHarnessSystemPrompt } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
+import { McpServersSection } from './McpServersSection';
 
 interface SettingsModalProps {
   open: boolean;
@@ -60,6 +62,8 @@ interface SettingsModalProps {
   onSelectProfile?: (profileId: string) => void;
   onSaveCustomProfile?: (draft: Partial<ModelProfile>) => void;
   onDeleteCustomProfile?: (profileId: string) => void;
+  mcpTools?: McpToolDescriptor[];
+  onRefreshMcpTools?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -79,6 +83,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSelectProfile,
   onSaveCustomProfile,
   onDeleteCustomProfile,
+  mcpTools = [],
+  onRefreshMcpTools,
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -173,6 +179,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       compactionToolEnabled: true,
       findFilesToolEnabled: true,
       subAgentsEnabled: settings.agentMode,
+      askUserEnabled: settings.agentMode,
+      mcpToolNames: mcpTools.map((t) => t.namespacedName),
       visionSupported: Boolean(
         settings.modelRouting?.enabled && settings.modelRouting?.visionModel
       ),
@@ -1137,6 +1145,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   ))}
                 </div>
+              </div>
+              {/* MCP Servers */}
+              <div className="mt-3">
+                <McpServersSection
+                  servers={settings.mcpServers || []}
+                  discoveredTools={mcpTools}
+                  onChangeServers={(next) => update('mcpServers', next)}
+                  onRefreshTools={onRefreshMcpTools}
+                />
               </div>
             </div>
           </section>

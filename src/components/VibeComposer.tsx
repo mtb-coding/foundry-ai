@@ -1294,6 +1294,17 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         <span>Remaining</span>
                         <span className="tabular-nums">{contextBudget.remaining.toLocaleString()} tok</span>
                       </div>
+                      {contextBudget.calibrated && contextBudget.lastPromptEvalCount ? (
+                        <div
+                          data-testid="context-budget-calibrated"
+                          className="pt-1 flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400"
+                        >
+                          <span>Calibrated from model</span>
+                          <span className="tabular-nums">
+                            {contextBudget.lastPromptEvalCount.toLocaleString()} tok last turn
+                          </span>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 )}

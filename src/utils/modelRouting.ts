@@ -111,7 +111,7 @@ export function resolveRoutedModel(params: ResolveRoutedModelParams): RoutedMode
 }
 
 const CODING_INTENT_RE =
-  /\b(code|bug|fix|refactor|implement|patch|diff|function|class|component|hook|test|tests|unit test|lint|compile|build|typescript|javascript|python|rust|golang|sql|regex|dockerfile|html|css|react|vite|express|endpoint|api|schema|migration|debug|traceback|stack ?trace|syntax error)\b|```|\.[a-z]{1,4}\b/i;
+  /\b(code|bug|fix|refactor|implement|patch|diff|function|class|component|hook|test|tests|unit test|lint|compile|build|typescript|javascript|python|rust|golang|sql|regex|dockerfile|html|css|react|vite|express|endpoint|api|schema|migration|debug|traceback|stack ?trace|syntax error)\b|```|(?:^|[\s(`"'/])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyi|rs|go|java|kt|kts|c|cc|cpp|h|hpp|cs|rb|php|swift|scala|sh|bash|zsh|sql|html|css|scss|less|vue|svelte|json|yaml|yml|toml|xml|tf|hcl|proto|graphql|gql|ini|cfg|conf|env)\b/i;
 
 /**
  * Heuristic classifier to decide whether an interactive user turn should route to

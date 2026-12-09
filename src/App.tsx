@@ -36,9 +36,12 @@ import type {
   AgentRound,
   AgentToolStep,
   ArtifactVersion,
+  AskUserAnswerMap,
+  AskUserRequest,
   ChatMessage,
   GenerationStats,
   InferenceSettings,
+  McpToolDescriptor,
   MemoryEntry,
   ModelProfile,
   OllamaModelInfo,
@@ -85,8 +88,9 @@ import {
 } from './utils/agentRunner';
 import { computeContextBudget } from './utils/contextBudget';
 import { inferTurnRoutingTask, resolveRoutedModel } from './utils/modelRouting';
+import { discoverMcpTools } from './utils/mcpClient';
 import {
-  fetchServerRoutines,
+  fetchServerRoutinesState,
   hydratePersistenceState,
   PERSISTENCE_KEYS,
   persistKv,
@@ -578,6 +582,13 @@ export default function App() {
   const appliedMemoryOpsRef = useRef<Set<string>>(new Set());
   const appliedPatchKeysRef = useRef<Set<string>>(new Set());
   const pendingCommandApprovalsRef = useRef<Record<string, (approved: boolean) => void>>({});
+  const pendingClarificationsRef = useRef<
+    Record<string, (answers: AskUserAnswerMap | null) => void>
+  >({});
+  const [mcpTools, setMcpTools] = useState<McpToolDescriptor[]>([]);
+  const mcpToolsRef = useRef<McpToolDescriptor[]>([]);
+  mcpToolsRef.current = mcpTools;
+  const activeContextOverheadRef = useRef<number>(0);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -639,24 +650,69 @@ export default function App() {
     };
   }, []);
 
-  // Sync background server-executed routine updates whenever the window regains focus
+  // Discover MCP tools from enabled MCP servers
+  const refreshMcpTools = useCallback(async (servers = settings.mcpServers || []) => {
+    const enabled = servers.filter((s) => s.enabled);
+    if (enabled.length === 0) {
+      setMcpTools([]);
+      return;
+    }
+    try {
+      const { tools } = await discoverMcpTools(enabled);
+      setMcpTools(tools);
+    } catch {
+      // Keep previous tool catalog if discovery fails transiently
+    }
+  }, [settings.mcpServers]);
+
+  useEffect(() => {
+    void refreshMcpTools(settings.mcpServers || []);
+  }, [settings.mcpServers, refreshMcpTools]);
+
+  // Sync background server-executed routine updates & run logs whenever the window regains focus
   useEffect(() => {
     const syncRoutinesFromServer = () => {
-      void fetchServerRoutines().then((serverRoutines) => {
-        if (!serverRoutines || serverRoutines.length === 0) return;
-        setRoutines((prev) => {
-          const byId = new Map(prev.map((r) => [r.id, r]));
-          let changed = false;
-          const next = serverRoutines.map((sr) => {
-            const local = byId.get(sr.id);
-            if (!local || (sr.lastRunAt || 0) > (local.lastRunAt || 0)) {
-              changed = true;
-              return sr;
-            }
-            return local;
+      void fetchServerRoutinesState().then((state) => {
+        if (!state) return;
+        if (state.routines && state.routines.length > 0) {
+          setRoutines((prev) => {
+            const byId = new Map(prev.map((r) => [r.id, r]));
+            let changed = false;
+            const next = state.routines.map((sr) => {
+              const local = byId.get(sr.id);
+              if (!local || (sr.lastRunAt || 0) > (local.lastRunAt || 0)) {
+                changed = true;
+                return sr;
+              }
+              return local;
+            });
+            return changed ? next : prev;
           });
-          return changed ? next : prev;
-        });
+        }
+        if (state.routineRuns && state.routineRuns.length > 0) {
+          setRoutineRuns((prev) => {
+            const byId = new Map<string, RoutineRun>();
+            for (const run of prev) {
+              byId.set(run.id, run);
+            }
+            let changed = false;
+            for (const sr of state.routineRuns) {
+              const existing = byId.get(sr.id);
+              if (
+                !existing ||
+                (sr.completedAt || 0) > (existing.completedAt || 0) ||
+                sr.status !== existing.status
+              ) {
+                byId.set(sr.id, sr);
+                changed = true;
+              }
+            }
+            if (!changed) return prev;
+            return Array.from(byId.values())
+              .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
+              .slice(0, 100);
+          });
+        }
       });
     };
     window.addEventListener('focus', syncRoutinesFromServer);
@@ -701,21 +757,28 @@ export default function App() {
       : activeSession.id;
     try {
       localStorage.setItem(STORAGE_ACTIVE_ID_KEY, activeToSave);
-      // Keep localStorage best-effort only for small payloads; SQLite/IndexedDB hold full history without 5 MB cap
-      const serialized = JSON.stringify(persistable);
-      if (serialized.length < 3_500_000) {
-        localStorage.setItem(STORAGE_SESSIONS_KEY, serialized);
-      }
     } catch {
-      // ignore localStorage quota errors — SQLite & IndexedDB persist full state
+      // ignore
     }
-    if (!storageHydratedRef.current) return;
+    // Debounce serialization & storage writes (especially during high-frequency token streaming)
+    const delayMs = isStreaming ? 1200 : 350;
     const timer = window.setTimeout(() => {
-      void persistSessions(persistable);
-      void persistKv(PERSISTENCE_KEYS.activeSessionId, activeToSave);
-    }, 350);
+      try {
+        // Keep localStorage best-effort only for small payloads; SQLite/IndexedDB hold full history without 5 MB cap
+        const serialized = JSON.stringify(persistable);
+        if (serialized.length < 3_500_000) {
+          localStorage.setItem(STORAGE_SESSIONS_KEY, serialized);
+        }
+      } catch {
+        // ignore localStorage quota errors — SQLite & IndexedDB persist full state
+      }
+      if (storageHydratedRef.current) {
+        void persistSessions(persistable);
+        void persistKv(PERSISTENCE_KEYS.activeSessionId, activeToSave);
+      }
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [sessions, activeSession.id, activeSession.incognito]);
+  }, [sessions, activeSession.id, activeSession.incognito, isStreaming]);
 
   useEffect(() => {
     saveProjects(projects);
@@ -1939,25 +2002,6 @@ export default function App() {
     setQuoteFocusNonce((n) => n + 1);
   }, []);
 
-  const contextPlan = useMemo(
-    () =>
-      planContextCompaction({
-        messages: activeSession.messages,
-        compactedMessageCount: activeSession.compactedMessageCount,
-        compactedSummary: activeSession.compactedSummary,
-        numCtx: settings.numCtx,
-        thresholdRatio: settings.compactThresholdRatio,
-        keepRecentCount: 2,
-      }),
-    [
-      activeSession.messages,
-      activeSession.compactedMessageCount,
-      activeSession.compactedSummary,
-      settings.numCtx,
-      settings.compactThresholdRatio,
-    ]
-  );
-
   const handleCompactContext = useCallback(async () => {
     if (isStreaming || compacting) return;
     const plan = planContextCompaction({
@@ -1967,6 +2011,7 @@ export default function App() {
       numCtx: settings.numCtx,
       thresholdRatio: settings.compactThresholdRatio,
       keepRecentCount: 2,
+      overheadTokens: activeContextOverheadRef.current,
     });
     if (plan.messagesToCompact.length === 0) return;
 
@@ -2790,6 +2835,7 @@ export default function App() {
           numCtx: settings.numCtx,
           thresholdRatio: settings.compactThresholdRatio,
           keepRecentCount: 4,
+          overheadTokens: activeContextOverheadRef.current,
         });
         if (autoPlan.needsCompaction && autoPlan.messagesToCompact.length > 0) {
           setCompacting(true);
@@ -3031,11 +3077,15 @@ export default function App() {
               handleUpsertFile(path, content, 'model');
             },
             onPatchArtifact: handlePatchArtifactTool,
-            execCommand: async (command, wsFiles, diskRoot) => {
+            execCommand: async (command, wsFiles, diskRoot, opts) => {
               if (pendingDiskWritesRef.current.size > 0) {
                 await Promise.allSettled(Array.from(pendingDiskWritesRef.current));
               }
-              return execWorkspaceCommand(command, wsFiles, diskRoot);
+              return execWorkspaceCommand(command, wsFiles, diskRoot, {
+                timeoutSec: opts?.timeoutSec,
+                onChunk: opts?.onChunk,
+                signal: opts?.signal ?? controller.signal,
+              });
             },
             requestPatchApproval: (_targetLabel, stepId) =>
               new Promise<boolean>((resolve) => {
@@ -3049,6 +3099,12 @@ export default function App() {
               new Promise<boolean>((resolve) => {
                 pendingCommandApprovalsRef.current[stepId] = resolve;
               }),
+            requestUserClarification: (req: AskUserRequest) =>
+              new Promise<AskUserAnswerMap | null>((resolve) => {
+                pendingClarificationsRef.current[req.stepId] = resolve;
+              }),
+            mcpServers: settings.mcpServers || [],
+            mcpTools: mcpToolsRef.current,
             onDeleteFile: (path) => {
               handleDeleteFile(path);
             },
@@ -3082,6 +3138,7 @@ export default function App() {
                 numCtx: settings.numCtx,
                 thresholdRatio: settings.compactThresholdRatio,
                 keepRecentCount: keepRecent,
+                overheadTokens: activeContextOverheadRef.current,
               });
               if (plan.messagesToCompact.length === 0) {
                 return {
@@ -3118,6 +3175,7 @@ export default function App() {
                   numCtx: settings.numCtx,
                   thresholdRatio: settings.compactThresholdRatio,
                   keepRecentCount: keepRecent,
+                  overheadTokens: activeContextOverheadRef.current,
                 });
                 return {
                   compacted: true,
@@ -3598,12 +3656,15 @@ export default function App() {
         runCommandEnabled: !planMode,
         findFilesToolEnabled: true,
         subAgentsEnabled: settings.agentMode,
+        askUserEnabled: settings.agentMode,
+        mcpToolNames: mcpTools.map((t) => t.namespacedName),
         skills,
       }
     );
     const activeTools = settings.agentMode
       ? filterActiveAgentTools({
           allowSubAgents: true,
+          allowAskUser: true,
           workspaceReadOnly: planMode,
           disableRunCommand: planMode,
           enableFindFiles: true,
@@ -3618,6 +3679,7 @@ export default function App() {
           routinesEnabled: true,
           hasEnabledSkills,
           skillsWriteEnabled: true,
+          mcpTools,
         })
       : undefined;
     return computeContextBudget({
@@ -3647,7 +3709,39 @@ export default function App() {
     activeEmbeddingModel,
     memories,
     skills,
+    mcpTools,
   ]);
+
+  activeContextOverheadRef.current =
+    activeContextBudget.categories.system +
+    activeContextBudget.categories.tools +
+    activeContextBudget.categories.memoryAndSkills;
+
+  const contextPlan = useMemo(
+    () =>
+      planContextCompaction({
+        messages: activeSession.messages,
+        compactedMessageCount: activeSession.compactedMessageCount,
+        compactedSummary: activeSession.compactedSummary,
+        numCtx: settings.numCtx,
+        thresholdRatio: settings.compactThresholdRatio,
+        keepRecentCount: 2,
+        overheadTokens:
+          activeContextBudget.categories.system +
+          activeContextBudget.categories.tools +
+          activeContextBudget.categories.memoryAndSkills,
+      }),
+    [
+      activeSession.messages,
+      activeSession.compactedMessageCount,
+      activeSession.compactedSummary,
+      settings.numCtx,
+      settings.compactThresholdRatio,
+      activeContextBudget.categories.system,
+      activeContextBudget.categories.tools,
+      activeContextBudget.categories.memoryAndSkills,
+    ]
+  );
 
   const handleQueuePrompt = useCallback(() => {
     const sid = activeSessionRef.current.id;
@@ -3956,6 +4050,43 @@ export default function App() {
     [updateActiveSession]
   );
 
+  const handleAnswerClarification = useCallback(
+    (stepId: string, answers: AskUserAnswerMap | null) => {
+      const resolver = pendingClarificationsRef.current[stepId];
+      if (resolver) {
+        delete pendingClarificationsRef.current[stepId];
+        resolver(answers);
+        return;
+      }
+      // Fallback if resolver is missing (e.g., stale or interrupted step)
+      updateActiveSession((sess) => ({
+        ...sess,
+        messages: sess.messages.map((m) =>
+          m.agentSteps?.some((s) => s.id === stepId && s.status === 'awaiting_approval')
+            ? {
+                ...m,
+                agentSteps: m.agentSteps.map((s) =>
+                  s.id === stepId
+                    ? {
+                        ...s,
+                        status: answers ? 'completed' : 'rejected',
+                        askUserAnswers: answers || undefined,
+                        output:
+                          s.output ||
+                          (answers
+                            ? 'Clarification recorded after stream ended.'
+                            : 'Clarification skipped.'),
+                      }
+                    : s
+                ),
+              }
+            : m
+        ),
+      }));
+    },
+    [updateActiveSession]
+  );
+
   const handleStop = () => {
     userStoppedRef.current = true;
     autoDrainSessionRef.current = null;
@@ -3967,6 +4098,10 @@ export default function App() {
     for (const [id, resolver] of Object.entries(pendingCommandApprovalsRef.current)) {
       delete pendingCommandApprovalsRef.current[id];
       resolver(false);
+    }
+    for (const [id, resolver] of Object.entries(pendingClarificationsRef.current)) {
+      delete pendingClarificationsRef.current[id];
+      resolver(null);
     }
     abortRef.current?.abort();
     setIsStreaming(false);
@@ -5359,6 +5494,7 @@ export default function App() {
                         onRevertFile={handleRevertFile}
                         onRevertArtifactPatch={handleRevertArtifactPatch}
                         onApproveCommand={handleApproveCommand}
+                        onAnswerClarification={handleAnswerClarification}
                         onApprovePlan={handleApprovePlan}
                         onRequestPlanChanges={handleRequestPlanChanges}
                         onEditAndRegenerate={handleEditAndRegenerate}
@@ -5697,6 +5833,8 @@ export default function App() {
         onSelectProfile={handleSelectProfile}
         onSaveCustomProfile={handleSaveCustomProfile}
         onDeleteCustomProfile={handleDeleteCustomProfile}
+        mcpTools={mcpTools}
+        onRefreshMcpTools={() => void refreshMcpTools(settings.mcpServers || [])}
       />
 
       <MemoryModal

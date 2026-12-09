@@ -43,6 +43,7 @@ import {
 import type {
   AgentToolStep,
   ArtifactVersion,
+  AskUserAnswerMap,
   ChatMessage,
   OllamaModelInfo,
   ParsedArtifact,
@@ -74,6 +75,7 @@ import { normalizeFollowUpList } from '../utils/followUps';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import { SubAgentModal } from './SubAgentModal';
+import { AskUserCard } from './AskUserCard';
 
 interface ChatMessageCardProps {
   message: ChatMessage;
@@ -95,6 +97,7 @@ interface ChatMessageCardProps {
   onRevertFile?: (path: string) => void;
   onRevertArtifactPatch?: (artifactId: string) => void;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
+  onAnswerClarification?: (stepId: string, answers: AskUserAnswerMap | null) => void;
   onApprovePlan?: (messageId: string, planId: string, editedPlan: string, planTitle: string) => void;
   onRequestPlanChanges?: (messageId: string, planTitle: string) => void;
   onEditAndRegenerate?: (messageId: string, newContent: string) => void;
@@ -302,8 +305,16 @@ const ToolStepsPanel: React.FC<{
   theme?: 'dark' | 'light';
   isStreaming?: boolean;
   onApproveCommand?: (stepId: string, approved: boolean) => void;
+  onAnswerClarification?: (stepId: string, answers: AskUserAnswerMap | null) => void;
   onOpenFilePath?: (path: string) => void;
-}> = ({ steps, theme = 'dark', isStreaming = false, onApproveCommand, onOpenFilePath }) => {
+}> = ({
+  steps,
+  theme = 'dark',
+  isStreaming = false,
+  onApproveCommand,
+  onAnswerClarification,
+  onOpenFilePath,
+}) => {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
   const [activeSubModal, setActiveSubModal] = useState<{
     stepId: string;
@@ -315,7 +326,8 @@ const ToolStepsPanel: React.FC<{
   const isStepsOpen =
     manualExpanded !== null ? manualExpanded : hasActiveStep || Boolean(isStreaming);
 
-  const activeRunningStep = [...steps].reverse().find((s) => s.status === 'running');
+  const runningSteps = steps.filter((s) => s.status === 'running');
+  const activeRunningStep = runningSteps[runningSteps.length - 1];
   const lastVerifyStep = [...steps].reverse().find((s) => s.name === 'auto_verify');
   const totalSubAgentsCount = steps.reduce((acc, s) => acc + (s.subAgents?.length || 0), 0);
   const activeSubAgentsRunning =
@@ -323,8 +335,15 @@ const ToolStepsPanel: React.FC<{
       ? activeRunningStep.subAgents.filter((s) => s.status === 'running').length
       : 0;
   const activeHeaderSummary = activeRunningStep ? summarizeStepArgs(activeRunningStep) : '';
-  const activeHeaderLabel = steps.some((s) => s.status === 'awaiting_approval')
+  const hasAwaitingClarification = steps.some(
+    (s) => s.status === 'awaiting_approval' && s.name === 'ask_user'
+  );
+  const activeHeaderLabel = hasAwaitingClarification
+    ? 'Waiting for Input'
+    : steps.some((s) => s.status === 'awaiting_approval')
     ? 'Awaiting Approval'
+    : runningSteps.length >= 2
+    ? `Running ${runningSteps.length} tools in parallel`
     : activeRunningStep
     ? activeRunningStep.name === 'auto_verify'
       ? 'Verifying...'
@@ -338,6 +357,249 @@ const ToolStepsPanel: React.FC<{
     : isStreaming
     ? 'In Progress'
     : '';
+
+  const renderStepCard = (step: AgentToolStep) => {
+    const summary = summarizeStepArgs(step);
+    const isAutoVerify = step.name === 'auto_verify';
+    const isSkillTool =
+      step.name === 'read_skill' ||
+      step.name === 'write_skill' ||
+      step.name === 'delete_skill';
+    const isRunning = step.status === 'running';
+    const liveProgress =
+      isRunning && typeof step.arguments?._liveProgress === 'string'
+        ? step.arguments._liveProgress
+        : '';
+    const hasRegularOutput =
+      Boolean(step.output) &&
+      !(step.subAgents && step.subAgents.length > 0) &&
+      !(step.name === 'ask_user' && step.askUserQuestions?.length);
+
+    return (
+      <div
+        key={step.id}
+        data-testid={
+          isAutoVerify
+            ? 'agent-step-auto-verify'
+            : isRunning
+            ? 'agent-step-running'
+            : undefined
+        }
+        className={`rounded-xl border px-3 py-2 space-y-1.5 ${
+          isAutoVerify
+            ? step.status === 'completed'
+              ? 'border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/8'
+              : step.status === 'error'
+              ? 'border-red-500/30 bg-red-500/5 dark:bg-red-500/8'
+              : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
+            : isRunning
+            ? 'border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/8'
+            : 'border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20]'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0 font-mono">
+            {isRunning ? (
+              <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+            ) : isAutoVerify ? (
+              <ShieldCheck
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  step.status === 'completed'
+                    ? 'text-emerald-500'
+                    : step.status === 'error'
+                    ? 'text-red-500'
+                    : 'text-blue-500'
+                }`}
+              />
+            ) : isSkillTool ? (
+              <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            ) : step.name === 'spawn_subagents' ? (
+              <Users className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+            ) : step.name === 'read_image' ? (
+              <Eye className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+            ) : (
+              <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            )}
+            <span className="font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">
+              {isAutoVerify
+                ? 'Auto-Verify'
+                : step.name === 'preparing_tool_call'
+                ? 'Preparing tool call'
+                : step.name === 'spawn_subagents'
+                ? 'Parallel Sub-Agents'
+                : step.name === 'ask_user'
+                ? 'Ask User'
+                : step.name}
+            </span>
+            {summary && (
+              <span className="text-zinc-500 dark:text-zinc-400 truncate">
+                {summary}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
+            {step.durationMs !== undefined ? (
+              <span className="text-zinc-400 tabular-nums">{step.durationMs}ms</span>
+            ) : isRunning ? (
+              <RunningElapsedBadge />
+            ) : null}
+            <span
+              className={
+                step.status === 'completed'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : step.status === 'error' || step.status === 'rejected'
+                  ? 'text-red-500'
+                  : step.status === 'awaiting_approval'
+                  ? 'text-amber-500'
+                  : 'text-blue-500'
+              }
+            >
+              {step.status === 'awaiting_approval'
+                ? step.name === 'ask_user'
+                  ? 'Input Needed'
+                  : 'Confirm'
+                : liveProgress
+                ? liveProgress
+                : isAutoVerify && step.status === 'completed'
+                ? 'passed'
+                : isAutoVerify && step.status === 'error'
+                ? 'failed'
+                : step.status}
+            </span>
+          </div>
+        </div>
+
+        {step.subAgents && step.subAgents.length > 0 && (
+          <div className="space-y-2 pt-1">
+            {(() => {
+              const subRunningCount = step.subAgents!.filter((s) => s.status === 'running').length;
+              const doneCount = step.subAgents!.filter((s) => s.status === 'completed').length;
+              const errCount = step.subAgents!.filter((s) => s.status === 'error').length;
+              const editedTotal = new Set(
+                step.subAgents!.flatMap((s) => s.modifiedFiles || [])
+              ).size;
+              const hasConflict = step.subAgents!.some((s) => Boolean(s.conflictWarning));
+              return (
+                <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
+                  <span>
+                    {[
+                      subRunningCount > 0 ? `${subRunningCount} running` : '',
+                      doneCount > 0 ? `${doneCount} done` : '',
+                      errCount > 0 ? `${errCount} failed` : '',
+                      editedTotal > 0 ? `${editedTotal} ${editedTotal === 1 ? 'file' : 'files'} edited` : '',
+                      'Click a sub-agent to inspect',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  {hasConflict && (
+                    <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 shrink-0">
+                      <AlertTriangle className="w-3 h-3" />
+                      File overlap
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
+            <div
+              data-testid="subagent-cards-grid"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 items-start"
+            >
+              {step.subAgents.map((sub) => (
+                <SubAgentRunCard
+                  key={sub.id}
+                  sub={sub}
+                  onOpen={(subAgentId) =>
+                    setActiveSubModal({ stepId: step.id, subAgentId })
+                  }
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {step.name === 'ask_user' &&
+        step.askUserQuestions &&
+        step.askUserQuestions.length > 0 ? (
+          <div className="pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
+            <AskUserCard
+              stepId={step.id}
+              title={
+                typeof step.arguments?.title === 'string'
+                  ? step.arguments.title
+                  : undefined
+              }
+              questions={step.askUserQuestions}
+              answers={step.askUserAnswers}
+              isAwaiting={step.status === 'awaiting_approval'}
+              isStreaming={isStreaming}
+              onSubmitAnswers={onAnswerClarification}
+            />
+          </div>
+        ) : step.status === 'awaiting_approval' && onApproveCommand && isStreaming ? (
+          <div className="relative z-10 flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
+            <span className="text-[11px] text-amber-600 dark:text-amber-300">
+              {step.name === 'delete_file'
+                ? 'Allow agent to delete this file?'
+                : step.name === 'patch_artifact'
+                ? 'Allow agent to apply this surgical artifact patch?'
+                : step.name === 'patch_file'
+                ? 'Allow agent to apply this surgical file patch?'
+                : step.name.startsWith('mcp__')
+                ? 'Allow agent to run this external MCP tool?'
+                : 'Allow agent to execute this shell command?'}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="reject-command-btn"
+                onClick={() => onApproveCommand(step.id, false)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
+              >
+                <X className="w-3 h-3" />
+                Reject
+              </button>
+              <button
+                type="button"
+                data-testid="approve-command-btn"
+                onClick={() => onApproveCommand(step.id, true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer transition-colors"
+              >
+                <Play className="w-3 h-3" />
+                {step.name === 'delete_file'
+                  ? 'Delete File'
+                  : step.name === 'patch_file' || step.name === 'patch_artifact'
+                  ? 'Apply Patch'
+                  : step.name.startsWith('mcp__')
+                  ? 'Allow Tool'
+                  : 'Run Command'}
+              </button>
+            </div>
+          </div>
+        ) : step.status === 'awaiting_approval' && !isStreaming ? (
+          <div className="pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06] text-[11px] text-zinc-500 dark:text-zinc-400">
+            Confirmation expired (generation is no longer active).
+          </div>
+        ) : null}
+
+        {isRunning && step.streamingOutput && (
+          <pre
+            data-testid="streaming-tool-output"
+            className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300 bg-zinc-50 dark:bg-[#0E0E11] border border-blue-500/20 rounded-lg p-2.5 max-h-36 overflow-auto whitespace-pre-wrap"
+          >
+            {step.streamingOutput}
+          </pre>
+        )}
+
+        {hasRegularOutput && (
+          <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-[#0E0E11] rounded-lg p-2.5 max-h-28 overflow-auto whitespace-pre-wrap">
+            {step.output}
+          </pre>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -389,208 +651,7 @@ const ToolStepsPanel: React.FC<{
 
       {isStepsOpen && (
         <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-2">
-          {steps.map((step) => {
-            const summary = summarizeStepArgs(step);
-            const isAutoVerify = step.name === 'auto_verify';
-            const isSkillTool =
-              step.name === 'read_skill' ||
-              step.name === 'write_skill' ||
-              step.name === 'delete_skill';
-            const isRunning = step.status === 'running';
-            const liveProgress =
-              isRunning && typeof step.arguments?._liveProgress === 'string'
-                ? step.arguments._liveProgress
-                : '';
-            return (
-              <div
-                key={step.id}
-                data-testid={
-                  isAutoVerify
-                    ? 'agent-step-auto-verify'
-                    : isRunning
-                    ? 'agent-step-running'
-                    : undefined
-                }
-                className={`rounded-xl border px-3 py-2 space-y-1.5 ${
-                  isAutoVerify
-                    ? step.status === 'completed'
-                      ? 'border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-500/8'
-                      : step.status === 'error'
-                      ? 'border-red-500/30 bg-red-500/5 dark:bg-red-500/8'
-                      : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
-                    : isRunning
-                    ? 'border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/8'
-                    : 'border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0 font-mono">
-                    {isRunning ? (
-                      <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
-                    ) : isAutoVerify ? (
-                      <ShieldCheck
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          step.status === 'completed'
-                            ? 'text-emerald-500'
-                            : step.status === 'error'
-                            ? 'text-red-500'
-                            : 'text-blue-500'
-                        }`}
-                      />
-                    ) : isSkillTool ? (
-                      <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                    ) : step.name === 'spawn_subagents' ? (
-                      <Users className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                    ) : step.name === 'read_image' ? (
-                      <Eye className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                    ) : (
-                      <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                    )}
-                    <span className="font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">
-                      {isAutoVerify
-                        ? 'Auto-Verify'
-                        : step.name === 'preparing_tool_call'
-                        ? 'Preparing tool call'
-                        : step.name === 'spawn_subagents'
-                        ? 'Parallel Sub-Agents'
-                        : step.name}
-                    </span>
-                    {summary && (
-                      <span className="text-zinc-500 dark:text-zinc-400 truncate">
-                        {summary}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
-                    {step.durationMs !== undefined ? (
-                      <span className="text-zinc-400 tabular-nums">{step.durationMs}ms</span>
-                    ) : isRunning ? (
-                      <RunningElapsedBadge />
-                    ) : null}
-                    <span
-                      className={
-                        step.status === 'completed'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : step.status === 'error' || step.status === 'rejected'
-                          ? 'text-red-500'
-                          : step.status === 'awaiting_approval'
-                          ? 'text-amber-500'
-                          : 'text-blue-500'
-                      }
-                    >
-                      {step.status === 'awaiting_approval'
-                        ? 'Confirm'
-                        : liveProgress
-                        ? liveProgress
-                        : isAutoVerify && step.status === 'completed'
-                        ? 'passed'
-                        : isAutoVerify && step.status === 'error'
-                        ? 'failed'
-                        : step.status}
-                    </span>
-                  </div>
-                </div>
-
-                {step.subAgents && step.subAgents.length > 0 && (
-                  <div className="space-y-2 pt-1">
-                    {(() => {
-                      const runningCount = step.subAgents!.filter((s) => s.status === 'running').length;
-                      const doneCount = step.subAgents!.filter((s) => s.status === 'completed').length;
-                      const errCount = step.subAgents!.filter((s) => s.status === 'error').length;
-                      const editedTotal = new Set(
-                        step.subAgents!.flatMap((s) => s.modifiedFiles || [])
-                      ).size;
-                      const hasConflict = step.subAgents!.some((s) => Boolean(s.conflictWarning));
-                      return (
-                        <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
-                          <span>
-                            {[
-                              runningCount > 0 ? `${runningCount} running` : '',
-                              doneCount > 0 ? `${doneCount} done` : '',
-                              errCount > 0 ? `${errCount} failed` : '',
-                              editedTotal > 0 ? `${editedTotal} ${editedTotal === 1 ? 'file' : 'files'} edited` : '',
-                              'Click a sub-agent to inspect',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                          {hasConflict && (
-                            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 shrink-0">
-                              <AlertTriangle className="w-3 h-3" />
-                              File overlap
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })()}
-                    <div
-                      data-testid="subagent-cards-grid"
-                      className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 items-start"
-                    >
-                      {step.subAgents.map((sub) => (
-                        <SubAgentRunCard
-                          key={sub.id}
-                          sub={sub}
-                          onOpen={(subAgentId) =>
-                            setActiveSubModal({ stepId: step.id, subAgentId })
-                          }
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {step.status === 'awaiting_approval' && onApproveCommand && isStreaming ? (
-                  <div className="relative z-10 flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
-                    <span className="text-[11px] text-amber-600 dark:text-amber-300">
-                      {step.name === 'delete_file'
-                        ? 'Allow agent to delete this file?'
-                        : step.name === 'patch_artifact'
-                        ? 'Allow agent to apply this surgical artifact patch?'
-                        : step.name === 'patch_file'
-                        ? 'Allow agent to apply this surgical file patch?'
-                        : 'Allow agent to execute this shell command?'}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        data-testid="reject-command-btn"
-                        onClick={() => onApproveCommand(step.id, false)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
-                      >
-                        <X className="w-3 h-3" />
-                        Reject
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="approve-command-btn"
-                        onClick={() => onApproveCommand(step.id, true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer transition-colors"
-                      >
-                        <Play className="w-3 h-3" />
-                        {step.name === 'delete_file'
-                          ? 'Delete File'
-                          : step.name === 'patch_file' || step.name === 'patch_artifact'
-                          ? 'Apply Patch'
-                          : 'Run Command'}
-                      </button>
-                    </div>
-                  </div>
-                ) : step.status === 'awaiting_approval' && !isStreaming ? (
-                  <div className="pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06] text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Confirmation expired (generation is no longer active).
-                  </div>
-                ) : null}
-
-                {step.output && !(step.subAgents && step.subAgents.length > 0) && (
-                  <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-[#0E0E11] rounded-lg p-2.5 max-h-28 overflow-auto whitespace-pre-wrap">
-                    {step.output}
-                  </pre>
-                )}
-              </div>
-            );
-          })}
+          {steps.map((step) => renderStepCard(step))}
         </div>
       )}
 
@@ -807,6 +868,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   onRevertFile,
   onRevertArtifactPatch,
   onApproveCommand,
+  onAnswerClarification,
   onApprovePlan,
   onRequestPlanChanges,
   onEditAndRegenerate,
@@ -1287,6 +1349,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           theme={theme}
           isStreaming={isStreaming}
           onApproveCommand={onApproveCommand}
+          onAnswerClarification={onAnswerClarification}
           onOpenFilePath={onOpenFilePath}
         />
       )}
@@ -1329,6 +1392,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 steps={roundSteps}
                 theme={theme}
                 onApproveCommand={onApproveCommand}
+                onAnswerClarification={onAnswerClarification}
                 onOpenFilePath={onOpenFilePath}
               />
             )}
@@ -1861,6 +1925,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           theme={theme}
           isStreaming={isStreaming}
           onApproveCommand={onApproveCommand}
+          onAnswerClarification={onAnswerClarification}
           onOpenFilePath={onOpenFilePath}
         />
       )}

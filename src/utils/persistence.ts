@@ -38,9 +38,12 @@ const IDB_NAME = 'foundry-studio-db';
 const IDB_STORE = 'kv';
 const IDB_VERSION = 1;
 
+let cachedIdbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openIndexedDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (cachedIdbPromise) return cachedIdbPromise;
+  cachedIdbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, IDB_VERSION);
       req.onupgradeneeded = () => {
@@ -49,12 +52,31 @@ function openIndexedDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          cachedIdbPromise = null;
+        };
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          cachedIdbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedIdbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedIdbPromise = null;
       resolve(null);
     }
   });
+  return cachedIdbPromise;
 }
 
 async function idbGet<T = unknown>(key: string): Promise<T | null> {
@@ -256,22 +278,40 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
   }
 }
 
-export async function persistSessions(sessions: StudioSession[]): Promise<void> {
-  void idbSet(PERSISTENCE_KEYS.sessions, sessions);
-  if (serverStorageAvailable !== false) {
-    try {
-      const res = await fetch('/api/storage/sessions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
-        body: JSON.stringify({ sessions }),
-      });
-      if (res.ok) {
-        serverStorageAvailable = true;
+let sessionSaveInFlight = false;
+let queuedSessionsToPersist: StudioSession[] | null = null;
+
+async function flushQueuedSessionSaves(): Promise<void> {
+  if (sessionSaveInFlight) return;
+  sessionSaveInFlight = true;
+  try {
+    while (queuedSessionsToPersist !== null) {
+      const batch = queuedSessionsToPersist;
+      queuedSessionsToPersist = null;
+      await idbSet(PERSISTENCE_KEYS.sessions, batch);
+      if (serverStorageAvailable !== false) {
+        try {
+          const res = await fetch('/api/storage/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+            body: JSON.stringify({ sessions: batch }),
+          });
+          if (res.ok) {
+            serverStorageAvailable = true;
+          }
+        } catch {
+          // Fall through silently
+        }
       }
-    } catch {
-      // Fall through silently
     }
+  } finally {
+    sessionSaveInFlight = false;
   }
+}
+
+export async function persistSessions(sessions: StudioSession[]): Promise<void> {
+  queuedSessionsToPersist = sessions;
+  await flushQueuedSessionSaves();
 }
 
 export async function persistRoutines(routines: Routine[]): Promise<void> {
@@ -292,18 +332,34 @@ export async function persistRoutines(routines: Routine[]): Promise<void> {
   }
 }
 
-export async function fetchServerRoutines(): Promise<Routine[] | null> {
+export async function fetchServerRoutinesState(): Promise<{
+  routines: Routine[];
+  routineRuns: RoutineRun[];
+} | null> {
   if (serverStorageAvailable === false) return null;
   try {
     const res = await fetch('/api/storage/routines', {
       headers: { ...foundryAuthHeaders() },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { ok?: boolean; routines?: Routine[] };
-    return data.ok && Array.isArray(data.routines) ? data.routines : null;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      routines?: Routine[];
+      routineRuns?: RoutineRun[];
+    };
+    if (!data.ok || !Array.isArray(data.routines)) return null;
+    return {
+      routines: data.routines,
+      routineRuns: Array.isArray(data.routineRuns) ? data.routineRuns : [],
+    };
   } catch {
     return null;
   }
+}
+
+export async function fetchServerRoutines(): Promise<Routine[] | null> {
+  const state = await fetchServerRoutinesState();
+  return state ? state.routines : null;
 }
 
 export async function persistKv(key: string, value: unknown): Promise<void> {

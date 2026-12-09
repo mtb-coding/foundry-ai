@@ -40,16 +40,76 @@ import {
   FoundrySqliteStore,
   type StoredRoutineLike,
 } from './sqliteStore';
+import {
+  McpClientManager,
+  validateMcpServerConfig,
+  type McpServerConfig,
+} from './mcpBridge';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+export function clampCommandTimeoutMs(timeoutSec?: number): number {
+  const num = Number(timeoutSec);
+  if (!Number.isFinite(num) || num <= 0) return 30_000;
+  return Math.max(1_000, Math.min(120_000, Math.round(num * 1000)));
+}
+
+function killProcessTree(pid: number | undefined): void {
+  if (!pid || pid <= 0) return;
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/t', '/f'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.unref?.();
+    } catch {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // already exited
+      }
+    }
+    return;
+  }
+
+  try {
+    // Kill entire process group started with detached: true
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // already exited
+    }
+  }
+  const hardKillTimer = setTimeout(() => {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already exited
+      }
+    }
+  }, 500);
+  hardKillTimer.unref?.();
+}
+
 async function runWorkspaceCommand(
   command: string,
   cwd: string,
-  timeoutMs = 15000,
-  maxBytes = 1024 * 1024
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  options: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut?: boolean }> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const maxBytes = options.maxBytes ?? 1024 * 1024;
   const effectiveCommand =
     process.platform === 'win32' && /^python3(?:\s|$)/i.test(command.trim())
       ? command.trim().replace(/^python3(?=\s|$)/i, 'python')
@@ -59,42 +119,66 @@ async function runWorkspaceCommand(
       cwd,
       env: buildSafeSubprocessEnv(),
       shell: true,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let timedOut = false;
 
-    const finish = (result: { exitCode: number; stdout: string; stderr: string }) => {
+    const finish = (result: { exitCode: number; stdout: string; stderr: string; timedOut?: boolean }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       resolve(result);
     };
 
+    const onAbort = () => {
+      killProcessTree(child.pid);
+      finish({
+        exitCode: 130,
+        stdout,
+        stderr: stderr ? `${stderr}\nCommand aborted.` : 'Command aborted.',
+      });
+    };
+
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
     const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        // ignore kill errors
-      }
+      timedOut = true;
+      killProcessTree(child.pid);
+      const timeoutNote = `Command timed out after ${Math.round(timeoutMs / 1000)}s.`;
+      options.onChunk?.('stderr', `\n${timeoutNote}`);
       finish({
         exitCode: 124,
         stdout,
-        stderr: stderr ? `${stderr}\nCommand timed out after ${Math.round(timeoutMs / 1000)}s.` : `Command timed out after ${Math.round(timeoutMs / 1000)}s.`,
+        stderr: stderr ? `${stderr}\n${timeoutNote}` : timeoutNote,
+        timedOut: true,
       });
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
+      const text = chunk.toString();
       if (stdout.length < maxBytes) {
-        stdout += chunk.toString().slice(0, maxBytes - stdout.length);
+        const piece = text.slice(0, maxBytes - stdout.length);
+        stdout += piece;
+        if (piece) options.onChunk?.('stdout', piece);
       }
     });
 
     child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = chunk.toString();
       if (stderr.length < maxBytes) {
-        stderr += chunk.toString().slice(0, maxBytes - stderr.length);
+        const piece = text.slice(0, maxBytes - stderr.length);
+        stderr += piece;
+        if (piece) options.onChunk?.('stderr', piece);
       }
     });
 
@@ -103,7 +187,7 @@ async function runWorkspaceCommand(
     });
 
     child.on('close', (code) => {
-      finish({ exitCode: typeof code === 'number' ? code : 1, stdout, stderr });
+      finish({ exitCode: typeof code === 'number' ? code : 1, stdout, stderr, timedOut });
     });
   });
 }
@@ -518,44 +602,63 @@ async function startServer() {
     res.status(result.status).json(result.body);
   });
 
+  const prepareExecDirectory = (
+    directory: string,
+    files: Record<string, string>
+  ): { ok: true; cwd: string; tempDir: string } | { ok: false; status: number; error: string } => {
+    let cwd = directory ? path.resolve(directory) : '';
+    let tempDir = '';
+    if (cwd && fs.existsSync(cwd)) {
+      const realCwd = fs.realpathSync(cwd);
+      if (isSensitiveSystemDirectory(realCwd)) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Running commands inside sensitive system or credential directories is blocked.',
+        };
+      }
+      cwd = realCwd;
+    } else {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-exec-'));
+      for (const [rel, content] of Object.entries(files)) {
+        const safe = resolveSafeWritePath(tempDir, rel);
+        if (safe.ok) {
+          fs.mkdirSync(path.dirname(safe.target), { recursive: true });
+          fs.writeFileSync(safe.target, String(content), 'utf-8');
+        }
+      }
+      cwd = tempDir;
+    }
+    return { ok: true, cwd, tempDir };
+  };
+
   app.post('/api/workspace/exec', requireFoundryToken, async (req, res) => {
     const command = String(req.body?.command || '').trim();
     const directory = req.body?.directory ? String(req.body.directory).trim() : '';
     const files = (req.body?.files || {}) as Record<string, string>;
+    const timeoutMs = clampCommandTimeoutMs(req.body?.timeoutSec);
 
     if (!command) {
       res.status(400).json({ exitCode: 1, stdout: '', stderr: 'Empty command' });
       return;
     }
 
-    let cwd = directory ? path.resolve(directory) : '';
-    let tempDir = '';
+    const prep = prepareExecDirectory(directory, files);
+    if (!prep.ok) {
+      res.status(prep.status).json({ exitCode: 1, stdout: '', stderr: prep.error });
+      return;
+    }
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
 
     try {
-      if (cwd && fs.existsSync(cwd)) {
-        const realCwd = fs.realpathSync(cwd);
-        if (isSensitiveSystemDirectory(realCwd)) {
-          res.status(403).json({
-            exitCode: 1,
-            stdout: '',
-            stderr: 'Running commands inside sensitive system or credential directories is blocked.',
-          });
-          return;
-        }
-        cwd = realCwd;
-      } else {
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-exec-'));
-        for (const [rel, content] of Object.entries(files)) {
-          const safe = resolveSafeWritePath(tempDir, rel);
-          if (safe.ok) {
-            fs.mkdirSync(path.dirname(safe.target), { recursive: true });
-            fs.writeFileSync(safe.target, String(content), 'utf-8');
-          }
-        }
-        cwd = tempDir;
-      }
-
-      const result = await runWorkspaceCommand(command, cwd);
+      const result = await runWorkspaceCommand(command, prep.cwd, {
+        timeoutMs,
+        signal: controller.signal,
+      });
       res.json(result);
     } catch (err: unknown) {
       const execErr = err as { code?: number; stdout?: string; stderr?: string; message?: string };
@@ -565,14 +668,178 @@ async function startServer() {
         stderr: execErr.stderr || execErr.message || 'Command failed',
       });
     } finally {
-      if (tempDir) {
+      if (prep.tempDir) {
         try {
-          fs.rmSync(tempDir, { recursive: true, force: true });
+          fs.rmSync(prep.tempDir, { recursive: true, force: true });
         } catch {
           // ignore cleanup failure
         }
       }
     }
+  });
+
+  // Streaming NDJSON shell command execution so long tests/builds display live output
+  app.post('/api/workspace/exec/stream', requireFoundryToken, async (req, res) => {
+    const command = String(req.body?.command || '').trim();
+    const directory = req.body?.directory ? String(req.body.directory).trim() : '';
+    const files = (req.body?.files || {}) as Record<string, string>;
+    const timeoutMs = clampCommandTimeoutMs(req.body?.timeoutSec);
+
+    if (!command) {
+      res.status(400).json({ exitCode: 1, stdout: '', stderr: 'Empty command' });
+      return;
+    }
+
+    const prep = prepareExecDirectory(directory, files);
+    if (!prep.ok) {
+      res.status(prep.status).json({ exitCode: 1, stdout: '', stderr: prep.error });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        try {
+          res.write(`${JSON.stringify(payload)}\n`);
+        } catch {
+          // client disconnected
+        }
+      }
+    };
+
+    try {
+      const result = await runWorkspaceCommand(command, prep.cwd, {
+        timeoutMs,
+        signal: controller.signal,
+        onChunk: (stream, chunk) => writeEvent({ type: stream, chunk }),
+      });
+      writeEvent({ type: 'exit', ...result });
+      res.end();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Command failed';
+      writeEvent({ type: 'exit', exitCode: 1, stdout: '', stderr: msg });
+      res.end();
+    } finally {
+      if (prep.tempDir) {
+        try {
+          fs.rmSync(prep.tempDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  });
+
+  // Model Context Protocol (MCP) Client Bridge (stdio + HTTP/SSE servers)
+  const mcpManager = new McpClientManager();
+  process.on('exit', () => {
+    mcpManager.disconnectAll();
+  });
+
+  app.post('/api/mcp/test', requireFoundryToken, async (req, res) => {
+    const server = req.body?.server as McpServerConfig | undefined;
+    const validation = validateMcpServerConfig(server || {});
+    if (!validation.ok || !server) {
+      res.status(400).json({ ok: false, error: validation.error || 'Invalid MCP server config.' });
+      return;
+    }
+    try {
+      const tools = await mcpManager.listToolsForServer(server);
+      res.json({ ok: true, tools });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        tools: [],
+        error: err instanceof Error ? err.message : 'Unable to connect to MCP server',
+      });
+    }
+  });
+
+  app.post('/api/mcp/tools', requireFoundryToken, async (req, res) => {
+    const servers = Array.isArray(req.body?.servers)
+      ? (req.body.servers as McpServerConfig[])
+      : [];
+    const results: Array<{
+      serverId: string;
+      serverName: string;
+      ok: boolean;
+      tools: unknown[];
+      error?: string;
+    }> = [];
+    const allTools: unknown[] = [];
+
+    for (const srv of servers.slice(0, 12)) {
+      if (!srv || !srv.enabled) continue;
+      const validation = validateMcpServerConfig(srv);
+      if (!validation.ok) {
+        results.push({
+          serverId: String(srv.id || ''),
+          serverName: String(srv.name || 'MCP'),
+          ok: false,
+          tools: [],
+          error: validation.error,
+        });
+        continue;
+      }
+      try {
+        const tools = await mcpManager.listToolsForServer(srv);
+        results.push({
+          serverId: srv.id,
+          serverName: srv.name,
+          ok: true,
+          tools,
+        });
+        allTools.push(...tools);
+      } catch (err) {
+        results.push({
+          serverId: srv.id,
+          serverName: srv.name,
+          ok: false,
+          tools: [],
+          error: err instanceof Error ? err.message : 'Connection failed',
+        });
+      }
+    }
+
+    res.json({ ok: true, tools: allTools, results });
+  });
+
+  app.post('/api/mcp/call', requireFoundryToken, async (req, res) => {
+    const server = req.body?.server as McpServerConfig | undefined;
+    const toolName = String(req.body?.toolName || '').trim();
+    const args =
+      req.body?.arguments && typeof req.body.arguments === 'object'
+        ? (req.body.arguments as Record<string, unknown>)
+        : {};
+    const validation = validateMcpServerConfig(server || {});
+    if (!validation.ok || !server) {
+      res.status(400).json({ ok: false, error: validation.error || 'Invalid MCP server config.' });
+      return;
+    }
+    if (!toolName) {
+      res.status(400).json({ ok: false, error: 'toolName is required.' });
+      return;
+    }
+    const result = await mcpManager.callTool(server, toolName, args);
+    res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  app.post('/api/mcp/disconnect', requireFoundryToken, (req, res) => {
+    const serverId = String(req.body?.serverId || '').trim();
+    if (serverId) {
+      mcpManager.disconnect(serverId);
+    } else {
+      mcpManager.disconnectAll();
+    }
+    res.json({ ok: true });
   });
 
   // Free Web Search & SSRF-Safe URL-to-Markdown Fetch
@@ -799,7 +1066,11 @@ async function startServer() {
   app.get('/api/storage/routines', requireFoundryToken, (_req, res) => {
     lastClientHeartbeatAt = Date.now();
     try {
-      res.json({ ok: true, routines: sqliteStore.getRoutines() });
+      res.json({
+        ok: true,
+        routines: sqliteStore.getRoutines(),
+        routineRuns: sqliteStore.getRoutineRuns(100),
+      });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to read routines' });
     }
@@ -927,45 +1198,47 @@ async function startServer() {
           output = String(data?.message?.content || '').trim();
         }
 
-        const finishedAt = Date.now();
+        const completedAt = Date.now();
         const runEntry = {
           id: runId,
-          startedAt,
-          finishedAt,
-          status: 'completed',
+          routineId: routine.id,
+          routineName: String(routine.name || 'Scheduled Routine'),
           model,
+          prompt: String(routine.prompt || ''),
+          trigger: 'scheduled',
+          status: 'completed',
+          startedAt,
+          completedAt,
           output: output || '(Completed with empty output)',
-          trigger: 'background_server',
         };
-        const prevRuns = Array.isArray(routine.runs) ? routine.runs : [];
         const updatedRoutine: StoredRoutineLike = {
           ...routine,
-          lastRunAt: finishedAt,
+          lastRunAt: completedAt,
           queuedAt: undefined,
-          nextRunAt: computeNextRoutineRunAt(routine, finishedAt + 1000),
-          runs: [runEntry, ...prevRuns].slice(0, 20),
+          nextRunAt: computeNextRoutineRunAt(routine, completedAt + 1000),
         };
         sqliteStore.recordRoutineRun(routine.id, runEntry, updatedRoutine);
       } catch (err) {
-        const finishedAt = Date.now();
+        const completedAt = Date.now();
         const errMsg = err instanceof Error ? err.message : 'Background routine execution failed';
         const isSkip = routine.offlinePolicy === 'skip';
         const runEntry = {
           id: runId,
-          startedAt,
-          finishedAt,
-          status: isSkip ? 'skipped' : 'error',
+          routineId: routine.id,
+          routineName: String(routine.name || 'Scheduled Routine'),
           model,
+          prompt: String(routine.prompt || ''),
+          trigger: 'scheduled',
+          status: isSkip ? 'skipped' : 'error',
+          startedAt,
+          completedAt,
           output: '',
-          error: errMsg,
-          trigger: 'background_server',
+          reason: errMsg,
         };
-        const prevRuns = Array.isArray(routine.runs) ? routine.runs : [];
         const updatedRoutine: StoredRoutineLike = {
           ...routine,
           queuedAt: isSkip ? undefined : routine.queuedAt || startedAt,
-          nextRunAt: computeNextRoutineRunAt(routine, finishedAt + 1000),
-          runs: [runEntry, ...prevRuns].slice(0, 20),
+          nextRunAt: computeNextRoutineRunAt(routine, completedAt + 1000),
         };
         sqliteStore.recordRoutineRun(routine.id, runEntry, updatedRoutine);
       } finally {

@@ -2,9 +2,14 @@ import type {
   AgentRound,
   AgentToolStep,
   ArtifactVersion,
+  AskUserAnswerMap,
+  AskUserQuestionItem,
+  AskUserRequest,
   ChatMessage,
   GenerationStats,
   InferenceSettings,
+  McpServerConfig,
+  McpToolDescriptor,
   MemoryEntry,
   ParsedArtifact,
   Routine,
@@ -72,8 +77,10 @@ import {
 } from './ollamaClient';
 import {
   paginateNumberedLines,
+  pruneHistoricalToolMessages,
   truncateToolOutputSmart,
   validateToolCallArguments,
+  type ToolSchemaDefinition,
 } from './contextBudget';
 import {
   buildSubAgentDirective,
@@ -85,6 +92,12 @@ import {
   summarizeSubAgentOutput,
 } from './subAgents';
 import { resolveRoutedModel } from './modelRouting';
+import { invokeMcpTool, mcpToolToSchemaDefinition } from './mcpClient';
+import {
+  partitionToolCallBatches,
+  runWithConcurrencyLimit,
+  ToolLoopGuard,
+} from './toolExecutionPlanner';
 
 export const AGENT_TOOL_DEFINITIONS = [
   {
@@ -258,6 +271,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Shell command' },
+          timeout_sec: { type: 'number', description: 'Timeout in seconds (1-120, default 30)' },
         },
         required: ['command'],
       },
@@ -568,10 +582,136 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'ask_user',
+      description: 'Pause and ask the user 1-3 brief clarifying questions (multiple-choice or short text) before proceeding when requirements are ambiguous.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Optional short heading' },
+          questions: {
+            type: 'array',
+            description: '1-3 concise clarifying questions',
+            items: {
+              type: 'object',
+              properties: {
+                question: { type: 'string', description: 'Clarifying question text' },
+                options: {
+                  type: 'array',
+                  description: 'Optional 2-5 short choice labels',
+                  items: { type: 'string' },
+                },
+                multi_select: {
+                  type: 'boolean',
+                  description: 'Allow choosing multiple options (default false)',
+                },
+              },
+              required: ['question'],
+            },
+          },
+        },
+        required: ['questions'],
+      },
+    },
+  },
 ];
+
+export function normalizeAskUserQuestions(
+  rawArgs: Record<string, unknown>
+): { title?: string; questions: AskUserQuestionItem[]; error?: string } {
+  const title = typeof rawArgs.title === 'string' && rawArgs.title.trim() ? rawArgs.title.trim().slice(0, 80) : undefined;
+  const rawList = Array.isArray(rawArgs.questions)
+    ? rawArgs.questions
+    : typeof rawArgs.question === 'string' && rawArgs.question.trim()
+    ? [{ question: rawArgs.question, options: rawArgs.options, multi_select: rawArgs.multi_select }]
+    : [];
+
+  if (rawList.length === 0) {
+    return {
+      title,
+      questions: [],
+      error: 'ask_user requires a non-empty "questions" array with 1-3 question objects.',
+    };
+  }
+
+  const questions: AskUserQuestionItem[] = [];
+  for (let i = 0; i < Math.min(3, rawList.length); i++) {
+    const item = rawList[i];
+    if (typeof item === 'string' && item.trim()) {
+      questions.push({
+        id: `q${i + 1}`,
+        question: item.trim().slice(0, 260),
+        allowFreeText: true,
+      });
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const text = String(rec.question || '').trim();
+    if (!text) continue;
+    const options = Array.isArray(rec.options)
+      ? rec.options
+          .map((o) => String(o ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 6)
+      : undefined;
+    const rawId = typeof rec.id === 'string' ? rec.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_') : '';
+    const id =
+      rawId && !questions.some((q) => q.id === rawId) ? rawId.slice(0, 40) : `q${i + 1}`;
+    questions.push({
+      id,
+      question: text.slice(0, 260),
+      options: options && options.length > 0 ? options : undefined,
+      multiSelect: Boolean(rec.multi_select ?? rec.multiSelect),
+      allowFreeText: true,
+    });
+  }
+
+  if (questions.length === 0) {
+    return {
+      title,
+      questions: [],
+      error: 'ask_user received no valid question strings.',
+    };
+  }
+
+  return { title, questions };
+}
+
+export function formatAskUserAnswersForModel(
+  questions: AskUserQuestionItem[],
+  answers: AskUserAnswerMap | null
+): { status: 'completed' | 'rejected'; output: string } {
+  if (!answers) {
+    return {
+      status: 'rejected',
+      output: 'User skipped the clarifying questions. Proceed with reasonable defaults and clearly state your assumptions.',
+    };
+  }
+  const lines: string[] = ['User responses to clarifying questions:'];
+  let answeredCount = 0;
+  for (const q of questions) {
+    const ans = (answers[q.id] || '').trim();
+    if (ans) answeredCount += 1;
+    lines.push(`- ${q.question}\n  Answer: ${ans || '(skipped — use reasonable default)'}`);
+  }
+  if (answeredCount === 0) {
+    return {
+      status: 'completed',
+      output: 'User skipped answering the questions. Proceed using sensible defaults and note your assumptions.',
+    };
+  }
+  return {
+    status: 'completed',
+    output: lines.join('\n'),
+  };
+}
 
 export interface ActiveAgentToolsFilterOptions {
   allowSubAgents?: boolean;
+  allowAskUser?: boolean;
   workspaceAccessDisabled?: boolean;
   workspaceReadOnly?: boolean;
   disableRunCommand?: boolean;
@@ -585,15 +725,19 @@ export interface ActiveAgentToolsFilterOptions {
   routinesEnabled?: boolean;
   hasEnabledSkills?: boolean;
   skillsWriteEnabled?: boolean;
+  mcpTools?: readonly McpToolDescriptor[];
 }
 
 /**
  * Shared filter returning the exact tool definitions sent to the model for a given
  * configuration so both `runLiveOllamaAgentLoop` and the UI context budget meter agree.
  */
-export function filterActiveAgentTools(options: ActiveAgentToolsFilterOptions) {
+export function filterActiveAgentTools(
+  options: ActiveAgentToolsFilterOptions
+): ToolSchemaDefinition[] {
   const {
     allowSubAgents = false,
+    allowAskUser = false,
     workspaceAccessDisabled = false,
     workspaceReadOnly = false,
     disableRunCommand = false,
@@ -607,11 +751,13 @@ export function filterActiveAgentTools(options: ActiveAgentToolsFilterOptions) {
     routinesEnabled = false,
     hasEnabledSkills = false,
     skillsWriteEnabled = false,
+    mcpTools = [],
   } = options;
 
-  return AGENT_TOOL_DEFINITIONS.filter((tool) => {
+  const builtIns: ToolSchemaDefinition[] = AGENT_TOOL_DEFINITIONS.filter((tool) => {
     const fnName = tool.function.name;
     if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
+    if (fnName === 'ask_user' && !allowAskUser) return false;
     if (
       workspaceAccessDisabled &&
       (fnName === 'list_files' ||
@@ -668,9 +814,13 @@ export function filterActiveAgentTools(options: ActiveAgentToolsFilterOptions) {
     }
     return true;
   });
+
+  if (mcpTools.length === 0) return builtIns;
+  return [...builtIns, ...mcpTools.map(mcpToolToSchemaDefinition)];
 }
 
 export interface ParsedToolCall {
+  id?: string;
   name: string;
   arguments: Record<string, unknown>;
   parseError?: string;
@@ -765,6 +915,7 @@ export function normalizeNativeToolCall(raw: NativeToolCall): ParsedToolCall {
     args = raw.function.arguments;
   }
   return {
+    ...(raw.id ? { id: raw.id } : {}),
     name: raw.function.name,
     arguments: args,
     ...(parseError ? { parseError } : {}),
@@ -1122,11 +1273,22 @@ export interface ToolExecutionContext {
     patchedContent: string,
     meta?: { title?: string; lineStart?: number; matchType?: string }
   ) => void;
-  execCommand?: (command: string, files: Record<string, WorkspaceFile>, diskRoot?: string) => Promise<{
+  execCommand?: (
+    command: string,
+    files: Record<string, WorkspaceFile>,
+    diskRoot?: string,
+    options?: {
+      timeoutSec?: number;
+      onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+      signal?: AbortSignal;
+    }
+  ) => Promise<{
     exitCode: number;
     stdout: string;
     stderr: string;
   }>;
+  onCommandChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+  signal?: AbortSignal;
   requestPatchApproval?: (targetLabel: string, kind: 'file' | 'artifact') => Promise<boolean>;
   requestCommandApproval?: (command: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string) => Promise<boolean>;
@@ -1604,6 +1766,11 @@ export async function executeWorkspaceTool(
     if (name === 'run_command') {
       const command = String(args.command || '').trim();
       if (!command) return { status: 'error', output: 'Empty command.' };
+      const rawTimeout = args.timeout_sec !== undefined ? Number(args.timeout_sec) : undefined;
+      const timeoutSec =
+        rawTimeout !== undefined && Number.isFinite(rawTimeout)
+          ? Math.max(1, Math.min(120, Math.round(rawTimeout)))
+          : undefined;
       if (ctx.requestCommandApproval) {
         const approved = await ctx.requestCommandApproval(command);
         if (!approved) {
@@ -1613,7 +1780,11 @@ export async function executeWorkspaceTool(
       if (!ctx.execCommand) {
         return { status: 'error', output: 'No backend command runner available.' };
       }
-      const res = await ctx.execCommand(command, ctx.files, ctx.diskRoot);
+      const res = await ctx.execCommand(command, ctx.files, ctx.diskRoot, {
+        timeoutSec,
+        onChunk: ctx.onCommandChunk,
+        signal: ctx.signal,
+      });
       const combined = [
         `Exit code: ${res.exitCode}`,
         res.stdout ? `STDOUT:\n${res.stdout}` : '',
@@ -2145,6 +2316,9 @@ export async function runLiveOllamaAgentLoop(params: {
   requestPatchApproval?: (targetLabel: string, stepId: string) => Promise<boolean>;
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string, stepId: string) => Promise<boolean>;
+  requestUserClarification?: (request: AskUserRequest) => Promise<AskUserAnswerMap | null>;
+  mcpServers?: readonly McpServerConfig[];
+  mcpTools?: readonly McpToolDescriptor[];
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: ToolExecutionContext['memoryActions'];
   webActions?: ToolExecutionContext['webActions'];
@@ -2188,6 +2362,9 @@ export async function runLiveOllamaAgentLoop(params: {
     requestPatchApproval,
     requestCommandApproval,
     requestDeleteApproval,
+    requestUserClarification,
+    mcpServers = [],
+    mcpTools = [],
     semanticSearch,
     memoryActions,
     webActions,
@@ -2219,10 +2396,20 @@ export async function runLiveOllamaAgentLoop(params: {
   const canReadImage =
     hasVisionCapability && (Boolean(webActions?.readImage) || sessionImages.length > 0);
   const readImageBudget = { used: 0, max: MAX_READ_IMAGES_PER_TURN };
+  const mcpToolByName = new Map<string, McpToolDescriptor>();
+  for (const t of mcpTools) {
+    mcpToolByName.set(t.namespacedName, t);
+  }
+  const mcpServerById = new Map<string, McpServerConfig>();
+  for (const s of mcpServers) {
+    mcpServerById.set(s.id, s);
+  }
   let activePromptOptions: HarnessPromptOptions | undefined = {
     ...(promptOptions || {}),
     visionSupported: canReadImage,
     subAgentsEnabled: allowSubAgents,
+    askUserEnabled: Boolean(requestUserClarification),
+    mcpToolNames: mcpTools.map((t) => t.namespacedName),
     workspaceAccessDisabled,
     workspaceReadOnly: effectiveReadOnly,
     findFilesToolEnabled: enableFindFiles,
@@ -2267,6 +2454,7 @@ export async function runLiveOllamaAgentLoop(params: {
     : baseMaxSteps;
   let lastVerifyStepIndex = 0;
   let verifyAttempts = 0;
+  const loopGuard = new ToolLoopGuard();
 
   for (let turn = 0; turn < maxSteps; turn++) {
     if (signal.aborted) {
@@ -2275,6 +2463,7 @@ export async function runLiveOllamaAgentLoop(params: {
 
     const activeTools = filterActiveAgentTools({
       allowSubAgents,
+      allowAskUser: Boolean(requestUserClarification),
       workspaceAccessDisabled,
       workspaceReadOnly: effectiveReadOnly,
       disableRunCommand: effectiveDisableRunCommand,
@@ -2288,6 +2477,7 @@ export async function runLiveOllamaAgentLoop(params: {
       routinesEnabled: Boolean(routineActions),
       hasEnabledSkills: (skillActions ? skillActions.list() : skills || []).some((s) => s.enabled),
       skillsWriteEnabled: Boolean(skillActions),
+      mcpTools,
     });
     lastActiveTools = activeTools;
 
@@ -2301,9 +2491,17 @@ export async function runLiveOllamaAgentLoop(params: {
       );
     }
 
+    // Condense older bulky tool outputs (beyond the latest 3) into multi-line digests so long loops fit num_ctx
+    const prunedTurn = pruneHistoricalToolMessages(wireMessages, {
+      keepRecentCount: 3,
+      minCharsToPrune: 900,
+      maxDigestChars: 760,
+    });
+    const turnWireMessages = prunedTurn.prunedCount > 0 ? prunedTurn.messages : wireMessages;
+
     const turnResult = await streamTurn({
       model,
-      wireMessages,
+      wireMessages: turnWireMessages,
       settings,
       tools: activeTools,
       signal,
@@ -2664,383 +2862,732 @@ export async function runLiveOllamaAgentLoop(params: {
       stepIds: [],
     };
     const roundInspectedImages: InspectedImagePayload[] = [];
-
-    for (const call of calls) {
-      const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${Math.random().toString(36).slice(2, 6)}`;
-      const step: AgentToolStep = {
-        id: stepId,
-        name: call.name,
-        arguments: call.arguments,
-        status:
-          (call.name === 'run_command' && settings.requireCommandApproval && Boolean(requestCommandApproval)) ||
-          (call.name === 'delete_file' && settings.requireDeleteApproval && Boolean(requestDeleteApproval)) ||
-          ((call.name === 'patch_file' || call.name === 'patch_artifact') &&
-            settings.requirePatchApproval &&
-            Boolean(requestPatchApproval))
-            ? 'awaiting_approval'
-            : 'running',
-      };
-      const emitStepUpdate = () => {
-        onUpdate(
-          visibleTurnText,
-          steps.map((s) => ({ ...s })),
-          lastStats,
-          {
-            thinking: lastThinking || undefined,
-            isThinking: false,
-          },
-          [...rounds]
-        );
-      };
-
-      steps.push(step);
-      round.stepIds.push(stepId);
-      emitStepUpdate();
-
-      const started = performance.now();
-
-      // 1. Graceful JSON & schema validation — feed clear validation errors back for self-correction
-      const validation = validateToolCallArguments(
-        call.name,
-        call.arguments,
-        call.parseError,
-        activeTools
+    const turnSeenReadSignatures = new Set<string>();
+    const emitStepUpdate = () => {
+      onUpdate(
+        visibleTurnText,
+        steps.map((s) => ({ ...s })),
+        lastStats,
+        {
+          thinking: lastThinking || undefined,
+          isThinking: false,
+        },
+        [...rounds]
       );
-      if (!validation.valid) {
-        step.status = 'error';
-        step.output = validation.error || `Invalid arguments for tool "${call.name}".`;
-        step.durationMs = Math.round(performance.now() - started);
-        emitStepUpdate();
-        wireMessages.push({
-          role: 'tool',
-          content: step.output,
+    };
+
+    const batches = partitionToolCallBatches(calls);
+
+    for (const batch of batches) {
+      if (batch.parallel) {
+        // Prepare all parallel read-only steps upfront in exact call order so UI shows concurrency
+        // and in-turn duplicate detection is deterministic.
+        const parallelBatchId = `pbatch-${Date.now()}-${turn}-${Math.random().toString(36).slice(2, 6)}`;
+        const batchWallStart = performance.now();
+        const prepared = batch.calls.map((call, batchIdx) => {
+          const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${batchIdx}-${Math.random().toString(36).slice(2, 6)}`;
+          const step: AgentToolStep = {
+            id: stepId,
+            name: call.name,
+            arguments: call.arguments,
+            status: 'running',
+            parallelBatchId,
+          };
+          steps.push(step);
+          round.stepIds.push(stepId);
+
+          const validation = validateToolCallArguments(
+            call.name,
+            call.arguments,
+            call.parseError,
+            activeTools
+          );
+          if (!validation.valid) {
+            const errText = validation.error || `Invalid arguments for tool "${call.name}".`;
+            return {
+              call,
+              step,
+              resolvedArgs: call.arguments,
+              preError: errText,
+              isValidationError: true,
+            };
+          }
+          const resolvedArgs = validation.coercedArgs || call.arguments;
+          step.arguments = resolvedArgs;
+          const guardDecision = loopGuard.checkBeforeExecution(
+            call.name,
+            resolvedArgs,
+            turnSeenReadSignatures
+          );
+          if (guardDecision.action === 'block') {
+            return {
+              call,
+              step,
+              resolvedArgs,
+              preError: guardDecision.reason || `Skipped duplicate "${call.name}" call.`,
+              isValidationError: false,
+            };
+          }
+          return {
+            call,
+            step,
+            resolvedArgs,
+            preError: undefined as string | undefined,
+            isValidationError: false,
+          };
         });
+
+        emitStepUpdate();
+
+        const batchWireMessages = await runWithConcurrencyLimit(
+          prepared,
+          6,
+          async (entry): Promise<OllamaWireMessage> => {
+            const started = performance.now();
+            if (entry.preError) {
+              entry.step.status = 'error';
+              entry.step.output = entry.preError;
+              entry.step.durationMs = Math.round(performance.now() - started);
+              if (entry.isValidationError) {
+                loopGuard.recordResult(
+                  entry.call.name,
+                  {
+                    ...entry.resolvedArgs,
+                    ...(entry.call.parseError ? { _parseError: entry.call.parseError } : {}),
+                  },
+                  'error'
+                );
+              }
+              emitStepUpdate();
+              return {
+                role: 'tool',
+                tool_name: entry.call.name,
+                ...(entry.call.id ? { tool_call_id: entry.call.id } : {}),
+                content: entry.preError,
+              };
+            }
+
+            const result = await executeWorkspaceTool(entry.call.name, entry.resolvedArgs, {
+              files: localFiles,
+              artifactVersions: localArtifacts,
+              diskRoot,
+              workspaceReadOnly: effectiveReadOnly,
+              workspaceAccessDisabled,
+              disableRunCommand: effectiveDisableRunCommand,
+              onUpsertFile,
+              onPatchArtifact: (artId, patchedContent, meta) => {
+                mutatedArtifactIds.add(artId);
+                onPatchArtifact?.(artId, patchedContent, meta);
+              },
+              onDeleteFile,
+              execCommand,
+              signal,
+              semanticSearch,
+              memoryActions,
+              webActions,
+              visionSupported: canReadImage,
+              sessionImages,
+              readImageBudget,
+              routineActions,
+              skills,
+              skillActions,
+            });
+
+            const outcome = loopGuard.recordResult(
+              entry.call.name,
+              entry.resolvedArgs,
+              result.status,
+              { didMutate: false }
+            );
+            const finalOutput = outcome.hint ? `${result.output}${outcome.hint}` : result.output;
+
+            entry.step.status = result.status;
+            entry.step.output = finalOutput;
+            entry.step.durationMs = Math.round(performance.now() - started);
+            emitStepUpdate();
+
+            return {
+              role: 'tool',
+              tool_name: entry.call.name,
+              ...(entry.call.id ? { tool_call_id: entry.call.id } : {}),
+              content: finalOutput,
+            };
+          }
+        );
+
+        const batchWallMs = Math.round(performance.now() - batchWallStart);
+        for (const entry of prepared) {
+          entry.step.parallelBatchDurationMs = batchWallMs;
+        }
+        emitStepUpdate();
+
+        for (const msg of batchWireMessages) {
+          wireMessages.push(msg);
+        }
         continue;
       }
 
-      const resolvedArgs = validation.coercedArgs || call.arguments;
-      step.arguments = resolvedArgs;
+      // Sequential execution path (single read-only tool, mutating tool, approval tool, MCP, or sub-agents)
+      for (const call of batch.calls) {
+        const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${Math.random().toString(36).slice(2, 6)}`;
+        const mcpToolDesc = mcpToolByName.get(call.name);
+        const needsMcpApproval = Boolean(mcpToolDesc && !mcpToolDesc.autoApprove && requestCommandApproval);
+        const step: AgentToolStep = {
+          id: stepId,
+          name: call.name,
+          arguments: call.arguments,
+          status:
+            (call.name === 'run_command' && settings.requireCommandApproval && Boolean(requestCommandApproval)) ||
+            (call.name === 'delete_file' && settings.requireDeleteApproval && Boolean(requestDeleteApproval)) ||
+            ((call.name === 'patch_file' || call.name === 'patch_artifact') &&
+              settings.requirePatchApproval &&
+              Boolean(requestPatchApproval)) ||
+            needsMcpApproval ||
+            (call.name === 'ask_user' && Boolean(requestUserClarification))
+              ? 'awaiting_approval'
+              : 'running',
+        };
 
-      // 2. Parallel isolated sub-agent orchestration (`spawn_subagents`)
-      if (call.name === 'spawn_subagents') {
-        const normalized = normalizeSubAgentTasks(resolvedArgs, {
-          forceReadOnly: effectiveReadOnly,
-        });
-        if (normalized.error || normalized.tasks.length === 0) {
+        steps.push(step);
+        round.stepIds.push(stepId);
+        emitStepUpdate();
+
+        const started = performance.now();
+
+        // 1. Graceful JSON & schema validation — feed clear validation errors back for self-correction
+        const validation = validateToolCallArguments(
+          call.name,
+          call.arguments,
+          call.parseError,
+          activeTools
+        );
+        if (!validation.valid) {
+          const valErr = validation.error || `Invalid arguments for tool "${call.name}".`;
+          const outcome = loopGuard.recordResult(
+            call.name,
+            {
+              ...call.arguments,
+              ...(call.parseError ? { _parseError: call.parseError } : {}),
+            },
+            'error'
+          );
           step.status = 'error';
-          step.output = normalized.error || 'No valid sub-agent tasks supplied.';
+          step.output = outcome.hint ? `${valErr}${outcome.hint}` : valErr;
           step.durationMs = Math.round(performance.now() - started);
           emitStepUpdate();
-          wireMessages.push({ role: 'tool', content: step.output });
+          wireMessages.push({
+            role: 'tool',
+            tool_name: call.name,
+            ...(call.id ? { tool_call_id: call.id } : {}),
+            content: step.output,
+          });
           continue;
         }
 
-        const batchStartedAt = Date.now();
-        const subSummaries: SubAgentRunSummary[] = normalized.tasks.map((spec) => {
-          const resolvedModel =
-            spec.model ||
-            (spec.mode === 'edit'
-              ? resolveRoutedModel({ task: 'coding', activeModel: model, settings }).model
-              : model);
-          return {
-            id: spec.id,
-            role: spec.role,
-            task: spec.task,
-            mode: spec.mode,
-            model: resolvedModel,
-            status: 'running',
-            toolCount: 0,
-            startedAt: batchStartedAt,
-            steps: [],
-            modifiedFiles: [],
-          };
-        });
-        const cloneSubToolSteps = (rawSteps: AgentToolStep[]): AgentToolStep[] =>
-          rawSteps.map((st) => ({
-            id: st.id,
-            name: st.name,
-            arguments: st.arguments ? { ...st.arguments } : {},
-            status: st.status,
-            durationMs: st.durationMs,
-            output:
-              typeof st.output === 'string' && st.output.length > 4000
-                ? `${st.output.slice(0, 4000)}\n... [truncated]`
-                : st.output,
-          }));
-        const snapshotSubAgents = () =>
-          subSummaries.map((s) => ({
-            ...s,
-            steps: s.steps ? s.steps.map((st) => ({ ...st })) : undefined,
-            toolSteps: s.toolSteps ? cloneSubToolSteps(s.toolSteps) : undefined,
-            modifiedFiles: s.modifiedFiles ? [...s.modifiedFiles] : undefined,
-          }));
-        step.subAgents = snapshotSubAgents();
-        emitStepUpdate();
+        const resolvedArgs = validation.coercedArgs || call.arguments;
+        step.arguments = resolvedArgs;
 
-        await Promise.all(
-          normalized.tasks.map(async (spec, idx) => {
-            const subStart = performance.now();
-            const subModel = subSummaries[idx].model || model;
-            const subReadOnly = effectiveReadOnly || spec.mode === 'readonly';
-            const subModifiedFiles = new Set<string>();
-            const subSettings: InferenceSettings = {
-              ...settings,
-              maxAgentSteps: Math.min(settings.maxAgentSteps || 4, SUBAGENT_DEFAULT_MAX_STEPS),
-              autoVerifyEnabled: false,
-            };
-            const subUserMessage: ChatMessage = {
-              id: `sub-msg-${spec.id}`,
-              role: 'user',
-              content: spec.task,
-              createdAt: Date.now(),
-            };
-            try {
-              const subResult = await runLiveOllamaAgentLoop({
-                model: subModel,
-                messages: [subUserMessage],
-                settings: subSettings,
-                workspaceFiles: localFiles,
-                artifactVersions: localArtifacts,
-                diskRoot,
-                workspaceReadOnly: subReadOnly,
-                workspaceAccessDisabled,
-                enableFindFiles: true,
-                disableRunCommand: effectiveDisableRunCommand || subReadOnly,
-                allowSubAgents: false,
-                promptOptions: {
-                  ...(promptOptions || {}),
-                  turnDirective: buildSubAgentDirective(spec),
-                  planMode: false,
-                  subAgentsEnabled: false,
-                  workspaceReadOnly: subReadOnly,
-                  runCommandEnabled: !(effectiveDisableRunCommand || subReadOnly),
-                },
-                signal,
-                onUpdate: (subText, subSteps, _subStats, subThinking) => {
-                  const trace = extractSubAgentTrace(subSteps);
-                  subSummaries[idx].toolCount = subSteps.length;
-                  subSummaries[idx].activeTool = trace.activeTool;
-                  subSummaries[idx].steps = trace.steps;
-                  subSummaries[idx].toolSteps = cloneSubToolSteps(subSteps);
-                  if (subText) subSummaries[idx].fullText = subText;
-                  if (subThinking) {
-                    subSummaries[idx].thinking =
-                      subThinking.thinking || subSummaries[idx].thinking;
-                    subSummaries[idx].isThinking = Boolean(subThinking.isThinking);
-                  }
-                  subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
-                  step.subAgents = snapshotSubAgents();
-                  emitStepUpdate();
-                },
-                onUpsertFile: (filePath, content, prev) => {
-                  subModifiedFiles.add(filePath);
-                  subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
-                  localFiles[filePath] = {
-                    path: filePath,
-                    content,
-                    language: inferLanguageFromPath(filePath),
-                    updatedAt: Date.now(),
-                    createdBy: 'model',
-                    previousContent: prev !== content ? prev : undefined,
-                  };
-                  onUpsertFile(filePath, content, prev);
-                },
-                onPatchArtifact: (artId, patchedContent, meta) => {
-                  mutatedArtifactIds.add(artId);
-                  onPatchArtifact?.(artId, patchedContent, meta);
-                },
-                onDeleteFile: (filePath) => {
-                  subModifiedFiles.add(filePath);
-                  subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
-                  delete localFiles[filePath];
-                  return onDeleteFile?.(filePath);
-                },
-                execCommand,
-                requestPatchApproval,
-                requestCommandApproval,
-                requestDeleteApproval,
-                semanticSearch,
-                memoryActions,
-                webActions,
-                visionSupported,
-                skills,
-                streamTurn,
-              });
-              const finalTrace = extractSubAgentTrace(subResult.steps);
-              subSummaries[idx].status = 'completed';
-              subSummaries[idx].toolCount = subResult.steps.length;
-              subSummaries[idx].activeTool = undefined;
-              subSummaries[idx].isThinking = false;
-              if (subResult.thinking) subSummaries[idx].thinking = subResult.thinking;
-              subSummaries[idx].steps = finalTrace.steps;
-              subSummaries[idx].toolSteps = cloneSubToolSteps(subResult.steps);
-              subSummaries[idx].fullText = subResult.text;
-              subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
-              subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
-              subSummaries[idx].summary = summarizeSubAgentOutput(subResult.text);
-            } catch (err) {
-              subSummaries[idx].status = 'error';
-              subSummaries[idx].activeTool = undefined;
-              subSummaries[idx].isThinking = false;
-              subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
-              subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
-              subSummaries[idx].summary =
-                err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
-            }
-            step.subAgents = snapshotSubAgents();
-            emitStepUpdate();
-          })
+        // 1a. Stuck-loop & duplicate call guard
+        const guardDecision = loopGuard.checkBeforeExecution(
+          call.name,
+          resolvedArgs,
+          turnSeenReadSignatures
         );
+        if (guardDecision.action === 'block') {
+          step.status = 'error';
+          step.output = guardDecision.reason || `Skipped repeated "${call.name}" call.`;
+          step.durationMs = Math.round(performance.now() - started);
+          emitStepUpdate();
+          wireMessages.push({
+            role: 'tool',
+            tool_name: call.name,
+            ...(call.id ? { tool_call_id: call.id } : {}),
+            content: step.output,
+          });
+          continue;
+        }
 
-        const conflicts = detectSubAgentFileConflicts(subSummaries);
-        if (conflicts.size > 0) {
-          for (const sub of subSummaries) {
-            const overlapping = (sub.modifiedFiles || []).filter((p) => conflicts.has(p));
-            if (overlapping.length > 0) {
-              sub.conflictWarning = `Parallel edit overlap on ${overlapping.join(', ')}`;
+        // 1b. Interactive clarification tool (`ask_user`)
+        if (call.name === 'ask_user') {
+          const normalizedAsk = normalizeAskUserQuestions(resolvedArgs);
+          if (normalizedAsk.error || normalizedAsk.questions.length === 0) {
+            step.status = 'error';
+            step.output = normalizedAsk.error || 'Invalid ask_user payload.';
+            step.durationMs = Math.round(performance.now() - started);
+            loopGuard.recordResult(call.name, resolvedArgs, 'error');
+            emitStepUpdate();
+            wireMessages.push({
+              role: 'tool',
+              tool_name: call.name,
+              ...(call.id ? { tool_call_id: call.id } : {}),
+              content: step.output,
+            });
+            continue;
+          }
+          if (!requestUserClarification) {
+            step.status = 'error';
+            step.output = 'Interactive user clarification is unavailable in this mode; proceed with sensible defaults.';
+            step.durationMs = Math.round(performance.now() - started);
+            loopGuard.recordResult(call.name, resolvedArgs, 'error');
+            emitStepUpdate();
+            wireMessages.push({
+              role: 'tool',
+              tool_name: call.name,
+              ...(call.id ? { tool_call_id: call.id } : {}),
+              content: step.output,
+            });
+            continue;
+          }
+          step.status = 'awaiting_approval';
+          step.askUserQuestions = normalizedAsk.questions;
+          emitStepUpdate();
+          const answers = await requestUserClarification({
+            stepId,
+            title: normalizedAsk.title,
+            questions: normalizedAsk.questions,
+          });
+          const formatted = formatAskUserAnswersForModel(normalizedAsk.questions, answers);
+          step.askUserAnswers = answers || undefined;
+          step.status = formatted.status;
+          step.output = formatted.output;
+          step.durationMs = Math.round(performance.now() - started);
+          loopGuard.recordResult(call.name, resolvedArgs, formatted.status, { didMutate: false });
+          emitStepUpdate();
+          wireMessages.push({
+            role: 'tool',
+            tool_name: call.name,
+            ...(call.id ? { tool_call_id: call.id } : {}),
+            content: formatted.output,
+          });
+          continue;
+        }
+
+        // 1c. Model Context Protocol (MCP) external tool execution
+        if (mcpToolDesc) {
+          const serverCfg = mcpServerById.get(mcpToolDesc.serverId);
+          if (!serverCfg || !serverCfg.enabled) {
+            step.status = 'error';
+            step.output = `MCP server "${mcpToolDesc.serverName}" is no longer enabled.`;
+            step.durationMs = Math.round(performance.now() - started);
+            loopGuard.recordResult(call.name, resolvedArgs, 'error');
+            emitStepUpdate();
+            wireMessages.push({
+              role: 'tool',
+              tool_name: call.name,
+              ...(call.id ? { tool_call_id: call.id } : {}),
+              content: step.output,
+            });
+            continue;
+          }
+          if (needsMcpApproval && requestCommandApproval) {
+            step.status = 'awaiting_approval';
+            emitStepUpdate();
+            const approved = await requestCommandApproval(
+              `MCP ${mcpToolDesc.serverName}: ${mcpToolDesc.originalName}(${JSON.stringify(resolvedArgs)})`,
+              stepId
+            );
+            if (!approved) {
+              step.status = 'rejected';
+              step.output = `MCP tool call ${mcpToolDesc.serverName}/${mcpToolDesc.originalName} rejected by user.`;
+              step.durationMs = Math.round(performance.now() - started);
+              loopGuard.recordResult(call.name, resolvedArgs, 'rejected');
+              emitStepUpdate();
+              wireMessages.push({
+                role: 'tool',
+                tool_name: call.name,
+                ...(call.id ? { tool_call_id: call.id } : {}),
+                content: step.output,
+              });
+              continue;
             }
+            step.status = 'running';
+            emitStepUpdate();
+          }
+          const mcpRes = await invokeMcpTool({
+            server: serverCfg,
+            toolName: mcpToolDesc.originalName,
+            args: resolvedArgs,
+          });
+          const mcpStatus = mcpRes.ok ? 'completed' : 'error';
+          const outcome = loopGuard.recordResult(call.name, resolvedArgs, mcpStatus);
+          const truncatedMcp = truncateToolOutputSmart(mcpRes.output, {
+            maxChars: 12_000,
+            headRatio: 0.65,
+            hint: 'Narrow the MCP tool query if you need specific fields.',
+          });
+          step.status = mcpStatus;
+          step.output = outcome.hint ? `${truncatedMcp}${outcome.hint}` : truncatedMcp;
+          step.durationMs = Math.round(performance.now() - started);
+          emitStepUpdate();
+          wireMessages.push({
+            role: 'tool',
+            tool_name: call.name,
+            ...(call.id ? { tool_call_id: call.id } : {}),
+            content: step.output,
+          });
+          continue;
+        }
+
+        // 2. Parallel isolated sub-agent orchestration (`spawn_subagents`)
+        if (call.name === 'spawn_subagents') {
+          const normalized = normalizeSubAgentTasks(resolvedArgs, {
+            forceReadOnly: effectiveReadOnly,
+          });
+          if (normalized.error || normalized.tasks.length === 0) {
+            step.status = 'error';
+            step.output = normalized.error || 'No valid sub-agent tasks supplied.';
+            step.durationMs = Math.round(performance.now() - started);
+            loopGuard.recordResult(call.name, resolvedArgs, 'error');
+            emitStepUpdate();
+            wireMessages.push({
+              role: 'tool',
+              tool_name: call.name,
+              ...(call.id ? { tool_call_id: call.id } : {}),
+              content: step.output,
+            });
+            continue;
+          }
+
+          const batchStartedAt = Date.now();
+          const subSummaries: SubAgentRunSummary[] = normalized.tasks.map((spec) => {
+            const resolvedModel =
+              spec.model ||
+              (spec.mode === 'edit'
+                ? resolveRoutedModel({ task: 'coding', activeModel: model, settings }).model
+                : model);
+            return {
+              id: spec.id,
+              role: spec.role,
+              task: spec.task,
+              mode: spec.mode,
+              model: resolvedModel,
+              status: 'running',
+              toolCount: 0,
+              startedAt: batchStartedAt,
+              steps: [],
+              modifiedFiles: [],
+            };
+          });
+          const cloneSubToolSteps = (rawSteps: AgentToolStep[]): AgentToolStep[] =>
+            rawSteps.map((st) => ({
+              id: st.id,
+              name: st.name,
+              arguments: st.arguments ? { ...st.arguments } : {},
+              status: st.status,
+              durationMs: st.durationMs,
+              ...(st.parallelBatchId ? { parallelBatchId: st.parallelBatchId } : {}),
+              ...(st.parallelBatchDurationMs !== undefined
+                ? { parallelBatchDurationMs: st.parallelBatchDurationMs }
+                : {}),
+              output:
+                typeof st.output === 'string' && st.output.length > 4000
+                  ? `${st.output.slice(0, 4000)}\n... [truncated]`
+                  : st.output,
+            }));
+          const snapshotSubAgents = () =>
+            subSummaries.map((s) => ({
+              ...s,
+              steps: s.steps ? s.steps.map((st) => ({ ...st })) : undefined,
+              toolSteps: s.toolSteps ? cloneSubToolSteps(s.toolSteps) : undefined,
+              modifiedFiles: s.modifiedFiles ? [...s.modifiedFiles] : undefined,
+            }));
+          step.subAgents = snapshotSubAgents();
+          emitStepUpdate();
+
+          await Promise.all(
+            normalized.tasks.map(async (spec, idx) => {
+              const subStart = performance.now();
+              const subModel = subSummaries[idx].model || model;
+              const subReadOnly = effectiveReadOnly || spec.mode === 'readonly';
+              const subModifiedFiles = new Set<string>();
+              const subSettings: InferenceSettings = {
+                ...settings,
+                maxAgentSteps: Math.min(settings.maxAgentSteps || 4, SUBAGENT_DEFAULT_MAX_STEPS),
+                autoVerifyEnabled: false,
+              };
+              const subUserMessage: ChatMessage = {
+                id: `sub-msg-${spec.id}`,
+                role: 'user',
+                content: spec.task,
+                createdAt: Date.now(),
+              };
+              try {
+                const subResult = await runLiveOllamaAgentLoop({
+                  model: subModel,
+                  messages: [subUserMessage],
+                  settings: subSettings,
+                  workspaceFiles: localFiles,
+                  artifactVersions: localArtifacts,
+                  diskRoot,
+                  workspaceReadOnly: subReadOnly,
+                  workspaceAccessDisabled,
+                  enableFindFiles: true,
+                  disableRunCommand: effectiveDisableRunCommand || subReadOnly,
+                  allowSubAgents: false,
+                  promptOptions: {
+                    ...(promptOptions || {}),
+                    turnDirective: buildSubAgentDirective(spec),
+                    planMode: false,
+                    subAgentsEnabled: false,
+                    workspaceReadOnly: subReadOnly,
+                    runCommandEnabled: !(effectiveDisableRunCommand || subReadOnly),
+                  },
+                  signal,
+                  onUpdate: (subText, subSteps, _subStats, subThinking) => {
+                    const trace = extractSubAgentTrace(subSteps);
+                    subSummaries[idx].toolCount = subSteps.length;
+                    subSummaries[idx].activeTool = trace.activeTool;
+                    subSummaries[idx].steps = trace.steps;
+                    subSummaries[idx].toolSteps = cloneSubToolSteps(subSteps);
+                    if (subText) subSummaries[idx].fullText = subText;
+                    if (subThinking) {
+                      subSummaries[idx].thinking =
+                        subThinking.thinking || subSummaries[idx].thinking;
+                      subSummaries[idx].isThinking = Boolean(subThinking.isThinking);
+                    }
+                    subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
+                    step.subAgents = snapshotSubAgents();
+                    emitStepUpdate();
+                  },
+                  onUpsertFile: (filePath, content, prev) => {
+                    subModifiedFiles.add(filePath);
+                    subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
+                    localFiles[filePath] = {
+                      path: filePath,
+                      content,
+                      language: inferLanguageFromPath(filePath),
+                      updatedAt: Date.now(),
+                      createdBy: 'model',
+                      previousContent: prev !== content ? prev : undefined,
+                    };
+                    onUpsertFile(filePath, content, prev);
+                  },
+                  onPatchArtifact: (artId, patchedContent, meta) => {
+                    mutatedArtifactIds.add(artId);
+                    onPatchArtifact?.(artId, patchedContent, meta);
+                  },
+                  onDeleteFile: (filePath) => {
+                    subModifiedFiles.add(filePath);
+                    subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
+                    delete localFiles[filePath];
+                    return onDeleteFile?.(filePath);
+                  },
+                  execCommand,
+                  requestPatchApproval,
+                  requestCommandApproval,
+                  requestDeleteApproval,
+                  semanticSearch,
+                  memoryActions,
+                  webActions,
+                  visionSupported,
+                  skills,
+                  streamTurn,
+                });
+                const finalTrace = extractSubAgentTrace(subResult.steps);
+                subSummaries[idx].status = 'completed';
+                subSummaries[idx].toolCount = subResult.steps.length;
+                subSummaries[idx].activeTool = undefined;
+                subSummaries[idx].isThinking = false;
+                if (subResult.thinking) subSummaries[idx].thinking = subResult.thinking;
+                subSummaries[idx].steps = finalTrace.steps;
+                subSummaries[idx].toolSteps = cloneSubToolSteps(subResult.steps);
+                subSummaries[idx].fullText = subResult.text;
+                subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
+                subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
+                subSummaries[idx].summary = summarizeSubAgentOutput(subResult.text);
+              } catch (err) {
+                subSummaries[idx].status = 'error';
+                subSummaries[idx].activeTool = undefined;
+                subSummaries[idx].isThinking = false;
+                subSummaries[idx].modifiedFiles = Array.from(subModifiedFiles);
+                subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
+                subSummaries[idx].summary =
+                  err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
+              }
+              step.subAgents = snapshotSubAgents();
+              emitStepUpdate();
+            })
+          );
+
+          const conflicts = detectSubAgentFileConflicts(subSummaries);
+          if (conflicts.size > 0) {
+            for (const sub of subSummaries) {
+              const overlapping = (sub.modifiedFiles || []).filter((p) => conflicts.has(p));
+              if (overlapping.length > 0) {
+                sub.conflictWarning = `Parallel edit overlap on ${overlapping.join(', ')}`;
+              }
+            }
+          }
+
+          const allErrored = subSummaries.every((s) => s.status === 'error');
+          const subAgentsMutated = subSummaries.some((s) => (s.modifiedFiles?.length || 0) > 0);
+          step.status = allErrored ? 'error' : 'completed';
+          step.output = formatSubAgentBatchReport(subSummaries, normalized.cappedFrom);
+          step.durationMs = Math.round(performance.now() - started);
+          step.subAgents = snapshotSubAgents();
+          loopGuard.recordResult(call.name, resolvedArgs, step.status, {
+            didMutate: subAgentsMutated,
+          });
+          emitStepUpdate();
+
+          wireMessages.push({
+            role: 'tool',
+            tool_name: call.name,
+            ...(call.id ? { tool_call_id: call.id } : {}),
+            content: step.output,
+          });
+          continue;
+        }
+
+        let compactionUpdate: CompactContextToolResult | null = null;
+        const wrappedCompactContext: ToolExecutionContext['compactContext'] = compactContext
+          ? async (opts) => {
+              const res = await compactContext(opts);
+              compactionUpdate = res;
+              return res;
+            }
+          : undefined;
+
+        const wrapApproval = <A extends unknown[]>(
+          fn: ((...args: A) => Promise<boolean>) | undefined
+        ) =>
+          fn
+            ? async (...args: A): Promise<boolean> => {
+                const approved = await fn(...args);
+                step.status = approved ? 'running' : 'rejected';
+                emitStepUpdate();
+                return approved;
+              }
+            : undefined;
+
+        let liveCommandBuffer = '';
+        let lastLiveEmit = 0;
+        const result = await executeWorkspaceTool(call.name, resolvedArgs, {
+          files: localFiles,
+          artifactVersions: localArtifacts,
+          diskRoot,
+          workspaceReadOnly: effectiveReadOnly,
+          workspaceAccessDisabled,
+          disableRunCommand: effectiveDisableRunCommand,
+          onUpsertFile,
+          onPatchArtifact: (artId, patchedContent, meta) => {
+            mutatedArtifactIds.add(artId);
+            onPatchArtifact?.(artId, patchedContent, meta);
+          },
+          onDeleteFile,
+          execCommand,
+          signal,
+          onCommandChunk:
+            call.name === 'run_command'
+              ? (_stream, chunk) => {
+                  liveCommandBuffer = (liveCommandBuffer + chunk).slice(-8000);
+                  step.streamingOutput = liveCommandBuffer;
+                  const now = performance.now();
+                  if (now - lastLiveEmit > 80) {
+                    lastLiveEmit = now;
+                    emitStepUpdate();
+                  }
+                }
+              : undefined,
+          requestPatchApproval:
+            (call.name === 'patch_file' || call.name === 'patch_artifact') &&
+            settings.requirePatchApproval &&
+            requestPatchApproval
+              ? wrapApproval((targetLabel) => requestPatchApproval(targetLabel, stepId))
+              : undefined,
+          requestCommandApproval:
+            call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
+              ? wrapApproval((cmd) => requestCommandApproval(cmd, stepId))
+              : undefined,
+          requestDeleteApproval:
+            call.name === 'delete_file' && settings.requireDeleteApproval && requestDeleteApproval
+              ? wrapApproval((filePath) => requestDeleteApproval(filePath, stepId))
+              : undefined,
+          semanticSearch,
+          memoryActions,
+          webActions,
+          visionSupported: canReadImage,
+          sessionImages,
+          readImageBudget,
+          compactContext: wrappedCompactContext,
+          routineActions,
+          skills,
+          skillActions,
+        });
+
+        let finalToolOutput = result.output;
+        if (result.images && result.images.length > 0) {
+          if (routedVision.routed && !visionSupported) {
+            // Delegate visual inspection to the configured routed vision model and return a rich text observation.
+            try {
+              const visionTurn = await streamTurn({
+                model: routedVision.model,
+                wireMessages: [
+                  {
+                    role: 'system',
+                    content:
+                      'You are a precise vision inspection helper. Describe the attached image clearly, noting subject, text/labels, quality, clarity, and any watermarks or issues in 3-6 concise sentences.',
+                  },
+                  {
+                    role: 'user',
+                    content: `Inspect this image (${result.images[0].label || result.images[0].source}) and summarize what is visible.`,
+                    images: result.images.map((img) => img.base64),
+                  },
+                ],
+                settings: { ...settings, maxTokens: Math.min(settings.maxTokens || 512, 512) },
+                signal,
+                onChunk: () => {},
+              });
+              const description = (visionTurn.text || '').trim();
+              if (description) {
+                finalToolOutput = `${result.output}\n\n[Vision analysis via ${routedVision.model}]\n${description}`;
+              }
+            } catch (visionErr) {
+              finalToolOutput = `${result.output}\n\n[Vision routing note: ${visionErr instanceof Error ? visionErr.message : 'vision model unavailable'}]`;
+            }
+          } else {
+            roundInspectedImages.push(...result.images);
           }
         }
 
-        const allErrored = subSummaries.every((s) => s.status === 'error');
-        step.status = allErrored ? 'error' : 'completed';
-        step.output = formatSubAgentBatchReport(subSummaries, normalized.cappedFrom);
+        const outcome = loopGuard.recordResult(call.name, resolvedArgs, result.status);
+        if (outcome.hint) {
+          finalToolOutput = `${finalToolOutput}${outcome.hint}`;
+        }
+
+        step.status = result.status;
+        step.output = finalToolOutput;
+        step.streamingOutput = undefined;
         step.durationMs = Math.round(performance.now() - started);
-        step.subAgents = snapshotSubAgents();
         emitStepUpdate();
 
         wireMessages.push({
           role: 'tool',
-          content: step.output,
+          tool_name: call.name,
+          ...(call.id ? { tool_call_id: call.id } : {}),
+          content: finalToolOutput,
         });
-        continue;
-      }
 
-      let compactionUpdate: CompactContextToolResult | null = null;
-      const wrappedCompactContext: ToolExecutionContext['compactContext'] = compactContext
-        ? async (opts) => {
-            const res = await compactContext(opts);
-            compactionUpdate = res;
-            return res;
-          }
-        : undefined;
-
-      const wrapApproval = <A extends unknown[]>(
-        fn: ((...args: A) => Promise<boolean>) | undefined
-      ) =>
-        fn
-          ? async (...args: A): Promise<boolean> => {
-              const approved = await fn(...args);
-              step.status = approved ? 'running' : 'rejected';
-              emitStepUpdate();
-              return approved;
-            }
-          : undefined;
-
-      const result = await executeWorkspaceTool(call.name, resolvedArgs, {
-        files: localFiles,
-        artifactVersions: localArtifacts,
-        diskRoot,
-        workspaceReadOnly: effectiveReadOnly,
-        workspaceAccessDisabled,
-        disableRunCommand: effectiveDisableRunCommand,
-        onUpsertFile,
-        onPatchArtifact: (artId, patchedContent, meta) => {
-          mutatedArtifactIds.add(artId);
-          onPatchArtifact?.(artId, patchedContent, meta);
-        },
-        onDeleteFile,
-        execCommand,
-        requestPatchApproval:
-          (call.name === 'patch_file' || call.name === 'patch_artifact') &&
-          settings.requirePatchApproval &&
-          requestPatchApproval
-            ? wrapApproval((targetLabel) => requestPatchApproval(targetLabel, stepId))
-            : undefined,
-        requestCommandApproval:
-          call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
-            ? wrapApproval((cmd) => requestCommandApproval(cmd, stepId))
-            : undefined,
-        requestDeleteApproval:
-          call.name === 'delete_file' && settings.requireDeleteApproval && requestDeleteApproval
-            ? wrapApproval((filePath) => requestDeleteApproval(filePath, stepId))
-            : undefined,
-        semanticSearch,
-        memoryActions,
-        webActions,
-        visionSupported: canReadImage,
-        sessionImages,
-        readImageBudget,
-        compactContext: wrappedCompactContext,
-        routineActions,
-        skills,
-        skillActions,
-      });
-
-      let finalToolOutput = result.output;
-      if (result.images && result.images.length > 0) {
-        if (routedVision.routed && !visionSupported) {
-          // Delegate visual inspection to the configured routed vision model and return a rich text observation.
-          try {
-            const visionTurn = await streamTurn({
-              model: routedVision.model,
-              wireMessages: [
-                {
-                  role: 'system',
-                  content:
-                    'You are a precise vision inspection helper. Describe the attached image clearly, noting subject, text/labels, quality, clarity, and any watermarks or issues in 3-6 concise sentences.',
-                },
-                {
-                  role: 'user',
-                  content: `Inspect this image (${result.images[0].label || result.images[0].source}) and summarize what is visible.`,
-                  images: result.images.map((img) => img.base64),
-                },
-              ],
-              settings: { ...settings, maxTokens: Math.min(settings.maxTokens || 512, 512) },
-              signal,
-              onChunk: () => {},
-            });
-            const description = (visionTurn.text || '').trim();
-            if (description) {
-              finalToolOutput = `${result.output}\n\n[Vision analysis via ${routedVision.model}]\n${description}`;
-            }
-          } catch (visionErr) {
-            finalToolOutput = `${result.output}\n\n[Vision routing note: ${visionErr instanceof Error ? visionErr.message : 'vision model unavailable'}]`;
-          }
-        } else {
-          roundInspectedImages.push(...result.images);
+        // Immediately refresh live wireMessages with the compacted summary & trimmed history
+        if (compactionUpdate && (compactionUpdate as CompactContextToolResult).compacted) {
+          const update = compactionUpdate as CompactContextToolResult;
+          activeCompactedCount = update.compactedMessageCount;
+          activePromptOptions = {
+            ...(activePromptOptions || {}),
+            compactedSummary: update.compactedSummary,
+          };
+          const rebuiltPrefix = buildOllamaMessagesPayload(
+            messages,
+            settings,
+            localFiles,
+            ragContextBlock,
+            activePromptOptions,
+            activeCompactedCount
+          );
+          const activeTurnMessages = wireMessages.slice(historyBoundaryIndex);
+          wireMessages = [...rebuiltPrefix, ...activeTurnMessages];
+          historyBoundaryIndex = rebuiltPrefix.length;
         }
-      }
-
-      step.status = result.status;
-      step.output = finalToolOutput;
-      step.durationMs = Math.round(performance.now() - started);
-      emitStepUpdate();
-
-      wireMessages.push({
-        role: 'tool',
-        content: finalToolOutput,
-      });
-
-      // Immediately refresh live wireMessages with the compacted summary & trimmed history
-      if (compactionUpdate && (compactionUpdate as CompactContextToolResult).compacted) {
-        const update = compactionUpdate as CompactContextToolResult;
-        activeCompactedCount = update.compactedMessageCount;
-        activePromptOptions = {
-          ...(activePromptOptions || {}),
-          compactedSummary: update.compactedSummary,
-        };
-        const rebuiltPrefix = buildOllamaMessagesPayload(
-          messages,
-          settings,
-          localFiles,
-          ragContextBlock,
-          activePromptOptions,
-          activeCompactedCount
-        );
-        const activeTurnMessages = wireMessages.slice(historyBoundaryIndex);
-        wireMessages = [...rebuiltPrefix, ...activeTurnMessages];
-        historyBoundaryIndex = rebuiltPrefix.length;
       }
     }
 

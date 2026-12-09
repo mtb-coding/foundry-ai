@@ -14,6 +14,9 @@ export interface ContextBudgetCategories {
 export interface ContextBudgetSnapshot {
   categories: ContextBudgetCategories;
   totalUsed: number;
+  estimatedTotalUsed: number;
+  calibrated: boolean;
+  lastPromptEvalCount?: number;
   numCtx: number;
   remaining: number;
   percentUsed: number;
@@ -27,6 +30,7 @@ export interface ContextBudgetInput {
   compactedMessageCount?: number;
   compactedSummary?: string;
   numCtx: number;
+  lastPromptEvalCount?: number;
 }
 
 function extractTagCharCount(text: string, tagName: string): number {
@@ -39,9 +43,30 @@ function extractTagCharCount(text: string, tagName: string): number {
   return chars;
 }
 
+function estimateSingleMessageDeltaTokens(msg: ChatMessage): number {
+  if (msg.role === 'system') return 0;
+  let tokens = estimateTokens(msg.content) + 12;
+  if (msg.quotes && msg.quotes.length > 0) {
+    for (const q of msg.quotes) {
+      tokens += estimateTokens(q.text) + 8;
+    }
+  }
+  if (msg.attachments && msg.attachments.length > 0) {
+    for (const att of msg.attachments) {
+      if (att.kind === 'text' && att.textContent) {
+        tokens += estimateTokens(att.textContent) + 12;
+      } else if (att.kind === 'image') {
+        tokens += 512;
+      }
+    }
+  }
+  return tokens;
+}
+
 /**
  * Computes a per-category token breakdown against the active `numCtx` window so users
- * and agents can inspect exactly where context budget is spent.
+ * and agents can inspect exactly where context budget is spent. Automatically calibrates
+ * `totalUsed` against the last model-reported `promptEvalCount` when present.
  */
 export function computeContextBudget(input: ContextBudgetInput): ContextBudgetSnapshot {
   const {
@@ -79,7 +104,14 @@ export function computeContextBudget(input: ContextBudgetInput): ContextBudgetSn
   let toolOutputsTokens = 0;
 
   const activeMessages = sliceActiveMessagesForModel(messages, compactedMessageCount);
-  for (const msg of activeMessages) {
+  let lastCalibratedIndex = -1;
+  let detectedPromptEvalCount: number | undefined =
+    typeof input.lastPromptEvalCount === 'number' && input.lastPromptEvalCount > 0
+      ? Math.round(input.lastPromptEvalCount)
+      : undefined;
+
+  for (let i = 0; i < activeMessages.length; i++) {
+    const msg = activeMessages[i];
     if (msg.role === 'system') continue;
     historyTokens += estimateTokens(msg.content) + 12;
     if (msg.quotes && msg.quotes.length > 0) {
@@ -96,21 +128,54 @@ export function computeContextBudget(input: ContextBudgetInput): ContextBudgetSn
         }
       }
     }
-    if (msg.agentSteps && msg.agentSteps.length > 0) {
+    // Only the latest assistant turn's tool outputs remain in active context;
+    // older turns' tool outputs are not resent on subsequent requests.
+    if (i === activeMessages.length - 1 && msg.agentSteps && msg.agentSteps.length > 0) {
       for (const step of msg.agentSteps) {
         toolOutputsTokens += estimateTokens(step.output || '') + 16;
+      }
+    }
+    if (
+      msg.role === 'assistant' &&
+      typeof msg.stats?.promptEvalCount === 'number' &&
+      msg.stats.promptEvalCount > 0
+    ) {
+      lastCalibratedIndex = i;
+      if (input.lastPromptEvalCount === undefined) {
+        detectedPromptEvalCount = Math.round(msg.stats.promptEvalCount);
       }
     }
   }
 
   const safeNumCtx = Math.max(1024, numCtx || 8192);
-  const totalUsed =
+  const estimatedTotalUsed =
     systemTokens +
     toolsTokens +
     memoryAndSkillsTokens +
     historyTokens +
     attachmentsTokens +
     toolOutputsTokens;
+
+  let totalUsed = estimatedTotalUsed;
+  let calibrated = false;
+
+  if (detectedPromptEvalCount && detectedPromptEvalCount > 0) {
+    calibrated = true;
+    let postEvalDelta = 0;
+    if (lastCalibratedIndex >= 0) {
+      const evalMsg = activeMessages[lastCalibratedIndex];
+      const evalReplyTokens =
+        typeof evalMsg.stats?.evalCount === 'number' && evalMsg.stats.evalCount > 0
+          ? Math.round(evalMsg.stats.evalCount)
+          : estimateTokens(evalMsg.content);
+      postEvalDelta += evalReplyTokens;
+      for (let i = lastCalibratedIndex + 1; i < activeMessages.length; i++) {
+        postEvalDelta += estimateSingleMessageDeltaTokens(activeMessages[i]);
+      }
+    }
+    totalUsed = Math.max(1, detectedPromptEvalCount + postEvalDelta);
+  }
+
   const remaining = Math.max(0, safeNumCtx - totalUsed);
   const percentUsed = Math.min(100, Math.round((totalUsed / safeNumCtx) * 100));
   const status: ContextBudgetSnapshot['status'] =
@@ -126,6 +191,9 @@ export function computeContextBudget(input: ContextBudgetInput): ContextBudgetSn
       toolOutputs: toolOutputsTokens,
     },
     totalUsed,
+    estimatedTotalUsed,
+    calibrated,
+    lastPromptEvalCount: detectedPromptEvalCount,
     numCtx: safeNumCtx,
     remaining,
     percentUsed,
@@ -392,3 +460,138 @@ export function validateToolCallArguments(
 export function formatToolCountSummary(steps: AgentToolStep[] | undefined): number {
   return steps ? steps.length : 0;
 }
+
+const SIGNAL_LINE_RE =
+  /^(?:#{1,6}\s+|export\s+|function\s+|class\s+|interface\s+|def\s+|\d+[.)]\s+|[-*]\s+)|https?:\/\/|\b(?:error|failed|passed|exit code|warning|exception|traceback|summary|conclusion|result)\b/i;
+
+/**
+ * Collapses a bulky older tool result into a structured multi-line digest (typically 6-12 lines)
+ * that preserves lead context, key headings/URLs/symbols/errors from the body, and trailing summary
+ * lines so the model retains actionable facts without keeping thousands of raw tokens in context.
+ */
+export function buildMultiLineToolOutputDigest(
+  toolName: string,
+  content: string,
+  maxDigestChars = 760
+): string {
+  const rawLines = content.replace(/\r\n/g, '\n').split('\n');
+  const nonEmpty = rawLines
+    .map((line, idx) => ({ line: line.trimEnd(), trimmed: line.trim(), idx }))
+    .filter((item) => item.trimmed.length > 0);
+
+  if (nonEmpty.length === 0) {
+    return `[Earlier ${toolName} result: empty output]`;
+  }
+
+  const headEntries = nonEmpty.slice(0, 3);
+  const tailEntries = nonEmpty.length > 5 ? nonEmpty.slice(-2) : [];
+  const usedIndices = new Set<number>([
+    ...headEntries.map((e) => e.idx),
+    ...tailEntries.map((e) => e.idx),
+  ]);
+
+  const signalEntries: typeof nonEmpty = [];
+  for (const item of nonEmpty) {
+    if (usedIndices.has(item.idx)) continue;
+    if (SIGNAL_LINE_RE.test(item.trimmed)) {
+      signalEntries.push(item);
+      usedIndices.add(item.idx);
+      if (signalEntries.length >= 4) break;
+    }
+  }
+
+  const clipLine = (s: string, limit = 115) => (s.length > limit ? `${s.slice(0, limit - 1)}…` : s);
+
+  const lines: string[] = [
+    `[Earlier ${toolName} output condensed — ${content.length.toLocaleString()} chars / ${rawLines.length} lines]`,
+    ...headEntries.map((e) => `  ${clipLine(e.trimmed)}`),
+  ];
+
+  if (signalEntries.length > 0) {
+    lines.push('  Key details:');
+    for (const sig of signalEntries) {
+      lines.push(`  · ${clipLine(sig.trimmed)}`);
+    }
+  }
+
+  if (tailEntries.length > 0) {
+    lines.push('  Tail:');
+    for (const tail of tailEntries) {
+      lines.push(`  ${clipLine(tail.trimmed)}`);
+    }
+  }
+
+  lines.push(`[Re-run ${toolName} if you need the full verbatim output.]`);
+
+  let digest = lines.join('\n');
+  if (digest.length > maxDigestChars) {
+    digest = `${digest.slice(0, maxDigestChars - 65).trimEnd()}\n…\n[Re-run ${toolName} if you need the full verbatim output.]`;
+  }
+  return digest;
+}
+
+export interface PrunableWireMessage {
+  role: string;
+  content: string;
+  tool_name?: string;
+  tool_call_id?: string;
+}
+
+const NEVER_PRUNE_TOOLS = new Set(['ask_user', 'compact_context', 'memory_read', 'get_current_time']);
+
+/**
+ * Returns a new message array where older bulky `role: 'tool'` results beyond the latest
+ * `keepRecentCount` tool messages are replaced with concise multi-line digests, preserving
+ * essential context while preventing multi-step agent loops from overflowing `num_ctx`.
+ */
+export function pruneHistoricalToolMessages<T extends PrunableWireMessage>(
+  messages: readonly T[],
+  options: {
+    keepRecentCount?: number;
+    minCharsToPrune?: number;
+    maxDigestChars?: number;
+  } = {}
+): { messages: T[]; prunedCount: number; savedChars: number } {
+  const keepRecentCount = Math.max(1, options.keepRecentCount ?? 3);
+  const minCharsToPrune = Math.max(250, options.minCharsToPrune ?? 900);
+  const maxDigestChars = options.maxDigestChars ?? 760;
+
+  const toolIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role === 'tool') {
+      toolIndices.push(i);
+    }
+  }
+
+  if (toolIndices.length <= keepRecentCount) {
+    return { messages: messages.slice(), prunedCount: 0, savedChars: 0 };
+  }
+
+  const protectedIndices = new Set(toolIndices.slice(-keepRecentCount));
+  let prunedCount = 0;
+  let savedChars = 0;
+
+  const out = messages.map((msg, idx) => {
+    if (msg.role !== 'tool' || protectedIndices.has(idx)) {
+      return msg;
+    }
+    const toolName = String(msg.tool_name || 'tool');
+    if (NEVER_PRUNE_TOOLS.has(toolName)) {
+      return msg;
+    }
+    const body = typeof msg.content === 'string' ? msg.content : '';
+    if (body.length < minCharsToPrune || body.startsWith(`[Earlier ${toolName} output condensed`)) {
+      return msg;
+    }
+    const digest = buildMultiLineToolOutputDigest(toolName, body, maxDigestChars);
+    if (digest.length >= body.length - 120) {
+      return msg;
+    }
+    prunedCount += 1;
+    savedChars += body.length - digest.length;
+    return { ...msg, content: digest };
+  });
+
+  return { messages: out, prunedCount, savedChars };
+}
+

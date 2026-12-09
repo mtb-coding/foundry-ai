@@ -540,6 +540,10 @@ export interface HarnessPromptOptions {
   planMode?: boolean;
   /** True when parallel isolated sub-agent delegation (`spawn_subagents`) is available. */
   subAgentsEnabled?: boolean;
+  /** True when interactive mid-loop user clarification (`ask_user`) is available. */
+  askUserEnabled?: boolean;
+  /** Optional list of active MCP namespaced tool names (`mcp__...`) exposed to the model. */
+  mcpToolNames?: string[];
   /** Optional one-turn instruction (e.g. regenerate modifier) attached to the latest user turn. */
   turnDirective?: string;
   now?: Date;
@@ -632,6 +636,8 @@ export function buildHarnessSystemPrompt(
     skillsWriteEnabled = true,
     visionSupported = false,
     subAgentsEnabled = false,
+    askUserEnabled = false,
+    mcpToolNames = [],
   } = options;
 
   const profileBlock =
@@ -676,6 +682,7 @@ export function buildHarnessSystemPrompt(
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
     ...(subAgentsEnabled ? ['spawn_subagents'] : []),
+    ...(askUserEnabled ? ['ask_user'] : []),
     ...(webToolsEnabled ? ['web_search', 'fetch_url', 'search_images'] : []),
     ...(visionSupported ? ['read_image'] : []),
     ...(compactionToolEnabled ? ['compact_context'] : []),
@@ -683,6 +690,7 @@ export function buildHarnessSystemPrompt(
     ...(routinesToolEnabled ? ['routine_list', 'routine_create', 'routine_update', 'routine_delete'] : []),
     ...(enabledSkills.length > 0 ? ['read_skill'] : []),
     ...(skillsWriteEnabled ? ['write_skill', 'delete_skill'] : []),
+    ...mcpToolNames,
   ];
 
   const searchGuidance = activeEmbeddingModel && !workspaceAccessDisabled
@@ -718,6 +726,10 @@ export function buildHarnessSystemPrompt(
         }${
           subAgentsEnabled
             ? '\n- Use spawn_subagents (1-3 parallel isolated subtasks) to keep parent context lean.'
+            : ''
+        }${
+          askUserEnabled
+            ? '\n- Use ask_user only when a genuine ambiguity or user preference cannot be resolved from context (1-3 brief questions).'
             : ''
         }${
           memoryEnabled

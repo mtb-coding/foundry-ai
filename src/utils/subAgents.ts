@@ -154,17 +154,25 @@ export function extractSubAgentTrace(steps: readonly AgentToolStep[]): {
       ...(target ? { target } : {}),
       status: s.status,
       ...(s.durationMs !== undefined ? { durationMs: s.durationMs } : {}),
+      ...(s.parallelBatchId ? { parallelBatchId: s.parallelBatchId } : {}),
+      ...(s.parallelBatchDurationMs !== undefined
+        ? { parallelBatchDurationMs: s.parallelBatchDurationMs }
+        : {}),
     };
   });
 
-  const running = [...trace]
-    .reverse()
-    .find((t) => t.status === 'running' || t.status === 'awaiting_approval');
-  const activeTool = running
-    ? running.target
-      ? `${running.name} · ${running.target}`
-      : running.name
-    : undefined;
+  const activeSteps = trace.filter(
+    (t) => t.status === 'running' || t.status === 'awaiting_approval'
+  );
+  const running = activeSteps[activeSteps.length - 1];
+  const activeTool =
+    activeSteps.length >= 2
+      ? `Running ${activeSteps.length} tools in parallel`
+      : running
+      ? running.target
+        ? `${running.name} · ${running.target}`
+        : running.name
+      : undefined;
 
   return { activeTool, steps: trace };
 }
