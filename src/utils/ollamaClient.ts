@@ -50,6 +50,7 @@ export interface OllamaHealthResult {
 }
 
 export interface NativeToolCall {
+  id?: string;
   function: {
     name: string;
     arguments: Record<string, unknown> | string;

@@ -161,6 +161,7 @@ import {
   countUnreadRoutineRuns,
   deleteRoutineEntry,
   evaluateDueRoutines,
+  findRoutineByTarget,
   formatRoutineWorkspaceScope,
   loadRoutineLastSeenAt,
   loadRoutineNotificationsEnabled,
@@ -1088,9 +1089,13 @@ export default function App() {
       },
       remove: (target: string) => {
         const clean = target.trim().toLowerCase();
-        const next = memoriesRef.current.filter(
-          (m) => m.id.toLowerCase() !== clean && m.title.toLowerCase() !== clean
-        );
+        const activeSid = activeSessionRef.current.id;
+        const next = memoriesRef.current.filter((m) => {
+          if (m.id.toLowerCase() === clean) return false;
+          const visibleInSession = m.scope === 'global' || m.sessionId === activeSid;
+          if (visibleInSession && m.title.toLowerCase() === clean) return false;
+          return true;
+        });
         if (next.length === memoriesRef.current.length) return false;
         memoriesRef.current = next;
         setMemories(next);
@@ -1218,11 +1223,16 @@ export default function App() {
         return { saved: res.saved, error: res.error };
       },
       update: (target: string, patch: Partial<Omit<RoutineInput, 'id'>>) => {
+        const existingRoutine = findRoutineByTarget(routinesRef.current, target);
+        const resolvedSessionId =
+          patch.workspaceSessionId !== undefined
+            ? resolveRoutineSessionTarget(patch.workspaceSessionId)
+            : patch.workspaceScope === 'session' && !existingRoutine?.workspaceSessionId
+            ? activeSessionRef.current.id
+            : undefined;
         const normalizedPatch: Partial<Omit<RoutineInput, 'id'>> = {
           ...patch,
-          ...(patch.workspaceSessionId !== undefined
-            ? { workspaceSessionId: resolveRoutineSessionTarget(patch.workspaceSessionId) }
-            : {}),
+          ...(resolvedSessionId !== undefined ? { workspaceSessionId: resolvedSessionId } : {}),
         };
         const res = patchRoutineEntry(routinesRef.current, target, normalizedPatch);
         if (res.updated) {
@@ -1531,6 +1541,7 @@ export default function App() {
               model: targetModel,
               endpoint: settings.endpoint,
               transport: settings.transport,
+              provider: settings.provider,
             });
             const res = await runLiveOllamaAgentLoop({
               model: targetModel,

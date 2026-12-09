@@ -247,6 +247,7 @@ export interface ToolSchemaDefinition {
             type?: string;
             enum?: readonly unknown[];
             description?: string;
+            items?: Record<string, unknown>;
           }
         | undefined
       >;
@@ -258,12 +259,17 @@ export interface ToolSchemaDefinition {
 export interface ToolValidationResult {
   valid: boolean;
   error?: string;
+  coercedArgs?: Record<string, unknown>;
 }
+
+const ALLOW_EMPTY_STRING_PARAMS = new Set(['content', 'replace']);
 
 /**
  * Validates parsed tool arguments against the active tool JSON schema so malformed JSON,
  * unknown tools, missing required parameters, or wrong argument types produce a clear,
- * structured tool error the model can immediately self-correct from.
+ * structured tool error the model can immediately self-correct from. Also performs safe
+ * schema-aware coercion for stringified booleans/numbers/arrays/objects (e.g. from XML
+ * `<parameter=...>` fallbacks) without ever modifying string-typed fields.
  */
 export function validateToolCallArguments(
   name: string,
@@ -295,34 +301,76 @@ export function validateToolCallArguments(
   }
 
   const issues: string[] = [];
+  const coercedArgs: Record<string, unknown> = { ...args };
 
   for (const reqKey of required) {
-    const val = args[reqKey];
-    if (val === undefined || val === null || (typeof val === 'string' && val.trim() === '')) {
+    const val = coercedArgs[reqKey];
+    if (
+      val === undefined ||
+      val === null ||
+      (typeof val === 'string' && val.trim() === '' && !ALLOW_EMPTY_STRING_PARAMS.has(reqKey))
+    ) {
       issues.push(`missing required parameter "${reqKey}"`);
     }
   }
 
   for (const [key, propSchema] of Object.entries(props)) {
     if (!propSchema) continue;
-    const val = args[key];
+    let val = coercedArgs[key];
     if (val === undefined || val === null) continue;
     const expectedType = propSchema.type;
     if (expectedType === 'string' && typeof val !== 'string') {
-      issues.push(`parameter "${key}" must be a string (got ${typeof val})`);
+      if (key === 'day_of_week' && typeof val === 'number' && Number.isFinite(val)) {
+        // Runtime parseDayOfWeek accepts both weekday names and 0-6 numbers
+      } else {
+        issues.push(`parameter "${key}" must be a string (got ${typeof val})`);
+      }
     } else if (expectedType === 'number' && (typeof val !== 'number' || !Number.isFinite(val))) {
-      // Allow numeric strings like "10" to be checked softly only if parseable? No — flag clearly if NaN
       if (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val))) {
-        // coerceable numeric string; allowed
+        val = Number(val);
+        coercedArgs[key] = val;
       } else {
         issues.push(`parameter "${key}" must be a number (got ${typeof val})`);
       }
     } else if (expectedType === 'boolean' && typeof val !== 'boolean') {
-      issues.push(`parameter "${key}" must be a boolean (got ${typeof val})`);
+      if (typeof val === 'string' && /^(?:true|false)$/i.test(val.trim())) {
+        val = val.trim().toLowerCase() === 'true';
+        coercedArgs[key] = val;
+      } else {
+        issues.push(`parameter "${key}" must be a boolean (got ${typeof val})`);
+      }
     } else if (expectedType === 'array' && !Array.isArray(val)) {
-      issues.push(`parameter "${key}" must be an array (got ${typeof val})`);
+      let parsedArray: unknown = undefined;
+      if (typeof val === 'string' && val.trim().startsWith('[')) {
+        try {
+          const parsed = JSON.parse(val);
+          if (Array.isArray(parsed)) parsedArray = parsed;
+        } catch {
+          // fall through to type error
+        }
+      }
+      if (Array.isArray(parsedArray)) {
+        val = parsedArray;
+        coercedArgs[key] = val;
+      } else {
+        issues.push(`parameter "${key}" must be an array (got ${typeof val})`);
+      }
     } else if (expectedType === 'object' && (typeof val !== 'object' || Array.isArray(val))) {
-      issues.push(`parameter "${key}" must be an object (got ${Array.isArray(val) ? 'array' : typeof val})`);
+      let parsedObj: unknown = undefined;
+      if (typeof val === 'string' && val.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(val);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) parsedObj = parsed;
+        } catch {
+          // fall through to type error
+        }
+      }
+      if (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
+        val = parsedObj;
+        coercedArgs[key] = val;
+      } else {
+        issues.push(`parameter "${key}" must be an object (got ${Array.isArray(val) ? 'array' : typeof val})`);
+      }
     }
     if (propSchema.enum && propSchema.enum.length > 0 && !propSchema.enum.includes(val)) {
       issues.push(
@@ -338,7 +386,7 @@ export function validateToolCallArguments(
     };
   }
 
-  return { valid: true };
+  return { valid: true, coercedArgs };
 }
 
 export function formatToolCountSummary(steps: AgentToolStep[] | undefined): number {

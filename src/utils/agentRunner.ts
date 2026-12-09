@@ -181,7 +181,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         type: 'object',
         properties: {
           query: { type: 'string', description: 'Natural language query' },
-          top_k: { type: 'number', description: 'Top chunks (default 5)' },
+          top_k: { type: 'number', description: 'Top chunks 1-10 (default 5)' },
         },
         required: ['query'],
       },
@@ -212,7 +212,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         properties: {
           path: { type: 'string', description: 'Workspace-relative path' },
           search: { type: 'string', description: 'Exact lines to match' },
-          replace: { type: 'string', description: 'Replacement lines' },
+          replace: { type: 'string', description: 'Replacement lines (empty string deletes matched lines)' },
         },
         required: ['path', 'search', 'replace'],
       },
@@ -228,7 +228,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         properties: {
           id: { type: 'string', description: 'Artifact id or title' },
           search: { type: 'string', description: 'Exact lines to match' },
-          replace: { type: 'string', description: 'Replacement lines' },
+          replace: { type: 'string', description: 'Replacement lines (empty string deletes matched lines)' },
           title: { type: 'string', description: 'Optional new title' },
         },
         required: ['id', 'search', 'replace'],
@@ -387,7 +387,7 @@ export const AGENT_TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          keep_recent: { type: 'number', description: 'Recent messages to keep verbatim (default 4)' },
+          keep_recent: { type: 'number', description: 'Recent messages to keep verbatim, 2-12 (default 4)' },
           focus: { type: 'string', description: 'Details to preserve' },
         },
       },
@@ -411,15 +411,26 @@ export const AGENT_TOOL_DEFINITIONS = [
         properties: {
           name: { type: 'string', description: 'Routine name' },
           prompt: { type: 'string', description: 'Prompt executed on schedule' },
-          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'] },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Schedule frequency' },
           hour: { type: 'number', description: 'Hour 0-23 (default 9)' },
           minute: { type: 'number', description: 'Minute 0-59 (default 0)' },
-          day_of_week: { type: 'string', description: 'Weekly day: 0-6 or weekday name' },
+          day_of_week: { type: 'string', description: 'Weekly day: "0"-"6" (Sun-Sat) or weekday name' },
           model: { type: 'string', description: 'Optional model override' },
-          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Default "queue"' },
-          workspace_scope: { type: 'string', enum: ['none', 'session', 'all_readonly'], description: 'Default "none"' },
-          workspace_session_id: { type: 'string', description: 'Session ID/title or "current"' },
-          enabled: { type: 'boolean', description: 'Default true' },
+          offline_policy: {
+            type: 'string',
+            enum: ['queue', 'skip'],
+            description: 'If offline: "queue" runs on reconnect (default), "skip" drops missed run',
+          },
+          workspace_scope: {
+            type: 'string',
+            enum: ['none', 'session', 'all_readonly'],
+            description: 'Workspace access: "none" (default), "session" (one workspace), or "all_readonly"',
+          },
+          workspace_session_id: {
+            type: 'string',
+            description: 'Session ID/title or "current" (used with workspace_scope="session")',
+          },
+          enabled: { type: 'boolean', description: 'Whether routine is active (default true)' },
         },
         required: ['name', 'prompt', 'cadence'],
       },
@@ -434,17 +445,25 @@ export const AGENT_TOOL_DEFINITIONS = [
         type: 'object',
         properties: {
           target: { type: 'string', description: 'Routine ID or name' },
-          name: { type: 'string' },
-          prompt: { type: 'string' },
-          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'] },
-          hour: { type: 'number' },
-          minute: { type: 'number' },
-          day_of_week: { type: 'string' },
-          model: { type: 'string', description: 'Empty string resets to active model' },
-          offline_policy: { type: 'string', enum: ['queue', 'skip'] },
-          workspace_scope: { type: 'string', enum: ['none', 'session', 'all_readonly'] },
-          workspace_session_id: { type: 'string' },
-          enabled: { type: 'boolean' },
+          name: { type: 'string', description: 'New routine name' },
+          prompt: { type: 'string', description: 'New prompt executed on schedule' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Schedule frequency' },
+          hour: { type: 'number', description: 'Hour 0-23' },
+          minute: { type: 'number', description: 'Minute 0-59' },
+          day_of_week: { type: 'string', description: 'Weekly day: "0"-"6" (Sun-Sat) or weekday name' },
+          model: { type: 'string', description: 'Model override (empty string resets to active model)' },
+          offline_policy: {
+            type: 'string',
+            enum: ['queue', 'skip'],
+            description: '"queue" runs on reconnect, "skip" drops missed run',
+          },
+          workspace_scope: {
+            type: 'string',
+            enum: ['none', 'session', 'all_readonly'],
+            description: '"none", "session" (one workspace), or "all_readonly"',
+          },
+          workspace_session_id: { type: 'string', description: 'Session ID/title or "current"' },
+          enabled: { type: 'boolean', description: 'Set false to pause or true to resume' },
         },
         required: ['target'],
       },
@@ -490,8 +509,11 @@ export const AGENT_TOOL_DEFINITIONS = [
           slug: { type: 'string', description: 'Kebab-case /slug' },
           description: { type: 'string', description: 'When to apply this skill' },
           instructions: { type: 'string', description: 'Markdown instructions (required when creating)' },
-          always_active: { type: 'boolean', description: 'Default false' },
-          enabled: { type: 'boolean', description: 'Default true' },
+          always_active: {
+            type: 'boolean',
+            description: 'Inject into every turn if true; on-demand via read_skill or /slug if false (default)',
+          },
+          enabled: { type: 'boolean', description: 'Whether skill is enabled (default true)' },
         },
         required: [],
       },
@@ -521,7 +543,21 @@ export const AGENT_TOOL_DEFINITIONS = [
         properties: {
           tasks: {
             type: 'array',
-            description: '1-3 objects: [{ role, task, mode?: "readonly"|"edit", model?: string }]',
+            description: '1-3 parallel subtasks (preferred over top-level role/task shorthand)',
+            items: {
+              type: 'object',
+              properties: {
+                role: { type: 'string', description: 'Short label for this sub-agent' },
+                task: { type: 'string', description: 'Self-contained subtask instructions' },
+                mode: {
+                  type: 'string',
+                  enum: ['readonly', 'edit'],
+                  description: 'Default "readonly"; "edit" allows workspace edits',
+                },
+                model: { type: 'string', description: 'Optional model override' },
+              },
+              required: ['task'],
+            },
           },
           role: { type: 'string', description: 'Single-subagent shorthand role' },
           task: { type: 'string', description: 'Single-subagent shorthand task' },
@@ -1235,8 +1271,13 @@ export async function executeWorkspaceTool(
 
     if (name === 'list_files') {
       const allKeys = Object.keys(ctx.files);
-      const dir = typeof args.directory === 'string' ? normalizeFilePath(args.directory) : '';
-      const keys = allKeys.filter((p) => !dir || p.startsWith(dir)).sort();
+      const dir =
+        typeof args.directory === 'string'
+          ? normalizeFilePath(args.directory).replace(/\/+$/, '')
+          : '';
+      const keys = allKeys
+        .filter((p) => !dir || p === dir || p.startsWith(`${dir}/`))
+        .sort();
       if (keys.length === 0) {
         if (dir && allKeys.length > 0) {
           return {
@@ -1259,10 +1300,15 @@ export async function executeWorkspaceTool(
     if (name === 'find_files') {
       const pattern = String(args.pattern || '').trim();
       if (!pattern) return { status: 'error', output: 'Missing search pattern.' };
-      const dir = typeof args.directory === 'string' ? normalizeFilePath(args.directory) : '';
+      const dir =
+        typeof args.directory === 'string'
+          ? normalizeFilePath(args.directory).replace(/\/+$/, '')
+          : '';
       const maxResults = Math.max(1, Math.min(200, Number(args.max_results || 50)));
       const matches = Object.keys(ctx.files)
-        .filter((p) => (!dir || p.startsWith(dir)) && matchFilePattern(p, pattern))
+        .filter(
+          (p) => (!dir || p === dir || p.startsWith(`${dir}/`)) && matchFilePattern(p, pattern)
+        )
         .sort()
         .slice(0, maxResults);
       if (matches.length === 0) {
@@ -1405,7 +1451,9 @@ export async function executeWorkspaceTool(
     if (name === 'write_file') {
       const path = normalizeFilePath(String(args.path || ''));
       const content = String(args.content ?? '');
-      if (!path) return { status: 'error', output: 'Missing file path.' };
+      if (!path || path.split('/').includes('..')) {
+        return { status: 'error', output: 'Invalid or missing file path.' };
+      }
       const prev = ctx.files[path]?.content;
       ctx.files[path] = {
         path,
@@ -2175,8 +2223,15 @@ export async function runLiveOllamaAgentLoop(params: {
     ...(promptOptions || {}),
     visionSupported: canReadImage,
     subAgentsEnabled: allowSubAgents,
+    workspaceAccessDisabled,
     workspaceReadOnly: effectiveReadOnly,
+    findFilesToolEnabled: enableFindFiles,
     runCommandEnabled: !effectiveDisableRunCommand,
+    compactionToolEnabled: Boolean(compactContext),
+    routinesToolEnabled: Boolean(routineActions),
+    skillsWriteEnabled: Boolean(skillActions),
+    memoryEnabled: Boolean(memoryActions),
+    webToolsEnabled: Boolean(webActions),
     ...(planMode ? { planMode: true } : {}),
   };
   let activeCompactedCount = compactedMessageCount || 0;
@@ -2663,9 +2718,12 @@ export async function runLiveOllamaAgentLoop(params: {
         continue;
       }
 
+      const resolvedArgs = validation.coercedArgs || call.arguments;
+      step.arguments = resolvedArgs;
+
       // 2. Parallel isolated sub-agent orchestration (`spawn_subagents`)
       if (call.name === 'spawn_subagents') {
-        const normalized = normalizeSubAgentTasks(call.arguments, {
+        const normalized = normalizeSubAgentTasks(resolvedArgs, {
           forceReadOnly: effectiveReadOnly,
         });
         if (normalized.error || normalized.tasks.length === 0) {
@@ -2879,7 +2937,7 @@ export async function runLiveOllamaAgentLoop(params: {
             }
           : undefined;
 
-      const result = await executeWorkspaceTool(call.name, call.arguments, {
+      const result = await executeWorkspaceTool(call.name, resolvedArgs, {
         files: localFiles,
         artifactVersions: localArtifacts,
         diskRoot,

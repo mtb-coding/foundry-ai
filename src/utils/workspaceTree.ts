@@ -16,11 +16,13 @@ export interface DiffLine {
 }
 
 export function normalizeFilePath(raw: string): string {
-  return raw
+  const cleaned = raw
     .trim()
     .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\/{2,}/g, '/');
+    .replace(/\/{2,}/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '');
+  return cleaned === '.' ? '' : cleaned;
 }
 
 export function buildFileTree(files: Record<string, WorkspaceFile>): FileTreeNode[] {

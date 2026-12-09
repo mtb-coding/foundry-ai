@@ -78,7 +78,16 @@ export function convertWireMessagesToOpenAi(
 
   for (const msg of wireMessages) {
     if (msg.role === 'tool') {
-      const toolCallId = pendingToolCallIds.shift() || `call_${++syntheticToolCallSeq}`;
+      const toolCallId = pendingToolCallIds.shift();
+      if (!toolCallId) {
+        // Preceding assistant turn used XML <tool_call> text instead of native tool_calls;
+        // OpenAI-compatible servers reject orphan role:"tool" messages without a matching tool_call_id.
+        out.push({
+          role: 'user',
+          content: `<tool_result>\n${msg.content || ''}\n</tool_result>`,
+        });
+        continue;
+      }
       out.push({
         role: 'tool',
         tool_call_id: toolCallId,
@@ -90,7 +99,8 @@ export function convertWireMessagesToOpenAi(
     if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
       pendingToolCallIds = [];
       const mappedCalls = msg.tool_calls.map((tc) => {
-        const id = `call_${++syntheticToolCallSeq}`;
+        const id =
+          typeof tc.id === 'string' && tc.id.trim() ? tc.id.trim() : `call_${++syntheticToolCallSeq}`;
         pendingToolCallIds.push(id);
         const rawArgs =
           typeof tc.function.arguments === 'string'
@@ -215,7 +225,7 @@ export async function checkOpenAiHealth(
 export interface OpenAiSseAccumulatedState {
   content: string;
   thinking: string;
-  toolCallBuilders: Map<number, { name: string; arguments: string }>;
+  toolCallBuilders: Map<number, { id?: string; name: string; arguments: string }>;
   finishReason?: string;
   promptTokens?: number;
   completionTokens?: number;
@@ -287,6 +297,9 @@ export function applyOpenAiSseChunk(
       const index = typeof tc.index === 'number' ? tc.index : i;
       const fn = (tc.function || {}) as Record<string, unknown>;
       const existing = state.toolCallBuilders.get(index) || { name: '', arguments: '' };
+      if (typeof tc.id === 'string' && tc.id.trim() && !existing.id) {
+        existing.id = tc.id.trim();
+      }
       if (typeof fn.name === 'string' && fn.name) {
         existing.name += fn.name;
         toolCallsGrew = true;
@@ -310,6 +323,7 @@ export function finalizeOpenAiToolCalls(state: OpenAiSseAccumulatedState): Nativ
   return sorted
     .filter(([, b]) => b.name.trim().length > 0)
     .map(([, b]) => ({
+      ...(b.id ? { id: b.id } : {}),
       function: {
         name: b.name.trim(),
         arguments: b.arguments,

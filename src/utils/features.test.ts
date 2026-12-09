@@ -40,6 +40,7 @@ import { inferTurnRoutingTask, resolveRoutedModel } from './modelRouting';
 import { normalizeSafeOpenAiBase } from '../../localSecurity';
 import { FoundrySqliteStore } from '../../sqliteStore';
 import { searchSessionsLocally } from './persistence';
+import { normalizeFilePath } from './workspaceTree';
 
 const BASE_SETTINGS: InferenceSettings = {
   endpoint: 'http://127.0.0.1:11434',
@@ -193,6 +194,92 @@ test('Context budget computes per-category tokens, pagination, smart truncation,
   const missingReq = validateToolCallArguments('read_file', {}, undefined, AGENT_TOOL_DEFINITIONS);
   assert.equal(missingReq.valid, false);
   assert.match(missingReq.error || '', /missing required parameter "path"/);
+
+  // Empty-string replace (line deletion) and empty-string content (empty file) must pass validation
+  assert.equal(
+    validateToolCallArguments(
+      'patch_file',
+      { path: 'a.ts', search: 'unused();\n', replace: '' },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments(
+      'patch_artifact',
+      { id: 'art-1', search: 'old line', replace: '' },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments('write_file', { path: '__init__.py', content: '' }, undefined, AGENT_TOOL_DEFINITIONS)
+      .valid,
+    true
+  );
+  // Missing replace/content or empty search/path must still fail
+  assert.equal(
+    validateToolCallArguments('patch_file', { path: 'a.ts', search: 'x' }, undefined, AGENT_TOOL_DEFINITIONS).valid,
+    false
+  );
+  assert.equal(
+    validateToolCallArguments('patch_file', { path: 'a.ts', search: '', replace: 'y' }, undefined, AGENT_TOOL_DEFINITIONS)
+      .valid,
+    false
+  );
+
+  // routine_create / routine_update accept both string and numeric day_of_week, reject booleans
+  assert.equal(
+    validateToolCallArguments(
+      'routine_create',
+      { name: 'Weekly check', prompt: 'Summarize updates', cadence: 'weekly', day_of_week: 1 },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments(
+      'routine_update',
+      { target: 'Weekly check', day_of_week: 'monday' },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments(
+      'routine_create',
+      { name: 'Weekly check', prompt: 'Summarize updates', cadence: 'weekly', day_of_week: true },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    false
+  );
+
+  // Every tool parameter across AGENT_TOOL_DEFINITIONS has a description, and every array schema defines items
+  for (const tool of AGENT_TOOL_DEFINITIONS) {
+    assert.ok(tool.function.description && tool.function.description.trim().length > 0, `${tool.function.name} description`);
+    const props = (tool.function.parameters?.properties || {}) as Record<
+      string,
+      { type?: string; description?: string; items?: Record<string, unknown> } | undefined
+    >;
+    for (const [propName, prop] of Object.entries(props)) {
+      if (!prop) continue;
+      assert.ok(
+        prop.description && prop.description.trim().length > 0,
+        `${tool.function.name}.${propName} missing description`
+      );
+      if (prop.type === 'array') {
+        assert.ok(
+          prop.items && typeof prop.items === 'object',
+          `${tool.function.name}.${propName} array schema missing items`
+        );
+      }
+    }
+  }
 });
 
 test('Malformed JSON tool calls feed validation errors back for self-correction & write_file returns immediate diagnostics', async () => {
@@ -713,4 +800,118 @@ test('Parallel sub-agents populate chronological tool trace, modified files, and
     assert.match(sa.conflictWarning || '', /shared\.ts/);
   }
 });
+
+test('Schema-aware coercion, OpenAI tool_call_id & XML fallback safety, path guards, and prompt/tool parity', async () => {
+  // 1. XML/stringified booleans, numbers, and arrays coerce cleanly without touching string params
+  const boolCoerce = validateToolCallArguments(
+    'search_code',
+    { query: 'foo', case_sensitive: 'false', max_results: '15' },
+    undefined,
+    AGENT_TOOL_DEFINITIONS
+  );
+  assert.equal(boolCoerce.valid, true);
+  assert.strictEqual(boolCoerce.coercedArgs?.case_sensitive, false);
+  assert.strictEqual(boolCoerce.coercedArgs?.max_results, 15);
+
+  const arrayCoerce = validateToolCallArguments(
+    'spawn_subagents',
+    { tasks: '[{"role":"Audit","task":"Check routes","mode":"readonly"}]' },
+    undefined,
+    AGENT_TOOL_DEFINITIONS
+  );
+  assert.equal(arrayCoerce.valid, true);
+  assert.equal(Array.isArray(arrayCoerce.coercedArgs?.tasks), true);
+
+  const stringPreserved = validateToolCallArguments(
+    'write_file',
+    { path: 'flag.txt', content: 'false' },
+    undefined,
+    AGENT_TOOL_DEFINITIONS
+  );
+  assert.equal(stringPreserved.valid, true);
+  assert.strictEqual(stringPreserved.coercedArgs?.content, 'false');
+
+  // 2. OpenAI streaming preserves real server tool_call IDs and wraps orphan XML-fallback tool results
+  const sse = createOpenAiSseState();
+  applyOpenAiSseChunk(sse, {
+    choices: [
+      {
+        delta: {
+          tool_calls: [{ index: 0, id: 'call_real_99', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }],
+        },
+      },
+    ],
+  });
+  const finalized = finalizeOpenAiToolCalls(sse);
+  assert.equal(finalized[0].id, 'call_real_99');
+
+  const openAiNativeWire = convertWireMessagesToOpenAi([
+    { role: 'assistant', content: '', tool_calls: finalized },
+    { role: 'tool', content: '1 | const a = 1;' },
+  ]);
+  assert.equal((openAiNativeWire[0].tool_calls as Array<{ id: string }>)[0].id, 'call_real_99');
+  assert.equal(openAiNativeWire[1].role, 'tool');
+  assert.equal(openAiNativeWire[1].tool_call_id, 'call_real_99');
+
+  const openAiXmlFallbackWire = convertWireMessagesToOpenAi([
+    { role: 'assistant', content: '<tool_call><function=read_file><parameter=path>a.ts</parameter></function></tool_call>' },
+    { role: 'tool', content: '1 | const a = 1;' },
+  ]);
+  assert.equal(openAiXmlFallbackWire[1].role, 'user');
+  assert.match(String(openAiXmlFallbackWire[1].content), /<tool_result>/);
+
+  // 3. Path normalization strips ./ and ., list_files/find_files respect folder boundaries, write_file blocks ..
+  assert.equal(normalizeFilePath('./src/App.tsx'), 'src/App.tsx');
+  assert.equal(normalizeFilePath('.'), '');
+
+  const wsFiles: Record<string, WorkspaceFile> = {
+    'src/app.ts': { path: 'src/app.ts', language: 'typescript', content: 'export const a = 1;', updatedAt: 1, createdBy: 'user' },
+    'src-old/legacy.ts': { path: 'src-old/legacy.ts', language: 'typescript', content: 'export const old = 1;', updatedAt: 1, createdBy: 'user' },
+  };
+  const listed = await executeWorkspaceTool('list_files', { directory: './src' }, { files: wsFiles, onUpsertFile: () => {} });
+  assert.equal(listed.status, 'completed');
+  assert.match(listed.output, /src\/app\.ts/);
+  assert.doesNotMatch(listed.output, /src-old\/legacy\.ts/);
+
+  const readDotSlash = await executeWorkspaceTool('read_file', { path: './src/app.ts' }, { files: wsFiles, onUpsertFile: () => {} });
+  assert.equal(readDotSlash.status, 'completed');
+  assert.match(readDotSlash.output, /export const a = 1/);
+
+  const traversalWrite = await executeWorkspaceTool(
+    'write_file',
+    { path: '../escape.txt', content: 'nope' },
+    { files: wsFiles, onUpsertFile: () => {} }
+  );
+  assert.equal(traversalWrite.status, 'error');
+
+  // 4. runLiveOllamaAgentLoop syncs system prompt tool list 1:1 with activeTools (e.g. inside sub-agents/routines)
+  let capturedSystemPrompt = '';
+  let capturedToolNames: string[] = [];
+  await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:7b',
+    messages: [{ id: 'u1', role: 'user', content: 'Check files', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: wsFiles,
+    enableFindFiles: true,
+    allowSubAgents: false,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async ({ wireMessages, tools }) => {
+      capturedSystemPrompt = wireMessages[0]?.content || '';
+      capturedToolNames = ((tools || []) as Array<{ function: { name: string } }>).map((t) => t.function.name);
+      return { text: 'Checked.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+  assert.equal(capturedToolNames.includes('find_files'), true);
+  assert.equal(capturedToolNames.includes('compact_context'), false);
+  assert.equal(capturedToolNames.includes('routine_create'), false);
+  assert.equal(capturedToolNames.includes('write_skill'), false);
+  assert.match(capturedSystemPrompt, /\bfind_files\b/);
+  assert.doesNotMatch(capturedSystemPrompt, /\bcompact_context\b/);
+  assert.doesNotMatch(capturedSystemPrompt, /\broutine_create\b/);
+  assert.doesNotMatch(capturedSystemPrompt, /\bwrite_skill\b/);
+});
+
 
