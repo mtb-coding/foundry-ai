@@ -18,6 +18,7 @@ import {
   parseStandaloneMarkdownImages,
   type ParsedMarkdownImage,
 } from '../utils/markdownImages';
+import { isMarkdownHorizontalRule, parseMarkdownHeading } from '../utils/markdownBlocks';
 import { ProxiedWebImage } from './ProxiedWebImage';
 
 interface MarkdownRendererProps {
@@ -543,7 +544,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
 
                 flushImages(`${prefix}-${lIdx}`);
 
-                if (!/^#{1,3}\s/.test(trimmed)) {
+                const heading = parseMarkdownHeading(trimmed);
+                if (!heading) {
                   const table = tryParseMarkdownTable(lines, lIdx);
                   if (table) {
                     flushList(`${prefix}-${lIdx}`);
@@ -560,26 +562,53 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                   }
                 }
 
-                if (trimmed.startsWith('### ')) {
+                if (heading) {
+                  flushList(`${prefix}-${lIdx}`);
+                  const headingContent = renderInline(heading.text);
+                  if (heading.level === 1) {
+                    elements.push(
+                      <h1 key={lIdx} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
+                        {headingContent}
+                      </h1>
+                    );
+                  } else if (heading.level === 2) {
+                    elements.push(
+                      <h2 key={lIdx} className="text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
+                        {headingContent}
+                      </h2>
+                    );
+                  } else if (heading.level === 3) {
+                    elements.push(
+                      <h3 key={lIdx} className="text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5">
+                        {headingContent}
+                      </h3>
+                    );
+                  } else if (heading.level === 4) {
+                    elements.push(
+                      <h4 key={lIdx} className="text-[14.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 pt-1.5">
+                        {headingContent}
+                      </h4>
+                    );
+                  } else if (heading.level === 5) {
+                    elements.push(
+                      <h5 key={lIdx} className="text-[13.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1">
+                        {headingContent}
+                      </h5>
+                    );
+                  } else {
+                    elements.push(
+                      <h6 key={lIdx} className="text-[13px] font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 pt-1">
+                        {headingContent}
+                      </h6>
+                    );
+                  }
+                } else if (isMarkdownHorizontalRule(trimmed)) {
                   flushList(`${prefix}-${lIdx}`);
                   elements.push(
-                    <h3 key={lIdx} className="text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5">
-                      {renderInline(trimmed.slice(4))}
-                    </h3>
-                  );
-                } else if (trimmed.startsWith('## ')) {
-                  flushList(`${prefix}-${lIdx}`);
-                  elements.push(
-                    <h2 key={lIdx} className="text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
-                      {renderInline(trimmed.slice(3))}
-                    </h2>
-                  );
-                } else if (trimmed.startsWith('# ')) {
-                  flushList(`${prefix}-${lIdx}`);
-                  elements.push(
-                    <h1 key={lIdx} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
-                      {renderInline(trimmed.slice(2))}
-                    </h1>
+                    <hr
+                      key={lIdx}
+                      className="my-3 border-t border-zinc-200/80 dark:border-white/[0.08]"
+                    />
                   );
                 } else if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
                   listBuffer.push(trimmed.replace(/^([-*]|\d+\.)\s+/, ''));
