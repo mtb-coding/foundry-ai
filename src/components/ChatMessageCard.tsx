@@ -235,7 +235,10 @@ const RunningElapsedBadge: React.FC<{ startedAt?: number }> = ({ startedAt }) =>
   return <span className="text-zinc-400 tabular-nums">{elapsedSec}s</span>;
 };
 
-const StreamingToolOutputBox: React.FC<{ text: string }> = ({ text }) => {
+const StreamingToolOutputBox: React.FC<{ text: string; maximized?: boolean }> = ({
+  text,
+  maximized = false,
+}) => {
   const preRef = useRef<HTMLPreElement | null>(null);
   const pinnedRef = useRef(true);
 
@@ -256,7 +259,9 @@ const StreamingToolOutputBox: React.FC<{ text: string }> = ({ text }) => {
       ref={preRef}
       onScroll={handleScroll}
       data-testid="streaming-tool-output"
-      className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300 bg-zinc-50 dark:bg-[#0E0E11] border border-blue-500/20 rounded-lg p-2.5 max-h-36 overflow-auto whitespace-pre-wrap"
+      className={`text-[11px] font-mono text-zinc-700 dark:text-zinc-300 bg-zinc-50 dark:bg-[#0E0E11] border border-blue-500/20 rounded-lg p-2.5 overflow-auto whitespace-pre-wrap ${
+        maximized ? 'max-h-64' : 'max-h-36'
+      }`}
     >
       {text}
     </pre>
@@ -365,6 +370,7 @@ const ToolStepsPanel: React.FC<{
   onOpenArtifactById,
 }) => {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const [maximizedStepIds, setMaximizedStepIds] = useState<Record<string, boolean>>({});
   const [activeSubModal, setActiveSubModal] = useState<{
     stepId: string;
     subAgentId: string;
@@ -415,11 +421,19 @@ const ToolStepsPanel: React.FC<{
       step.name === 'read_skill' ||
       step.name === 'write_skill' ||
       step.name === 'delete_skill';
+    const isCodeWriteOrPatch =
+      step.name === 'write_artifact' ||
+      step.name === 'write_file' ||
+      step.name === 'patch_artifact' ||
+      step.name === 'patch_file';
+    const isStepMaximized = Boolean(maximizedStepIds[step.id]);
     const isRunning = step.status === 'running';
     const liveProgress =
       isRunning && typeof step.arguments?._liveProgress === 'string'
         ? step.arguments._liveProgress
         : '';
+    const canMaximizeCodeStream =
+      isCodeWriteOrPatch && isRunning && Boolean(step.streamingOutput);
     const isDuplicateSingleLineSteering =
       isUserSteering &&
       Boolean(step.output) &&
@@ -566,8 +580,39 @@ const ToolStepsPanel: React.FC<{
                 ? 'passed'
                 : isAutoVerify && step.status === 'error'
                 ? 'failed'
+                : isRunning && isCodeWriteOrPatch
+                ? step.name.startsWith('patch_')
+                  ? 'patching...'
+                  : 'writing...'
                 : step.status}
             </span>
+            {canMaximizeCodeStream && (
+              <button
+                type="button"
+                data-testid="toggle-tool-card-maximize-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMaximizedStepIds((prev) => ({
+                    ...prev,
+                    [step.id]: !prev[step.id],
+                  }));
+                }}
+                aria-label={isStepMaximized ? 'Minimize tool card' : 'Maximize tool card'}
+                aria-expanded={isStepMaximized}
+                title={
+                  isStepMaximized
+                    ? 'Minimize tool card'
+                    : 'Maximize tool card to stream code live'
+                }
+                className="inline-flex items-center justify-center w-5 h-5 rounded-md border border-zinc-200/80 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] text-zinc-500 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.09] cursor-pointer transition-colors"
+              >
+                {isStepMaximized ? (
+                  <Minimize2 className="w-3 h-3" />
+                ) : (
+                  <Maximize2 className="w-3 h-3" />
+                )}
+              </button>
+            )}
           </div>
         </div>
 
@@ -763,8 +808,11 @@ const ToolStepsPanel: React.FC<{
           </div>
         ) : null}
 
-        {isRunning && step.streamingOutput && (
-          <StreamingToolOutputBox text={step.streamingOutput} />
+        {isRunning && step.streamingOutput && (!isCodeWriteOrPatch || isStepMaximized) && (
+          <StreamingToolOutputBox
+            text={step.streamingOutput}
+            maximized={isStepMaximized}
+          />
         )}
 
         {hasRegularOutput && (
