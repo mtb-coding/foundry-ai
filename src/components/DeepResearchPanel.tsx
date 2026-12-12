@@ -4,8 +4,10 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   Compass,
   ExternalLink,
+  FileText,
   Globe,
   List,
   Loader2,
@@ -138,6 +140,9 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
   const [elapsedSec, setElapsedSec] = useState(0);
   const startedAtRef = useRef<number | null>(null);
   const streamScrollRef = useRef<HTMLDivElement | null>(null);
+  const autoFollowRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const wasStreamingRef = useRef(isStreaming);
 
   const timeline = useMemo(
     () =>
@@ -169,15 +174,43 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
     return () => window.clearInterval(timer);
   }, [isStreaming]);
 
-  // Smoothly auto-scroll right stream as new research events arrive while streaming
   useEffect(() => {
-    if (!isStreaming || collapsed || !streamScrollRef.current) return;
-    const el = streamScrollRef.current;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-    if (nearBottom) {
-      el.scrollTop = el.scrollHeight;
+    if (isStreaming && !wasStreamingRef.current) {
+      autoFollowRef.current = true;
     }
-  }, [timeline.events.length, liveThinking, isStreaming, collapsed]);
+  }, [isStreaming]);
+
+  const handleStreamScroll = () => {
+    if (programmaticScrollRef.current) return;
+    const el = streamScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    autoFollowRef.current = distanceFromBottom <= 48;
+  };
+
+  // Auto-scroll right stream reliably as reasoning, searches, or browse findings stream in
+  useEffect(() => {
+    const justFinishedStreaming = wasStreamingRef.current && !isStreaming;
+    wasStreamingRef.current = isStreaming;
+
+    if (collapsed || !streamScrollRef.current) return;
+    if (!isStreaming && !timeline.isActive && !justFinishedStreaming) return;
+    if (!autoFollowRef.current) return;
+
+    const el = streamScrollRef.current;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    const raf = window.requestAnimationFrame(() => {
+      if (streamScrollRef.current && autoFollowRef.current) {
+        streamScrollRef.current.scrollTop = streamScrollRef.current.scrollHeight;
+      }
+      programmaticScrollRef.current = false;
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      programmaticScrollRef.current = false;
+    };
+  }, [timeline, liveThinking, isStreaming, collapsed, tallMode]);
 
   const displayedDuration = useMemo(() => {
     if (isStreaming) {
@@ -213,6 +246,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
   }, [timeline.events]);
 
   const handleSelectPhase = (phaseId: string) => {
+    autoFollowRef.current = false;
     setSelectedPhaseId(phaseId);
     if (!streamScrollRef.current) return;
     const anchor = streamScrollRef.current.querySelector<HTMLElement>(
@@ -361,6 +395,18 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
       );
     }
 
+    const isTimeTool = evt.name === 'get_current_time';
+    const isFileTool =
+      evt.name === 'read_file' || evt.name === 'read_artifact' || evt.name === 'list_files' || evt.name === 'find_files';
+    const ToolIcon = isTimeTool ? Clock : isFileTool ? FileText : Terminal;
+    const displayLabel = isTimeTool
+      ? evt.status === 'running'
+        ? 'Checking current date & time...'
+        : 'Checked current date & time'
+      : evt.name === 'read_file' || evt.name === 'read_artifact'
+      ? `Reading ${evt.summary || 'file'}`
+      : evt.name;
+
     return (
       <div
         key={evt.id}
@@ -369,10 +415,14 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
         {evt.status === 'running' ? (
           <Loader2 className="w-3.5 h-3.5 text-cyan-500 animate-spin shrink-0" />
         ) : (
-          <Terminal className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+          <ToolIcon className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
         )}
-        <span className="font-mono text-zinc-700 dark:text-zinc-300">{evt.name}</span>
-        {evt.summary && <span className="truncate">{evt.summary}</span>}
+        <span className={isTimeTool ? 'text-zinc-600 dark:text-zinc-300' : 'font-mono text-zinc-700 dark:text-zinc-300'}>
+          {displayLabel}
+        </span>
+        {!isTimeTool && evt.name !== 'read_file' && evt.name !== 'read_artifact' && evt.summary && (
+          <span className="truncate">{evt.summary}</span>
+        )}
       </div>
     );
   };
@@ -405,13 +455,17 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
         </button>
       ) : (
         <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#141418] overflow-hidden">
-          <div className="flex flex-col md:flex-row">
+          <div
+            className={`flex flex-col md:flex-row transition-[height] duration-200 ${
+              tallMode ? 'md:h-[640px]' : 'md:h-[460px]'
+            }`}
+          >
             {/* Left Vertical Stepper Rail */}
             <aside
               aria-label="Research stages"
-              className="w-full md:w-[228px] shrink-0 border-b md:border-b-0 md:border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-100/60 dark:bg-[#111115] p-3.5 flex flex-col justify-between gap-3"
+              className="w-full md:w-[228px] md:h-full shrink-0 border-b md:border-b-0 md:border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-100/60 dark:bg-[#111115] p-3.5 flex flex-col justify-between gap-3"
             >
-              <div className="space-y-3.5">
+              <div className="space-y-3.5 min-h-0 md:overflow-y-auto pr-0.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
                     <Compass className="w-4 h-4 text-cyan-600 dark:text-cyan-400 mt-0.5 shrink-0" />
@@ -469,7 +523,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
                 </ol>
               </div>
 
-              <div className="flex items-center gap-1 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06]">
+              <div className="flex items-center gap-1 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] shrink-0">
                 <button
                   type="button"
                   data-testid="deep-research-height-toggle"
@@ -496,9 +550,10 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
             {/* Right Research Stream */}
             <div
               ref={streamScrollRef}
+              onScroll={handleStreamScroll}
               data-testid="deep-research-stream"
-              className={`flex-1 min-w-0 overflow-y-auto px-4 py-3.5 space-y-4 transition-[max-height] duration-200 ${
-                tallMode ? 'max-h-[600px]' : 'max-h-[340px]'
+              className={`flex-1 min-w-0 overflow-y-auto px-4 py-4 space-y-4 transition-[height] duration-200 ${
+                tallMode ? 'h-[520px] md:h-full' : 'h-[380px] md:h-full'
               }`}
             >
               {timeline.phases.map((phase) => {

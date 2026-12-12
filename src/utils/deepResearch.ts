@@ -16,27 +16,23 @@ export function resolveDeepResearchMaxSteps(baseMaxSteps: number): number {
  */
 export function buildDeepResearchDirective(options: {
   webToolsEnabled: boolean;
-  subAgentsEnabled: boolean;
+  subAgentsEnabled?: boolean;
 }): string {
-  const { webToolsEnabled, subAgentsEnabled } = options;
+  const { webToolsEnabled } = options;
 
   if (!webToolsEnabled) {
     return `<deep_research_mode>
 Deep Research Mode is ACTIVE, but live Web Search tools are currently disabled in Settings.
-1. Thoroughly inspect all available workspace files, artifacts, and persistent memories to gather evidence from multiple angles.
+1. Thoroughly inspect all available workspace files, artifacts, and persistent memories yourself in a focused multi-turn loop (do NOT spawn sub-agents).
 2. Clearly note that live web search is disabled (and that enabling Web Search in Settings unlocks live multi-source web verification).
 3. Produce a structured, well-organized synthesis with concrete citations to the files/memories you examined and highlight any open gaps.
 </deep_research_mode>`;
   }
 
-  const parallelHint = subAgentsEnabled
-    ? 'Use spawn_subagents (2-3 parallel readonly research sub-agents covering distinct angles) or batched web_search calls to gather evidence efficiently.'
-    : 'Issue 2-4 focused web_search calls covering distinct angles of the question.';
-
   return `<deep_research_mode>
-Deep Research Mode is ACTIVE. Conduct thorough, multi-step research and reasoning before writing your final report:
-1. Decompose & Narrate Milestones: Break the question into 2-3 distinct research angles. Before each tool round, state a short bold milestone heading (e.g., **Assessing user intent**, **Comparing architecture benchmarks**, **Cross-checking recent releases**) and 1-2 brief reasoning bullets explaining what you learned and what you are checking next. Call get_current_time first if recency or dates matter.
-2. Parallel Gather: ${parallelHint} For recent developments, pass topic="news" and recency ("day"/"week"/"month").
+Deep Research Mode is ACTIVE. Conduct thorough, multi-step research and reasoning directly in a single-agent multi-turn loop before writing your final report (do NOT spawn sub-agents — handle all searches and page reads yourself to keep compute efficient):
+1. Decompose & Narrate Milestones: Break the question into 2-3 research angles scaled to the complexity of the task. Before each tool round, state a short bold milestone heading (e.g., **Assessing user intent**, **Comparing primary benchmarks**, **Cross-checking recent updates**) and 1-2 brief reasoning bullets explaining what you learned and what you are checking next. Call get_current_time first if recency or dates matter.
+2. Focused Search Rounds: Issue 1-3 targeted web_search calls per round covering distinct angles. For recent developments, pass topic="news" and recency ("day"/"week"/"month").
 3. Read Primary Sources: Use fetch_url on the most authoritative, primary sources (official docs, papers, primary announcements, benchmarks) rather than relying only on short search snippets.
 4. Verify & Cross-Check: Corroborate key facts, dates, and numbers across at least 2 independent sources; note conflicting evidence or uncertainty honestly.
 5. Synthesize Cited Report: Deliver a clear, well-structured report with:

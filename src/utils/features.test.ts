@@ -1509,6 +1509,8 @@ test('Feature #4: Deep Research Mode injects turn directive without altering sta
   let capturedSystemStandard = '';
   let capturedSystemResearch = '';
   let capturedResearchContext = '';
+  let standardTools: string[] = [];
+  let researchTools: string[] = [];
 
   const runCapture = async (deepResearchMode: boolean) => {
     let seenTurns = 0;
@@ -1539,14 +1541,19 @@ test('Feature #4: Deep Research Mode injects turn directive without altering sta
           charCount: 21,
         }),
       },
-      streamTurn: async ({ wireMessages }) => {
+      streamTurn: async ({ wireMessages, tools }) => {
         seenTurns += 1;
         if (seenTurns === 1) {
+          const names = (tools || []).map((t) =>
+            (t as { function?: { name?: string } })?.function?.name || ''
+          );
           if (deepResearchMode) {
             capturedSystemResearch = wireMessages[0]?.content || '';
             capturedResearchContext = wireMessages[1]?.content || '';
+            researchTools = names;
           } else {
             capturedSystemStandard = wireMessages[0]?.content || '';
+            standardTools = names;
           }
         }
         if (deepResearchMode && seenTurns <= 6) {
@@ -1566,6 +1573,8 @@ test('Feature #4: Deep Research Mode injects turn directive without altering sta
   const resResearch = await runCapture(true);
 
   assert.equal(capturedSystemResearch, capturedSystemStandard);
+  assert.equal(standardTools.includes('spawn_subagents'), true);
+  assert.equal(researchTools.includes('spawn_subagents'), false);
   assert.match(capturedResearchContext, /<deep_research_mode>/);
   assert.match(capturedResearchContext, /web_search/);
   assert.match(capturedResearchContext, /fetch_url/);

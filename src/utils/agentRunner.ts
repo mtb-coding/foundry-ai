@@ -3010,7 +3010,7 @@ export async function runLiveOllamaAgentLoop(params: {
     }
 
     const activeTools = filterActiveAgentTools({
-      allowSubAgents,
+      allowSubAgents: allowSubAgents && !deepResearchMode,
       allowAskUser: Boolean(requestUserClarification),
       workspaceAccessDisabled,
       workspaceReadOnly: effectiveReadOnly,

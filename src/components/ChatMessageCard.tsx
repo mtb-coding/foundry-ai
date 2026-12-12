@@ -2110,7 +2110,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       </div>
       </div>
 
-      {currentSteps.length > 0 && (
+      {!message.deepResearchMode && currentSteps.length > 0 && (
         <ToolStepsPanel
           steps={currentSteps}
           theme={theme}

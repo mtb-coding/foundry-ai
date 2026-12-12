@@ -127,3 +127,28 @@ DuckDB executes vectorized columnar queries directly over Parquet and Arrow with
   assert.equal(model.events.filter((e) => e.kind === 'browse').length, 1);
   assert.equal(model.events.filter((e) => e.kind === 'reasoning').length, 2);
 });
+
+test('buildDeepResearchTimeline merges active liveThinking into in-progress steps without duplicating phases', () => {
+  const steps: AgentToolStep[] = [
+    {
+      id: 'live-1',
+      name: 'web_search',
+      arguments: { query: 'how to boil eggs efficiently' },
+      status: 'running',
+    },
+  ];
+  const model = buildDeepResearchTimeline({
+    rounds: [],
+    steps,
+    liveThinking: '**Assessing egg boiling methods**\n- Comparing cold-start vs boiling-water start.\n- Checking energy usage.',
+    isThinkingNow: false,
+    isStreaming: true,
+    hasFinalContent: false,
+  });
+
+  assert.equal(model.phases.length, 1);
+  assert.equal(model.phases[0].title, 'Assessing egg boiling methods');
+  assert.equal(model.phases[0].status, 'active');
+  assert.equal(model.events.filter((e) => e.kind === 'reasoning').length, 1);
+  assert.equal(model.events.filter((e) => e.kind === 'search').length, 1);
+});

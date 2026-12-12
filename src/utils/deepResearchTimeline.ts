@@ -258,19 +258,19 @@ export function extractReasoningSummary(text: string): {
       .trim();
     if (!cleaned) continue;
 
-    if (bullets.length < 3) {
-      bullets.push(cleaned.length > 240 ? `${cleaned.slice(0, 237).trimEnd()}…` : cleaned);
+    if (bullets.length < 6) {
+      bullets.push(cleaned.length > 260 ? `${cleaned.slice(0, 257).trimEnd()}…` : cleaned);
     }
   }
 
-  // Fallback if everything was one paragraph: split into up to 2 clean sentences
+  // Fallback if everything was one paragraph: split into up to 5 clean sentences
   if (bullets.length === 0 && raw) {
     const sentences = raw
       .replace(/\s+/g, ' ')
       .split(/(?<=[.!?])\s+/)
       .filter((s) => s.trim().length > 6);
-    for (const s of sentences.slice(0, 2)) {
-      bullets.push(s.length > 240 ? `${s.slice(0, 237).trimEnd()}…` : s);
+    for (const s of sentences.slice(0, 5)) {
+      bullets.push(s.length > 260 ? `${s.slice(0, 257).trimEnd()}…` : s);
     }
   }
 
@@ -386,6 +386,13 @@ export function buildDeepResearchTimeline(params: {
   }
 
   const remainingSteps = steps.filter((s) => !accountedIds.has(s.id));
+  const lastRoundThinking =
+    buckets.length > 0 ? (buckets[buckets.length - 1].thinking || '').trim() : '';
+  const activeTrailingThinking =
+    isStreaming && liveThinking && liveThinking.trim() && liveThinking.trim() !== lastRoundThinking
+      ? liveThinking
+      : undefined;
+
   if (remainingSteps.length > 0) {
     if (buckets.length === 0) {
       // Group consecutive steps of the same kind (e.g., batched searches together, then fetches together)
@@ -406,8 +413,14 @@ export function buildDeepResearchTimeline(params: {
       if (currentGroup.length > 0) {
         buckets.push({ steps: currentGroup });
       }
+      if (buckets.length > 0 && activeTrailingThinking) {
+        buckets[buckets.length - 1].thinking = activeTrailingThinking;
+      }
     } else {
-      buckets.push({ steps: remainingSteps });
+      buckets.push({
+        ...(activeTrailingThinking ? { thinking: activeTrailingThinking } : {}),
+        steps: remainingSteps,
+      });
     }
   }
 
@@ -568,8 +581,12 @@ export function buildDeepResearchTimeline(params: {
       });
     });
 
-    // If live thinking is currently streaming for the next synthesis/round after existing buckets
-    if (isStreaming && (isThinkingNow || (liveThinking && liveThinking.trim() && !hasFinalContent))) {
+    // If live thinking is currently streaming for the next synthesis/round (before its tools start)
+    if (
+      remainingSteps.length === 0 &&
+      isStreaming &&
+      (isThinkingNow || (liveThinking && liveThinking.trim() && !hasFinalContent))
+    ) {
       const synthSummary = extractReasoningSummary(liveThinking || '');
       const phaseId = 'phase-live-thinking';
       if (synthSummary.bullets.length > 0) {
