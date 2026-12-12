@@ -17,8 +17,11 @@ import type {
   SkillEntry,
   StreamInterruption,
   SubAgentRunSummary,
+  ToolApprovalRule,
   WorkspaceFile,
 } from '../types/harness';
+import { evaluateApprovalRules, extractApprovalTarget } from './approvalRules';
+import { resolveDeepResearchMaxSteps } from './deepResearch';
 import {
   cleanupGitWorktreeApi,
   closeTerminalApi,
@@ -2776,6 +2779,7 @@ export async function runLiveOllamaAgentLoop(params: {
   enableFindFiles?: boolean;
   disableRunCommand?: boolean;
   planMode?: boolean;
+  deepResearchMode?: boolean;
   allowSubAgents?: boolean;
   ragContextBlock?: string;
   promptOptions?: HarnessPromptOptions;
@@ -2799,6 +2803,8 @@ export async function runLiveOllamaAgentLoop(params: {
   requestPatchApproval?: (targetLabel: string, stepId: string) => Promise<boolean>;
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string, stepId: string) => Promise<boolean>;
+  /** Returns active session + persistent approval rules (evaluated dynamically before each gated call). */
+  getApprovalRules?: () => readonly ToolApprovalRule[];
   requestUserClarification?: (request: AskUserRequest) => Promise<AskUserAnswerMap | null>;
   mcpServers?: readonly McpServerConfig[];
   mcpTools?: readonly McpToolDescriptor[];
@@ -2833,6 +2839,7 @@ export async function runLiveOllamaAgentLoop(params: {
     enableFindFiles = false,
     disableRunCommand = false,
     planMode = false,
+    deepResearchMode = false,
     allowSubAgents = true,
     ragContextBlock,
     promptOptions,
@@ -2846,6 +2853,7 @@ export async function runLiveOllamaAgentLoop(params: {
     requestPatchApproval,
     requestCommandApproval,
     requestDeleteApproval,
+    getApprovalRules,
     requestUserClarification,
     mcpServers = [],
     mcpTools = [],
@@ -2889,7 +2897,10 @@ export async function runLiveOllamaAgentLoop(params: {
   for (const s of mcpServers) {
     mcpServerById.set(s.id, s);
   }
-  const baseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
+  const rawBaseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
+  const baseMaxSteps = deepResearchMode
+    ? resolveDeepResearchMaxSteps(rawBaseMaxSteps)
+    : rawBaseMaxSteps;
   const autoVerifyCommand = (settings.autoVerifyCommand || 'auto').trim() || 'auto';
   const autoVerifyActive =
     Boolean(settings.autoVerifyEnabled) &&
@@ -2901,6 +2912,12 @@ export async function runLiveOllamaAgentLoop(params: {
   const maxSteps = autoVerifyActive
     ? Math.min(14, baseMaxSteps + autoVerifyMaxRetries)
     : baseMaxSteps;
+  const evaluateToolApproval = (toolName: string, toolArgs: Record<string, unknown>) => {
+    const targetInfo = extractApprovalTarget(toolName, toolArgs);
+    if (!targetInfo) return { decision: 'ask' as const };
+    const rules = getApprovalRules ? getApprovalRules() : settings.approvalRules || [];
+    return evaluateApprovalRules(rules, targetInfo.tool, targetInfo.target);
+  };
   let activePromptOptions: HarnessPromptOptions | undefined = {
     ...(promptOptions || {}),
     visionSupported: hasVisionCapability,
@@ -2919,6 +2936,7 @@ export async function runLiveOllamaAgentLoop(params: {
     memoryEnabled: Boolean(memoryActions),
     webToolsEnabled: Boolean(webActions),
     ...(planMode ? { planMode: true } : {}),
+    ...(deepResearchMode ? { deepResearchMode: true } : {}),
   };
   let activeCompactedCount = compactedMessageCount || 0;
   let wireMessages: OllamaWireMessage[] = buildOllamaMessagesPayload(
@@ -3184,8 +3202,13 @@ export async function runLiveOllamaAgentLoop(params: {
         verifyAttempts += 1;
         const maxAttempts = autoVerifyMaxRetries + 1;
         const verifyStepId = `verify-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const verifyRuleEval =
+          verifyPlan.mode === 'command'
+            ? evaluateToolApproval('auto_verify', { command: verifyPlan.command })
+            : { decision: 'ask' as const };
         const needsShellApproval =
           verifyPlan.mode === 'command' &&
+          verifyRuleEval.decision === 'ask' &&
           Boolean(settings.requireCommandApproval) &&
           typeof requestCommandApproval === 'function';
         const verifyStep: AgentToolStep = {
@@ -3196,7 +3219,12 @@ export async function runLiveOllamaAgentLoop(params: {
             attempt: verifyAttempts,
             maxAttempts,
           },
-          status: needsShellApproval ? 'awaiting_approval' : 'running',
+          status:
+            verifyRuleEval.decision === 'deny'
+              ? 'rejected'
+              : needsShellApproval
+              ? 'awaiting_approval'
+              : 'running',
         };
         steps.push(verifyStep);
         onUpdate(
@@ -3208,7 +3236,18 @@ export async function runLiveOllamaAgentLoop(params: {
         );
 
         let verifyRejected = false;
-        if (needsShellApproval && requestCommandApproval) {
+        if (verifyRuleEval.decision === 'deny') {
+          verifyRejected = true;
+          verifyStep.status = 'rejected';
+          verifyStep.output = `Auto-verify command blocked by approval rule (${verifyRuleEval.matchedRule?.pattern || 'deny'}).`;
+          onUpdate(
+            turnResult.text,
+            [...steps],
+            lastStats,
+            { thinking: lastThinking || undefined, isThinking: false },
+            [...rounds]
+          );
+        } else if (needsShellApproval && requestCommandApproval) {
           const approved = await requestCommandApproval(verifyPlan.command, verifyStepId);
           if (!approved) {
             verifyRejected = true;
@@ -3592,24 +3631,36 @@ export async function runLiveOllamaAgentLoop(params: {
       for (const call of batch.calls) {
         const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${Math.random().toString(36).slice(2, 6)}`;
         const mcpToolDesc = mcpToolByName.get(call.name);
-        const needsMcpApproval = Boolean(mcpToolDesc && !mcpToolDesc.autoApprove && requestCommandApproval);
+        const initialRuleEval = evaluateToolApproval(call.name, call.arguments);
+        const needsMcpApproval = Boolean(
+          mcpToolDesc &&
+            !mcpToolDesc.autoApprove &&
+            initialRuleEval.decision === 'ask' &&
+            requestCommandApproval
+        );
         const step: AgentToolStep = {
           id: stepId,
           name: call.name,
           arguments: call.arguments,
           status:
-            ((call.name === 'run_command' ||
-              call.name === 'start_terminal' ||
-              (call.name === 'terminal' && String(call.arguments?.action || '') === 'start') ||
-              call.name === 'inspect_browser') &&
-              settings.requireCommandApproval &&
-              Boolean(requestCommandApproval)) ||
-            (call.name === 'delete_file' && settings.requireDeleteApproval && Boolean(requestDeleteApproval)) ||
-            ((call.name === 'patch_file' || call.name === 'patch_artifact') &&
-              settings.requirePatchApproval &&
-              Boolean(requestPatchApproval)) ||
-            needsMcpApproval ||
-            (call.name === 'ask_user' && Boolean(requestUserClarification))
+            initialRuleEval.decision === 'deny'
+              ? 'rejected'
+              : initialRuleEval.decision === 'allow'
+              ? 'running'
+              : ((call.name === 'run_command' ||
+                  call.name === 'start_terminal' ||
+                  (call.name === 'terminal' && String(call.arguments?.action || '') === 'start') ||
+                  call.name === 'inspect_browser') &&
+                  settings.requireCommandApproval &&
+                  Boolean(requestCommandApproval)) ||
+                (call.name === 'delete_file' &&
+                  settings.requireDeleteApproval &&
+                  Boolean(requestDeleteApproval)) ||
+                ((call.name === 'patch_file' || call.name === 'patch_artifact') &&
+                  settings.requirePatchApproval &&
+                  Boolean(requestPatchApproval)) ||
+                needsMcpApproval ||
+                (call.name === 'ask_user' && Boolean(requestUserClarification))
               ? 'awaiting_approval'
               : 'running',
         };
@@ -3652,6 +3703,24 @@ export async function runLiveOllamaAgentLoop(params: {
 
         const resolvedArgs = validation.coercedArgs || call.arguments;
         step.arguments = resolvedArgs;
+
+        // 1a-0. Fine-grained allow/deny approval rules check (re-evaluated with coerced args & live session rules)
+        const ruleEval = evaluateToolApproval(call.name, resolvedArgs);
+        if (ruleEval.decision === 'deny') {
+          const ruleLabel = ruleEval.matchedRule?.pattern || 'deny rule';
+          step.status = 'rejected';
+          step.output = `Blocked by approval rule (${ruleLabel}).`;
+          step.durationMs = Math.round(performance.now() - started);
+          loopGuard.recordResult(call.name, resolvedArgs, 'rejected');
+          emitStepUpdate();
+          wireMessages.push({
+            role: 'tool',
+            tool_name: call.name,
+            ...(call.id ? { tool_call_id: call.id } : {}),
+            content: step.output,
+          });
+          continue;
+        }
 
         // 1a. Stuck-loop & duplicate call guard
         const guardDecision = loopGuard.checkBeforeExecution(
@@ -3745,7 +3814,7 @@ export async function runLiveOllamaAgentLoop(params: {
             });
             continue;
           }
-          if (needsMcpApproval && requestCommandApproval) {
+          if (needsMcpApproval && ruleEval.decision === 'ask' && requestCommandApproval) {
             step.status = 'awaiting_approval';
             emitStepUpdate();
             const approved = await requestCommandApproval(
@@ -4084,6 +4153,7 @@ export async function runLiveOllamaAgentLoop(params: {
               : undefined,
           requestPatchApproval:
             (call.name === 'patch_file' || call.name === 'patch_artifact') &&
+            ruleEval.decision === 'ask' &&
             settings.requirePatchApproval &&
             requestPatchApproval
               ? wrapApproval((targetLabel) => requestPatchApproval(targetLabel, stepId))
@@ -4093,12 +4163,16 @@ export async function runLiveOllamaAgentLoop(params: {
               call.name === 'start_terminal' ||
               (call.name === 'terminal' && String(resolvedArgs?.action || '') === 'start') ||
               call.name === 'inspect_browser') &&
+            ruleEval.decision === 'ask' &&
             settings.requireCommandApproval &&
             requestCommandApproval
               ? wrapApproval((cmd) => requestCommandApproval(cmd, stepId))
               : undefined,
           requestDeleteApproval:
-            call.name === 'delete_file' && settings.requireDeleteApproval && requestDeleteApproval
+            call.name === 'delete_file' &&
+            ruleEval.decision === 'ask' &&
+            settings.requireDeleteApproval &&
+            requestDeleteApproval
               ? wrapApproval((filePath) => requestDeleteApproval(filePath, stepId))
               : undefined,
           semanticSearch,

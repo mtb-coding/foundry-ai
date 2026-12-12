@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ClipboardList,
   Code2,
+  Compass,
   Copy,
   CornerDownRight,
   Database,
@@ -33,6 +34,7 @@ import {
   Quote,
   RefreshCw,
   RotateCcw,
+  ShieldBan,
   ShieldCheck,
   Sparkles,
   StopCircle,
@@ -52,7 +54,9 @@ import type {
   ParsedPatchOp,
   ParsedPlan,
   SubAgentRunSummary,
+  ToolApprovalRule,
 } from '../types/harness';
+import { extractApprovalTarget } from '../utils/approvalRules';
 import { formatCostUsd } from '../utils/costAndCaching';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { normalizeQuotedText } from '../utils/messageQuotes';
@@ -78,6 +82,7 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import { SubAgentModal } from './SubAgentModal';
 import { AskUserCard } from './AskUserCard';
+import { DeepResearchPanel } from './DeepResearchPanel';
 
 interface ChatMessageCardProps {
   message: ChatMessage;
@@ -98,7 +103,11 @@ interface ChatMessageCardProps {
   onFixPatchFailure?: (patch: ParsedPatchOp, errorDetail: string) => void;
   onRevertFile?: (path: string) => void;
   onRevertArtifactPatch?: (artifactId: string) => void;
-  onApproveCommand?: (stepId: string, approved: boolean) => void;
+  onApproveCommand?: (
+    stepId: string,
+    approved: boolean,
+    ruleToSave?: Omit<ToolApprovalRule, 'id' | 'createdAt'>
+  ) => void;
   onAnswerClarification?: (stepId: string, answers: AskUserAnswerMap | null) => void;
   onApprovePlan?: (messageId: string, planId: string, editedPlan: string, planTitle: string) => void;
   onRequestPlanChanges?: (messageId: string, planTitle: string) => void;
@@ -309,7 +318,11 @@ const ToolStepsPanel: React.FC<{
   steps: AgentToolStep[];
   theme?: 'dark' | 'light';
   isStreaming?: boolean;
-  onApproveCommand?: (stepId: string, approved: boolean) => void;
+  onApproveCommand?: (
+    stepId: string,
+    approved: boolean,
+    ruleToSave?: Omit<ToolApprovalRule, 'id' | 'createdAt'>
+  ) => void;
   onAnswerClarification?: (stepId: string, answers: AskUserAnswerMap | null) => void;
   onOpenFilePath?: (path: string) => void;
 }> = ({
@@ -562,45 +575,124 @@ const ToolStepsPanel: React.FC<{
             />
           </div>
         ) : step.status === 'awaiting_approval' && onApproveCommand && isStreaming ? (
-          <div className="relative z-10 flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06]">
-            <span className="text-[11px] text-amber-600 dark:text-amber-300">
-              {step.name === 'delete_file'
+          (() => {
+            const approvalTarget = extractApprovalTarget(step.name, step.arguments || {});
+            const onceLabel =
+              step.name === 'delete_file'
+                ? 'Delete Once'
+                : step.name === 'patch_file' || step.name === 'patch_artifact'
+                ? 'Apply Once'
+                : step.name === 'inspect_browser'
+                ? 'Inspect Once'
+                : step.name.startsWith('mcp__')
+                ? 'Allow Once'
+                : 'Run Once';
+            const promptCopy =
+              step.name === 'delete_file'
                 ? 'Allow agent to delete this file?'
                 : step.name === 'patch_artifact'
                 ? 'Allow agent to apply this surgical artifact patch?'
                 : step.name === 'patch_file'
                 ? 'Allow agent to apply this surgical file patch?'
+                : step.name === 'inspect_browser'
+                ? 'Allow agent to inspect this browser URL?'
                 : step.name.startsWith('mcp__')
                 ? 'Allow agent to run this external MCP tool?'
-                : 'Allow agent to execute this shell command?'}
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                data-testid="reject-command-btn"
-                onClick={() => onApproveCommand(step.id, false)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
-              >
-                <X className="w-3 h-3" />
-                Reject
-              </button>
-              <button
-                type="button"
-                data-testid="approve-command-btn"
-                onClick={() => onApproveCommand(step.id, true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer transition-colors"
-              >
-                <Play className="w-3 h-3" />
-                {step.name === 'delete_file'
-                  ? 'Delete File'
-                  : step.name === 'patch_file' || step.name === 'patch_artifact'
-                  ? 'Apply Patch'
-                  : step.name.startsWith('mcp__')
-                  ? 'Allow Tool'
-                  : 'Run Command'}
-              </button>
-            </div>
-          </div>
+                : 'Allow agent to execute this shell command?';
+            const shortPattern =
+              approvalTarget && approvalTarget.suggestedPattern.length > 28
+                ? `${approvalTarget.suggestedPattern.slice(0, 26)}…`
+                : approvalTarget?.suggestedPattern;
+
+            return (
+              <div className="relative z-10 space-y-2 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-amber-600 dark:text-amber-300">
+                    {promptCopy}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="reject-command-btn"
+                      onClick={() => onApproveCommand(step.id, false)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                      Reject
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="approve-command-btn"
+                      onClick={() => onApproveCommand(step.id, true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 cursor-pointer transition-colors"
+                    >
+                      <Play className="w-3 h-3" />
+                      {onceLabel}
+                    </button>
+                  </div>
+                </div>
+                {approvalTarget && (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-zinc-200/50 dark:border-white/[0.04]">
+                    <span className="text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[240px]">
+                      Rule: {approvalTarget.suggestedPattern}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="allow-session-rule-btn"
+                        title={`Allow "${approvalTarget.suggestedPattern}" for the rest of this session`}
+                        onClick={() =>
+                          onApproveCommand(step.id, true, {
+                            tool: approvalTarget.tool,
+                            pattern: approvalTarget.suggestedPattern,
+                            action: 'allow',
+                            scope: 'session',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer transition-colors"
+                      >
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        <span>Allow &ldquo;{shortPattern}&rdquo; (session)</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="allow-persistent-rule-btn"
+                        title={`Always allow "${approvalTarget.suggestedPattern}" across sessions`}
+                        onClick={() =>
+                          onApproveCommand(step.id, true, {
+                            tool: approvalTarget.tool,
+                            pattern: approvalTarget.suggestedPattern,
+                            action: 'allow',
+                            scope: 'persistent',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
+                      >
+                        Always Allow
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="deny-rule-btn"
+                        title={`Always deny "${approvalTarget.suggestedPattern}"`}
+                        onClick={() =>
+                          onApproveCommand(step.id, false, {
+                            tool: approvalTarget.tool,
+                            pattern: approvalTarget.suggestedPattern,
+                            action: 'deny',
+                            scope: 'persistent',
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-red-500/25 bg-red-500/8 text-red-700 dark:text-red-300 hover:bg-red-500/15 cursor-pointer transition-colors"
+                      >
+                        <ShieldBan className="w-3 h-3 shrink-0" />
+                        Always Deny
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()
         ) : step.status === 'awaiting_approval' && !isStreaming ? (
           <div className="pt-1.5 border-t border-zinc-200/70 dark:border-white/[0.06] text-[11px] text-zinc-500 dark:text-zinc-400">
             Confirmation expired (generation is no longer active).
@@ -1292,6 +1384,18 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             </span>
           </>
         )}
+        {message.deepResearchMode && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              data-testid="deep-research-badge"
+              className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-300 font-medium"
+            >
+              <Compass className="w-3 h-3" />
+              Deep Research
+            </span>
+          </>
+        )}
         {!isStreaming && message.stats && !message.stats.tokPerSec && (
           <>
             <span aria-hidden="true">·</span>
@@ -1396,7 +1500,38 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         </div>
       )}
 
-      {!rounds && allSteps.length > 0 && (
+      {(() => {
+        const showDeepResearchPanel = Boolean(
+          message.deepResearchMode &&
+            (allSteps.length > 0 || (rounds && rounds.length > 0) || Boolean(thinkingText) || isStreaming)
+        );
+        const pendingApprovalSteps = allSteps.filter((s) => s.status === 'awaiting_approval');
+        if (!showDeepResearchPanel) return null;
+        return (
+          <>
+            <DeepResearchPanel
+              rounds={rounds}
+              steps={allSteps}
+              liveThinking={thinkingText || undefined}
+              isThinkingNow={isThinkingNow}
+              isStreaming={isStreaming}
+              hasFinalContent={Boolean(message.content.trim())}
+            />
+            {pendingApprovalSteps.length > 0 && (
+              <ToolStepsPanel
+                steps={pendingApprovalSteps}
+                theme={theme}
+                isStreaming={isStreaming}
+                onApproveCommand={onApproveCommand}
+                onAnswerClarification={onAnswerClarification}
+                onOpenFilePath={onOpenFilePath}
+              />
+            )}
+          </>
+        );
+      })()}
+
+      {!message.deepResearchMode && !rounds && allSteps.length > 0 && (
         <ToolStepsPanel
           steps={allSteps}
           theme={theme}
@@ -1428,32 +1563,35 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           </button>
         )}
 
-      {(rounds || []).map((round, i) => {
-        const roundParsed = parseAssistantResponse(round.text, { isFinal: true });
-        const roundThinking = joinThinking(round.thinking, roundParsed.thinking);
-        const roundSteps = allSteps.filter((step) => round.stepIds.includes(step.id));
-        return (
-          <div key={i} className="space-y-3">
-            {roundThinking && <ThinkingPanel text={roundThinking} />}
-            {roundParsed.segments.map((seg, j) =>
-              seg.kind === 'text' ? (
-                <MarkdownRenderer key={j} text={seg.text} theme={theme} />
-              ) : null
-            )}
-            {roundSteps.length > 0 && (
-              <ToolStepsPanel
-                steps={roundSteps}
-                theme={theme}
-                onApproveCommand={onApproveCommand}
-                onAnswerClarification={onAnswerClarification}
-                onOpenFilePath={onOpenFilePath}
-              />
-            )}
-          </div>
-        );
-      })}
+      {!message.deepResearchMode &&
+        (rounds || []).map((round, i) => {
+          const roundParsed = parseAssistantResponse(round.text, { isFinal: true });
+          const roundThinking = joinThinking(round.thinking, roundParsed.thinking);
+          const roundSteps = allSteps.filter((step) => round.stepIds.includes(step.id));
+          return (
+            <div key={i} className="space-y-3">
+              {roundThinking && <ThinkingPanel text={roundThinking} />}
+              {roundParsed.segments.map((seg, j) =>
+                seg.kind === 'text' ? (
+                  <MarkdownRenderer key={j} text={seg.text} theme={theme} />
+                ) : null
+              )}
+              {roundSteps.length > 0 && (
+                <ToolStepsPanel
+                  steps={roundSteps}
+                  theme={theme}
+                  onApproveCommand={onApproveCommand}
+                  onAnswerClarification={onAnswerClarification}
+                  onOpenFilePath={onOpenFilePath}
+                />
+              )}
+            </div>
+          );
+        })}
 
-      {thinkingText && <ThinkingPanel text={thinkingText} live={isThinkingNow} />}
+      {!message.deepResearchMode && thinkingText && (
+        <ThinkingPanel text={thinkingText} live={isThinkingNow} />
+      )}
 
 
       {message.error && !message.interruption && (

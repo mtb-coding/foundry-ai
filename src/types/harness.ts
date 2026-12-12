@@ -265,6 +265,8 @@ export interface ChatMessage {
   sources?: MessageSource[];
   /** True when this assistant turn was produced in read-only Plan Mode. */
   planMode?: boolean;
+  /** True when this assistant turn was produced in Deep Research Mode. */
+  deepResearchMode?: boolean;
   /** User-edited plan content and approval state keyed by plan id. */
   planStates?: Record<string, { content: string; status: 'draft' | 'approved' | 'executed' }>;
 }
@@ -470,6 +472,8 @@ export interface InferenceSettings {
   autoApprovePatches?: boolean;
   requireCommandApproval: boolean;
   requireDeleteApproval: boolean;
+  /** Persistent allow/deny pattern rules evaluated before prompting for tool approval. */
+  approvalRules?: ToolApprovalRule[];
   autoVerifyEnabled: boolean;
   autoVerifyCommand: string;
   autoVerifyMaxRetries: number;
@@ -527,6 +531,19 @@ export type RoutineCadence = 'hourly' | 'daily' | 'weekly';
 export type RoutineOfflinePolicy = 'queue' | 'skip';
 
 export type RoutineWorkspaceScope = 'none' | 'session' | 'all_readonly';
+
+export type ApprovalRuleTool = 'command' | 'patch' | 'delete' | 'mcp' | 'browser';
+export type ApprovalRuleAction = 'allow' | 'deny';
+export type ApprovalRuleScope = 'session' | 'persistent';
+
+export interface ToolApprovalRule {
+  id: string;
+  tool: ApprovalRuleTool;
+  pattern: string;
+  action: ApprovalRuleAction;
+  scope: ApprovalRuleScope;
+  createdAt: number;
+}
 
 export interface Routine {
   id: string;

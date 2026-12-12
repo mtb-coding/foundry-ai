@@ -1407,5 +1407,171 @@ test('Audit #13: ask_user normalizes questions, pauses agent loop for answers, a
   assert.deepEqual(askStep?.askUserAnswers, { db: 'SQLite' });
 });
 
+test('Feature #3: fine-grained approval rules auto-allow, enforce deny-over-allow, block shell chaining, and apply mid-turn', async () => {
+  const dynamicRules: Array<{
+    id: string;
+    tool: 'command' | 'patch' | 'delete' | 'mcp' | 'browser';
+    pattern: string;
+    action: 'allow' | 'deny';
+    scope: 'session' | 'persistent';
+    createdAt: number;
+  }> = [
+    {
+      id: 'r-allow-npm',
+      tool: 'command',
+      pattern: 'npm test*',
+      action: 'allow',
+      scope: 'persistent',
+      createdAt: 1,
+    },
+    {
+      id: 'r-deny-rm',
+      tool: 'command',
+      pattern: '*rm -rf*',
+      action: 'deny',
+      scope: 'persistent',
+      createdAt: 2,
+    },
+  ];
+
+  const promptedCommands: string[] = [];
+  const executedCommands: string[] = [];
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:7b',
+    messages: [{ id: 'u-rules', role: 'user', content: 'Run checks', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, requireCommandApproval: true, maxAgentSteps: 6 },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    getApprovalRules: () => dynamicRules,
+    requestCommandApproval: async (command, _stepId) => {
+      promptedCommands.push(command);
+      if (command.startsWith('git status')) {
+        dynamicRules.push({
+          id: 'r-session-git',
+          tool: 'command',
+          pattern: 'git status*',
+          action: 'allow',
+          scope: 'session',
+          createdAt: 3,
+        });
+        return true;
+      }
+      return false;
+    },
+    execCommand: async (command) => {
+      executedCommands.push(command);
+      return { exitCode: 0, stdout: `ran: ${command}`, stderr: '' };
+    },
+    streamTurn: (() => {
+      let turn = 0;
+      return async () => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { function: { name: 'run_command', arguments: { command: 'npm test -- --run' } } },
+              { function: { name: 'run_command', arguments: { command: 'npm test && rm -rf /tmp/x' } } },
+              { function: { name: 'run_command', arguments: { command: 'git status -s' } } },
+            ],
+            stats: {},
+          };
+        }
+        if (turn === 2) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { function: { name: 'run_command', arguments: { command: 'git status --porcelain' } } },
+              { function: { name: 'run_command', arguments: { command: 'npm test && echo pwned' } } },
+            ],
+            stats: {},
+          };
+        }
+        return { text: 'Checks finished.', thinking: '', toolCalls: [], stats: {} };
+      };
+    })(),
+  });
+
+  assert.equal(result.text, 'Checks finished.');
+  assert.deepEqual(executedCommands, ['npm test -- --run', 'git status -s', 'git status --porcelain']);
+  assert.deepEqual(promptedCommands, ['git status -s', 'npm test && echo pwned']);
+  const deniedStep = result.steps.find((s) => s.arguments?.command === 'npm test && rm -rf /tmp/x');
+  assert.equal(deniedStep?.status, 'rejected');
+  assert.match(deniedStep?.output || '', /Blocked by approval rule/i);
+});
+
+test('Feature #4: Deep Research Mode injects turn directive without altering static system prompt and boosts step budget', async () => {
+  let capturedSystemStandard = '';
+  let capturedSystemResearch = '';
+  let capturedResearchContext = '';
+
+  const runCapture = async (deepResearchMode: boolean) => {
+    let seenTurns = 0;
+    return runLiveOllamaAgentLoop({
+      model: 'qwen2.5:7b',
+      messages: [{ id: 'u-dr', role: 'user', content: 'Compare SQLite vs DuckDB', createdAt: 1 }],
+      settings: { ...BASE_SETTINGS, maxAgentSteps: 4, webToolsEnabled: true },
+      workspaceFiles: {},
+      deepResearchMode,
+      signal: new AbortController().signal,
+      onUpdate: () => {},
+      onUpsertFile: () => {},
+      execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+      webActions: {
+        search: async (q) => ({
+          ok: true,
+          provider: 'test',
+          query: q,
+          results: [{ title: 'Docs', url: 'https://example.com', snippet: 'Benchmark data' }],
+        }),
+        fetchUrl: async (url) => ({
+          ok: true,
+          url,
+          title: 'Docs',
+          contentType: 'text/plain',
+          content: 'Full benchmark report',
+          truncated: false,
+          charCount: 21,
+        }),
+      },
+      streamTurn: async ({ wireMessages }) => {
+        seenTurns += 1;
+        if (seenTurns === 1) {
+          if (deepResearchMode) {
+            capturedSystemResearch = wireMessages[0]?.content || '';
+            capturedResearchContext = wireMessages[1]?.content || '';
+          } else {
+            capturedSystemStandard = wireMessages[0]?.content || '';
+          }
+        }
+        if (deepResearchMode && seenTurns <= 6) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [{ function: { name: 'web_search', arguments: { query: `query ${seenTurns}` } } }],
+            stats: {},
+          };
+        }
+        return { text: `Done in ${seenTurns} turns.`, thinking: '', toolCalls: [], stats: {} };
+      },
+    });
+  };
+
+  await runCapture(false);
+  const resResearch = await runCapture(true);
+
+  assert.equal(capturedSystemResearch, capturedSystemStandard);
+  assert.match(capturedResearchContext, /<deep_research_mode>/);
+  assert.match(capturedResearchContext, /web_search/);
+  assert.match(capturedResearchContext, /fetch_url/);
+  assert.equal(resResearch.text, 'Done in 7 turns.');
+  assert.equal(resResearch.steps.filter((s) => s.name === 'web_search').length, 6);
+});
+
 
 

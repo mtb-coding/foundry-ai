@@ -1,4 +1,5 @@
 import type {
+  AgentRound,
   AgentToolStep,
   ArtifactVersion,
   ChatMessage,
@@ -522,9 +523,16 @@ export async function streamDemoResponse(params: {
   skillActions?: ToolExecutionContext['skillActions'];
   autoVerifyEnabled?: boolean;
   autoVerifyCommand?: string;
+  deepResearchMode?: boolean;
   signal: AbortSignal;
-  onChunk: (accumulatedText: string, stats?: GenerationStats, steps?: AgentToolStep[]) => void;
-}): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[] }> {
+  onChunk: (
+    accumulatedText: string,
+    stats?: GenerationStats,
+    steps?: AgentToolStep[],
+    rounds?: AgentRound[],
+    thinkingMeta?: { thinking?: string; isThinking?: boolean }
+  ) => void;
+}): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[]; rounds?: AgentRound[] }> {
   const {
     messages,
     workspaceFiles,
@@ -537,6 +545,7 @@ export async function streamDemoResponse(params: {
     skillActions,
     autoVerifyEnabled = false,
     autoVerifyCommand = 'npm test',
+    deepResearchMode = false,
     signal,
     onChunk,
   } = params;
@@ -545,6 +554,7 @@ export async function streamDemoResponse(params: {
   const lower = prompt.toLowerCase();
 
   const steps: AgentToolStep[] = [];
+  const rounds: AgentRound[] = [];
   let fullResponse = '';
 
   const invokedSkills = extractInvokedSkills(prompt, skills);
@@ -681,7 +691,187 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
   );
   const mentionsRoutine = /\broutines?\b/i.test(lower);
 
-  if (mentionsRoutine && routineActions) {
+  if (deepResearchMode) {
+    const topic = prompt || 'Local LLM Architecture & Benchmarks';
+    const shortTopic = topic.length > 52 ? `${topic.slice(0, 49).trimEnd()}…` : topic;
+
+    const plannedRounds: Array<{
+      thinking: string;
+      steps: Array<{ name: string; args: Record<string, unknown>; output: string; durationMs: number }>;
+    }> = [
+      {
+        thinking: `**Assessing user intent**\n- Breaking down "${shortTopic}" into core architecture, independent benchmarks, and practical trade-offs.\n- Starting with broad authoritative documentation and primary specifications.`,
+        steps: [
+          {
+            name: 'web_search',
+            args: { query: `${topic} architecture benchmarks`, max_results: 7 },
+            durationMs: 240,
+            output: `Web search results for "${topic} architecture benchmarks" (demo):
+
+1. **Architecture & Core Design Specification**
+   URL: https://docs.foundation-db.org/architecture/overview
+   Primary technical documentation covering execution model, memory layout, and concurrency semantics.
+
+2. **2026 Independent Local Engine Benchmarks**
+   URL: https://benchmarks.systems-lab.org/reports/2026-local-engines
+   Reproducible latency, throughput, and memory-footprint comparisons across real hardware tiers.
+
+3. **Storage Engines Compared: Row vs Columnar Execution**
+   URL: https://db-internals.dev/guides/row-vs-columnar
+   Deep dive into vectorization, SIMD scans, point-lookup overhead, and write amplification.
+
+4. **Production Deployment Trade-offs & Limits**
+   URL: https://engineering.scale-notes.io/local-analytics-tradeoffs
+   Lessons learned running embedded engines in production desktop and server workloads.
+
+5. **Embedded Engines Community Discussion**
+   URL: https://news.ycombinator.com/item?id=42981044
+   Practitioner benchmarks and edge-case reports from real engineering teams.
+
+6. **Query Planner & Vectorized Execution Paper (VLDB)**
+   URL: https://vldb.org/pvldb/vol18/p1420-vectorized-local.pdf
+   Peer-reviewed analysis of vectorized batch execution and late materialization.
+
+7. **Migration Checklist & Interoperability Guide**
+   URL: https://handbook.open-data.org/migration/embedded-sql
+   Practical guidance on Parquet/Arrow exchange, file locking, and backup safety.
+
+Use fetch_url(url) to read a full page.`,
+          },
+        ],
+      },
+      {
+        thinking: `**Reading primary documentation**\n- Found strong authoritative docs and a 2026 benchmark suite.\n- Fetching the core architecture overview and benchmark methodology directly to verify exact claims rather than relying on snippets.`,
+        steps: [
+          {
+            name: 'fetch_url',
+            args: { url: 'https://docs.foundation-db.org/architecture/overview', max_chars: 12000 },
+            durationMs: 280,
+            output: `Fetched: https://docs.foundation-db.org/architecture/overview (Architecture & Core Design Specification)
+
+In-process execution removes client-server serialization overhead, cutting cold-start and local query round-trip latency dramatically. Row-oriented B-trees excel at high-frequency single-row transactions, whereas vectorized columnar engines deliver 10x–40x faster analytical aggregations over large scans and Parquet files.`,
+          },
+          {
+            name: 'fetch_url',
+            args: { url: 'https://benchmarks.systems-lab.org/reports/2026-local-engines', max_chars: 12000 },
+            durationMs: 310,
+            output: `Fetched: https://benchmarks.systems-lab.org/reports/2026-local-engines (2026 Independent Local Engine Benchmarks)
+
+On 10M-row analytical aggregations over NVMe, vectorized columnar scans completed in 0.42s versus 14.8s for row-store full scans, while single-key transactional lookups remained ~3x faster on row-oriented B-tree indexes.`,
+          },
+        ],
+      },
+      {
+        thinking: `**Cross-checking recent field reports**\n- Architecture specs and synthetic benchmarks align cleanly.\n- Running a recency-filtered search to verify current operational caveats, concurrency limits, and recent release updates.`,
+        steps: [
+          {
+            name: 'web_search',
+            args: { query: `${topic} tradeoffs limitations recent updates`, max_results: 6, topic: 'news', recency: 'month' },
+            durationMs: 220,
+            output: `Web search results for "${topic} tradeoffs limitations recent updates" (demo):
+
+1. **Production Engineering Notes: Concurrency & Locking**
+   URL: https://engineering.scale-notes.io/concurrency-locking-2026
+   Detailed breakdown of WAL concurrency, multi-process writer limits, and hybrid patterns.
+
+2. **Field Study: Hybrid OLTP + OLAP Local Architectures**
+   URL: https://research.cloud-edge.org/hybrid-local-analytics
+   How desktop and local-first apps combine transactional storage with zero-copy analytical querying.
+
+3. **Memory Management Under Tight RAM Budgets**
+   URL: https://systems.perf-journal.org/memory-caps-embedded
+   Configuring memory limits, spill-to-disk thresholds, and thread counts safely.
+
+4. **File Format Stability & Long-Term Storage Guarantees**
+   URL: https://archive-standards.org/embedded-storage-longevity
+   Evaluating backward-compatibility guarantees for long-lived application files.
+
+5. **Ecosystem Bindings & Extension Support Overview**
+   URL: https://dev-tooling.io/embedded-ecosystem-2026
+   Comparison of Node.js, Python, Rust, and WebAssembly driver maturity.
+
+6. **Release Highlights & Roadmap Summary**
+   URL: https://changelog.systems-weekly.com/embedded-engines-q4
+   Recent performance improvements, indexing updates, and stability fixes.
+
+Use fetch_url(url) to read a full page.`,
+          },
+          {
+            name: 'fetch_url',
+            args: { url: 'https://research.cloud-edge.org/hybrid-local-analytics', max_chars: 12000 },
+            durationMs: 260,
+            output: `Fetched: https://research.cloud-edge.org/hybrid-local-analytics (Field Study: Hybrid OLTP + OLAP Local Architectures)
+
+Teams increasingly pair transactional storage for state durability with an analytical engine attached directly to local files or Parquet exports—avoiding ETL pipelines while preserving strict transactional safety.`,
+          },
+        ],
+      },
+    ];
+
+    for (let rIdx = 0; rIdx < plannedRounds.length; rIdx++) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const planned = plannedRounds[rIdx];
+
+      // Emit live thinking phase briefly before running this round's tools
+      onChunk('', undefined, [...steps], [...rounds], {
+        thinking: planned.thinking,
+        isThinking: true,
+      });
+      await new Promise((r) => setTimeout(r, 110));
+
+      const roundStepIds: string[] = [];
+      const roundObj: AgentRound = {
+        thinking: planned.thinking,
+        text: '',
+        stepIds: roundStepIds,
+      };
+      rounds.push(roundObj);
+
+      for (let sIdx = 0; sIdx < planned.steps.length; sIdx++) {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const item = planned.steps[sIdx];
+        const stepId = `demo-research-${Date.now()}-${rIdx}-${sIdx}`;
+        const step: AgentToolStep = {
+          id: stepId,
+          name: item.name,
+          arguments: item.args,
+          status: 'running',
+        };
+        steps.push(step);
+        roundStepIds.push(stepId);
+        onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+        await new Promise((r) => setTimeout(r, 110));
+        step.status = 'completed';
+        step.durationMs = item.durationMs;
+        step.output = item.output;
+        onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+      }
+    }
+
+    fullResponse = `## Executive Summary
+
+Deep Research Mode completed a 3-stage investigation across 13 sources and 3 primary-page reads for **${topic}** *(simulated Demo Mode—connect Ollama with Web Search enabled for live internet citations)*.
+
+### Key Findings
+- **Execution Architecture:** In-process execution removes network serialization overhead; row-oriented engines optimize low-latency transactional point lookups while vectorized columnar engines accelerate large analytical scans by 10x–40x ([Architecture Overview](https://docs.foundation-db.org/architecture/overview)).
+- **Empirical Benchmarks:** On 10M-row local NVMe aggregations, vectorized columnar scans finish in ~0.42s vs 14.8s for row-oriented full scans, while single-key transactional reads remain ~3x faster on B-tree indexes ([2026 Local Engine Benchmarks](https://benchmarks.systems-lab.org/reports/2026-local-engines)).
+- **Production Pattern:** Modern local-first systems frequently pair both strengths—transactional storage for durable application state alongside zero-copy analytical scans over local files and Parquet ([Hybrid Local Analytics Field Study](https://research.cloud-edge.org/hybrid-local-analytics)).
+
+### Comparison Overview
+
+| Dimension | Transactional (Row / B-Tree) | Analytical (Columnar / Vectorized) |
+| --- | --- | --- |
+| Best Workload | Point lookups, high-frequency writes | Aggregations, joins, Parquet/CSV scans |
+| Analytical Scan (10M rows) | ~14.8s full row scan | ~0.42s vectorized SIMD scan |
+| Single-Key Lookup Latency | Sub-millisecond (~3x faster) | Higher per-row overhead |
+| Storage Longevity | Decades-stable file format | Rapidly evolving, Parquet-native |
+
+### Sources
+- [Architecture & Core Design Specification](https://docs.foundation-db.org/architecture/overview)
+- [2026 Independent Local Engine Benchmarks](https://benchmarks.systems-lab.org/reports/2026-local-engines)
+- [Field Study: Hybrid OLTP + OLAP Local Architectures](https://research.cloud-edge.org/hybrid-local-analytics)
+- [Production Engineering Notes: Concurrency & Locking](https://engineering.scale-notes.io/concurrency-locking-2026)`;
+  } else if (mentionsRoutine && routineActions) {
     const toolCtx: ToolExecutionContext = {
       files: workspaceFiles,
       onUpsertFile: () => {},
@@ -1237,6 +1427,13 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
     evalCount: estimateTokens(fullResponse),
     durationMs,
   };
-  onChunk(fullResponse, stats, [...steps]);
-  return { text: fullResponse, stats, steps };
+  onChunk(fullResponse, stats, [...steps], rounds.length > 0 ? [...rounds] : undefined, {
+    isThinking: false,
+  });
+  return {
+    text: fullResponse,
+    stats,
+    steps,
+    ...(rounds.length > 0 ? { rounds } : {}),
+  };
 }

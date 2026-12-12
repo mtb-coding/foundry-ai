@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ApprovalRuleAction,
+  ApprovalRuleTool,
   CloudProviderId,
   CloudProviderStatus,
   InferenceSettings,
@@ -29,8 +31,14 @@ import type {
   OpenAiProviderPreset,
   RunningOllamaModel,
   SandboxMode,
+  ToolApprovalRule,
   WorkspaceFile,
 } from '../types/harness';
+import {
+  formatApprovalToolLabel,
+  removeApprovalRule,
+  upsertApprovalRule,
+} from '../utils/approvalRules';
 import {
   fetchSandboxStatus,
   type SandboxCapabilitiesDto,
@@ -80,6 +88,9 @@ interface SettingsModalProps {
   onDeleteCustomProfile?: (profileId: string) => void;
   mcpTools?: McpToolDescriptor[];
   onRefreshMcpTools?: () => void;
+  sessionApprovalRules?: ToolApprovalRule[];
+  onRemoveSessionApprovalRule?: (id: string) => void;
+  onClearSessionApprovalRules?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -101,6 +112,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onDeleteCustomProfile,
   mcpTools = [],
   onRefreshMcpTools,
+  sessionApprovalRules = [],
+  onRemoveSessionApprovalRule,
+  onClearSessionApprovalRules,
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -122,6 +136,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cloudProviders, setCloudProviders] = useState<CloudProviderStatus[]>([]);
   const [loadingCloudProviders, setLoadingCloudProviders] = useState(false);
   const [sandboxCaps, setSandboxCaps] = useState<SandboxCapabilitiesDto | null>(null);
+  const [ruleToolDraft, setRuleToolDraft] = useState<ApprovalRuleTool>('command');
+  const [ruleActionDraft, setRuleActionDraft] = useState<ApprovalRuleAction>('allow');
+  const [rulePatternDraft, setRulePatternDraft] = useState('');
 
   const refreshCloudProviders = useCallback(async () => {
     setLoadingCloudProviders(true);
@@ -1379,6 +1396,206 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
                 />
               </label>
+
+              {/* Fine-Grained Tool Approval Rules */}
+              <div className={`mt-3 ${cardClass} space-y-3`} data-testid="approval-rules-card">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      <Shield className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                      Tool Approval Rules
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                      Auto-allow or always-deny matching commands, file patches, deletes, MCP tools, or browser URLs. Deny rules always take priority, and chained shell commands never inherit allow rules.
+                    </p>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = rulePatternDraft.trim();
+                    if (!trimmed) return;
+                    const nextRules = upsertApprovalRule(settings.approvalRules || [], {
+                      tool: ruleToolDraft,
+                      pattern: trimmed,
+                      action: ruleActionDraft,
+                      scope: 'persistent',
+                    });
+                    onChange({ ...settings, approvalRules: nextRules });
+                    setRulePatternDraft('');
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-[110px_92px_1fr_auto] gap-2 items-end"
+                >
+                  <div>
+                    <label
+                      htmlFor="approval-rule-tool"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Tool
+                    </label>
+                    <select
+                      id="approval-rule-tool"
+                      data-testid="approval-rule-tool-select"
+                      value={ruleToolDraft}
+                      onChange={(e) => setRuleToolDraft(e.target.value as ApprovalRuleTool)}
+                      className={inputClass}
+                    >
+                      <option value="command">Command</option>
+                      <option value="patch">Patch</option>
+                      <option value="delete">Delete</option>
+                      <option value="mcp">MCP Tool</option>
+                      <option value="browser">Browser</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="approval-rule-action"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Action
+                    </label>
+                    <select
+                      id="approval-rule-action"
+                      data-testid="approval-rule-action-select"
+                      value={ruleActionDraft}
+                      onChange={(e) => setRuleActionDraft(e.target.value as ApprovalRuleAction)}
+                      className={inputClass}
+                    >
+                      <option value="allow">Allow</option>
+                      <option value="deny">Deny</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="approval-rule-pattern"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Pattern (* wildcard)
+                    </label>
+                    <input
+                      id="approval-rule-pattern"
+                      data-testid="approval-rule-pattern-input"
+                      type="text"
+                      value={rulePatternDraft}
+                      onChange={(e) => setRulePatternDraft(e.target.value)}
+                      placeholder="e.g. npm test*, git status*, src/*"
+                      className={inputClass}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    data-testid="approval-rule-add-btn"
+                    disabled={!rulePatternDraft.trim()}
+                    className="inline-flex items-center justify-center gap-1 h-[34px] px-3 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Rule
+                  </button>
+                </form>
+
+                {(settings.approvalRules || []).length > 0 ? (
+                  <div className="space-y-1.5" data-testid="persistent-approval-rules-list">
+                    {(settings.approvalRules || []).map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
+                              rule.action === 'deny'
+                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {rule.action === 'deny' ? 'Deny' : 'Allow'}
+                          </span>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                            {formatApprovalToolLabel(rule.tool)}
+                          </span>
+                          <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
+                            {rule.pattern}
+                          </code>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Delete rule ${rule.action} ${rule.pattern}`}
+                          onClick={() =>
+                            onChange({
+                              ...settings,
+                              approvalRules: removeApprovalRule(settings.approvalRules || [], rule.id),
+                            })
+                          }
+                          className="p-1 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    No saved rules yet. Add a pattern above or save one directly from any approval prompt.
+                  </p>
+                )}
+
+                {sessionApprovalRules.length > 0 && (
+                  <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.07] space-y-1.5" data-testid="session-approval-rules-list">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                        Active Session Rules ({sessionApprovalRules.length})
+                      </span>
+                      {onClearSessionApprovalRules && (
+                        <button
+                          type="button"
+                          onClick={onClearSessionApprovalRules}
+                          className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white underline"
+                        >
+                          Clear session rules
+                        </button>
+                      )}
+                    </div>
+                    {sessionApprovalRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/60 dark:border-white/[0.06] bg-zinc-50/70 dark:bg-white/[0.02] text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
+                              rule.action === 'deny'
+                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {rule.action === 'deny' ? 'Deny' : 'Allow'}
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
+                            Session
+                          </span>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                            {formatApprovalToolLabel(rule.tool)}
+                          </span>
+                          <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
+                            {rule.pattern}
+                          </code>
+                        </div>
+                        {onRemoveSessionApprovalRule && (
+                          <button
+                            type="button"
+                            aria-label={`Delete session rule ${rule.pattern}`}
+                            onClick={() => onRemoveSessionApprovalRule(rule.id)}
+                            className="p-1 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {/* OS-Level Command Sandbox */}
               <div className={`mt-3 ${cardClass} space-y-3`} data-testid="sandbox-settings-card">

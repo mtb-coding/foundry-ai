@@ -22,6 +22,7 @@ import {
 import { formatInvokedSkillsForTurn, formatSkillsForSystemPrompt } from './skillStore';
 import { formatRepoRulesBlock, type DiscoveredRepoRule } from './repoRules';
 import { parseSearchReplaceHunks } from './surgicalPatch';
+import { buildDeepResearchDirective } from './deepResearch';
 
 export function isPythonLanguage(lang?: string): boolean {
   const l = (lang || '').trim().toLowerCase();
@@ -543,6 +544,8 @@ export interface HarnessPromptOptions {
   autoVerifyEnabled?: boolean;
   /** True when the current turn runs in read-only Plan Mode (explore -> editable plan -> user approval). */
   planMode?: boolean;
+  /** True when the current turn runs in Deep Research Mode (multi-source parallel search + cited synthesis). */
+  deepResearchMode?: boolean;
   /** True when parallel isolated sub-agent delegation (`spawn_subagents`) is available. */
   subAgentsEnabled?: boolean;
   /** True when interactive mid-loop user clarification (`ask_user`) is available. */
@@ -867,6 +870,9 @@ export function buildHarnessTurnContext(
     invokedSkillIds = [],
     turnDirective,
     planMode = false,
+    deepResearchMode = false,
+    webToolsEnabled = true,
+    subAgentsEnabled = false,
     now,
   } = options;
 
@@ -908,6 +914,15 @@ export function buildHarnessTurnContext(
   if (planMode) {
     blocks.push(
       `<plan_mode>\nPlan Mode is ACTIVE (read-only exploration). Do NOT modify, create, or delete files, and do NOT run shell commands.\n1. Use read-only tools (list_files, find_files, read_file, read_artifact, search_code, web_search, fetch_url, or read-only spawn_subagents) to thoroughly understand the request and existing files.\n2. Produce a clear, concrete, step-by-step plan wrapped inside a single <foundry_plan title="Short Plan Title">...</foundry_plan> block containing:\n   - Goal & Scope\n   - Files / Deliverables to Create or Modify\n   - Ordered Execution Steps\n   - Verification & Edge Cases\n   - Open Questions / Assumptions (if any)\nThe user can review, edit, and approve your plan before execution begins.\n</plan_mode>`
+    );
+  }
+
+  if (deepResearchMode) {
+    blocks.push(
+      buildDeepResearchDirective({
+        webToolsEnabled,
+        subAgentsEnabled,
+      })
     );
   }
 

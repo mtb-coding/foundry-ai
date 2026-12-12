@@ -60,9 +60,11 @@ import type {
   SkillEntry,
   StudioProject,
   StudioSession,
+  ToolApprovalRule,
   UploadedAttachment,
   WorkspaceFile,
 } from './types/harness';
+import { removeApprovalRule, upsertApprovalRule } from './utils/approvalRules';
 import {
   buildHarnessSystemPrompt,
   getExtensionForArtifact,
@@ -306,6 +308,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   autoApprovePatches: true,
   requireCommandApproval: true,
   requireDeleteApproval: true,
+  approvalRules: [],
   autoVerifyEnabled: true,
   autoVerifyCommand: 'auto',
   autoVerifyMaxRetries: 2,
@@ -396,6 +399,7 @@ function loadInitialSettings(): InferenceSettings {
             : parsed.provider || 'ollama',
         autoApprovePatches,
         requirePatchApproval: !autoApprovePatches,
+        approvalRules: Array.isArray(parsed.approvalRules) ? parsed.approvalRules : [],
         systemPreset: parsed.systemPreset === 'custom' ? 'custom' : 'standard',
       };
     }
@@ -444,6 +448,8 @@ export default function App() {
   });
 
   const [settings, setSettings] = useState<InferenceSettings>(loadInitialSettings);
+  const settingsRef = useRef<InferenceSettings>(settings);
+  settingsRef.current = settings;
   const [liveModels, setLiveModels] = useState<OllamaModelInfo[]>([]);
   const [connectionStatus, setConnectionStatus] = useState<{
     ok: boolean;
@@ -517,6 +523,37 @@ export default function App() {
   const [planMode, setPlanMode] = useState(false);
   const planModeRef = useRef(planMode);
   planModeRef.current = planMode;
+  const [deepResearchMode, setDeepResearchMode] = useState(false);
+  const deepResearchModeRef = useRef(deepResearchMode);
+  deepResearchModeRef.current = deepResearchMode;
+  const [sessionApprovalRules, setSessionApprovalRules] = useState<ToolApprovalRule[]>([]);
+  const sessionApprovalRulesRef = useRef<ToolApprovalRule[]>(sessionApprovalRules);
+  sessionApprovalRulesRef.current = sessionApprovalRules;
+
+  const handleTogglePlanMode = useCallback(() => {
+    setPlanMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setDeepResearchMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleDeepResearchMode = useCallback(() => {
+    setDeepResearchMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setPlanMode(false);
+        setSettings((curr) =>
+          curr.agentMode && curr.webToolsEnabled
+            ? curr
+            : { ...curr, agentMode: true, webToolsEnabled: true }
+        );
+      }
+      return next;
+    });
+  }, []);
   const storageHydratedRef = useRef(false);
   const [activeView, setActiveView] = useState<'chat' | 'routines'>('chat');
   const [compacting, setCompacting] = useState(false);
@@ -1951,6 +1988,10 @@ export default function App() {
               disableRunCommand: true,
               promptOptions: routinePromptOptions,
               visionSupported: routineCaps.vision,
+              getApprovalRules: () => [
+                ...sessionApprovalRulesRef.current,
+                ...(settingsRef.current.approvalRules || []),
+              ],
               signal: controller.signal,
               onUpdate: (accumulated) => {
                 if (accumulated) {
@@ -3170,9 +3211,15 @@ export default function App() {
       diskRoot?: string,
       overrideModel?: string,
       regenerateModifier?: RegenerateModifierId,
-      planModeOverride?: boolean
+      planModeOverride?: boolean,
+      deepResearchModeOverride?: boolean
     ) => {
       const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
+      const effectiveDeepResearchMode =
+        !effectivePlanMode &&
+        (deepResearchModeOverride !== undefined
+          ? deepResearchModeOverride
+          : deepResearchModeRef.current);
 
       if (!settings.demoMode && settings.provider === 'cloud' && settings.cloudProvidersEnabled) {
         const currentSpend = aggregateSessionCost(activeSessionRef.current.messages).totalCostUsd;
@@ -3389,6 +3436,7 @@ export default function App() {
         invokedSkillIds: invokedSkills.map((s) => s.id),
         turnDirective: regenerateDirective || undefined,
         planMode: effectivePlanMode,
+        deepResearchMode: effectiveDeepResearchMode,
         workspaceReadOnly: effectivePlanMode,
         runCommandEnabled: !effectivePlanMode,
         autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
@@ -3415,13 +3463,26 @@ export default function App() {
             skillActions,
             autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
             autoVerifyCommand: settings.autoVerifyCommand,
+            deepResearchMode: effectiveDeepResearchMode,
             signal: controller.signal,
-            onChunk: (accumulated, stats, steps) => {
+            onChunk: (accumulated, stats, steps, demoRounds, thinkingMeta) => {
               updateActiveSession((sess) => ({
                 ...sess,
                 messages: sess.messages.map((m) =>
                   m.id === assistantMsgId
-                    ? { ...m, content: accumulated, stats, agentSteps: steps }
+                    ? {
+                        ...m,
+                        content: accumulated,
+                        stats,
+                        agentSteps: steps,
+                        ...(demoRounds ? { agentRounds: demoRounds } : {}),
+                        ...(thinkingMeta
+                          ? {
+                              thinking: thinkingMeta.thinking,
+                              isThinking: thinkingMeta.isThinking,
+                            }
+                          : {}),
+                      }
                     : m
                 ),
               }));
@@ -3434,7 +3495,14 @@ export default function App() {
             ...sess,
             messages: sess.messages.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, content: finalDemoText, stats: result.stats, agentSteps: result.steps }
+                ? {
+                    ...m,
+                    content: finalDemoText,
+                    stats: result.stats,
+                    agentSteps: result.steps,
+                    ...(result.rounds ? { agentRounds: result.rounds } : {}),
+                    isThinking: false,
+                  }
                 : m
             ),
           }));
@@ -3450,10 +3518,14 @@ export default function App() {
             provider: settings.provider,
           });
           const runSessionId = activeSessionRef.current.id;
+          const liveTurnSettings =
+            effectiveDeepResearchMode && turnCaps.thinking
+              ? { ...settings, thinkEnabled: true }
+              : settings;
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
             messages: historyForModel,
-            settings,
+            settings: liveTurnSettings,
             workspaceFiles: effectiveWorkspaceFiles,
             artifactVersions: activeSessionRef.current.artifactVersions,
             diskRoot,
@@ -3461,6 +3533,7 @@ export default function App() {
             disableRunCommand: effectivePlanMode,
             enableFindFiles: true,
             planMode: effectivePlanMode,
+            deepResearchMode: effectiveDeepResearchMode,
             allowSubAgents: true,
             ragContextBlock,
             promptOptions,
@@ -3468,6 +3541,10 @@ export default function App() {
             skills: skillsRef.current,
             skillActions,
             visionSupported: turnCaps.vision,
+            getApprovalRules: () => [
+              ...sessionApprovalRulesRef.current,
+              ...(settingsRef.current.approvalRules || []),
+            ],
             consumeSteeringNotes: () => {
               const { queues: nextQueues, items } = consumeSteeringPrompts(
                 promptQueuesRef.current,
@@ -3980,6 +4057,7 @@ export default function App() {
         queuedPayload?.planModeOverride !== undefined
           ? queuedPayload.planModeOverride
           : planModeRef.current;
+      const effectiveDeepResearchMode = !effectivePlanMode && deepResearchModeRef.current;
 
       const currentSess = activeSessionRef.current;
       const userMsg: ChatMessage = {
@@ -4003,6 +4081,7 @@ export default function App() {
         createdAt: Date.now(),
         model: activeModel,
         ...(effectivePlanMode ? { planMode: true } : {}),
+        ...(effectiveDeepResearchMode ? { deepResearchMode: true } : {}),
       };
 
       const nextTitle =
@@ -4036,7 +4115,8 @@ export default function App() {
         currentSess.diskRoot,
         undefined,
         undefined,
-        effectivePlanMode
+        effectivePlanMode,
+        effectiveDeepResearchMode
       );
     },
     [
@@ -4496,7 +4576,28 @@ export default function App() {
   );
 
   const handleApproveCommand = useCallback(
-    (stepId: string, approved: boolean) => {
+    (
+      stepId: string,
+      approved: boolean,
+      ruleToSave?: Omit<ToolApprovalRule, 'id' | 'createdAt'>
+    ) => {
+      if (ruleToSave) {
+        if (ruleToSave.scope === 'session') {
+          const next = upsertApprovalRule(sessionApprovalRulesRef.current, ruleToSave);
+          sessionApprovalRulesRef.current = next;
+          setSessionApprovalRules(next);
+        } else {
+          const nextRules = upsertApprovalRule(
+            settingsRef.current.approvalRules || [],
+            ruleToSave
+          );
+          settingsRef.current = { ...settingsRef.current, approvalRules: nextRules };
+          setSettings((prev) => ({
+            ...prev,
+            approvalRules: upsertApprovalRule(prev.approvalRules || [], ruleToSave),
+          }));
+        }
+      }
       const resolver = pendingCommandApprovalsRef.current[stepId];
       if (resolver) {
         delete pendingCommandApprovalsRef.current[stepId];
@@ -6209,7 +6310,9 @@ export default function App() {
                     setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
                   }
                   planMode={planMode}
-                  onTogglePlanMode={() => setPlanMode((v) => !v)}
+                  onTogglePlanMode={handleTogglePlanMode}
+                  deepResearchMode={deepResearchMode}
+                  onToggleDeepResearchMode={handleToggleDeepResearchMode}
                   contextBudget={activeContextBudget}
                   thinkingSupported={thinkingSupported}
                   visionSupported={visionSupported}
@@ -6602,6 +6705,16 @@ export default function App() {
         onDeleteCustomProfile={handleDeleteCustomProfile}
         mcpTools={mcpTools}
         onRefreshMcpTools={() => void refreshMcpTools(settings.mcpServers || [])}
+        sessionApprovalRules={sessionApprovalRules}
+        onRemoveSessionApprovalRule={(id) => {
+          const next = removeApprovalRule(sessionApprovalRulesRef.current, id);
+          sessionApprovalRulesRef.current = next;
+          setSessionApprovalRules(next);
+        }}
+        onClearSessionApprovalRules={() => {
+          sessionApprovalRulesRef.current = [];
+          setSessionApprovalRules([]);
+        }}
       />
 
       <MemoryModal
@@ -6655,6 +6768,7 @@ export default function App() {
         sessions={sessions}
         activeSessionId={activeSession.id}
         agentMode={settings.agentMode}
+        deepResearchMode={deepResearchMode}
         theme={theme}
         onNewSession={handleNewSession}
         onSelectSession={(id) => {
@@ -6671,6 +6785,7 @@ export default function App() {
         onToggleAgentMode={() =>
           setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
         }
+        onToggleDeepResearchMode={handleToggleDeepResearchMode}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenMemory={() => {

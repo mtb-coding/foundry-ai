@@ -4,6 +4,7 @@ import {
   BookMarked,
   Bot,
   Brain,
+  Compass,
   Cpu,
   FileCode2,
   Layers,
@@ -39,6 +40,7 @@ interface CommandPaletteProps {
   sessions: StudioSession[];
   activeSessionId: string;
   agentMode: boolean;
+  deepResearchMode?: boolean;
   theme: 'dark' | 'light';
   onNewSession: () => void;
   onSelectSession: (id: string) => void;
@@ -46,6 +48,7 @@ interface CommandPaletteProps {
   onOpenFile: (path: string) => void;
   onOpenArtifact: (art: ParsedArtifact) => void;
   onToggleAgentMode: () => void;
+  onToggleDeepResearchMode?: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenMemory?: () => void;
@@ -68,6 +71,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   sessions,
   activeSessionId,
   agentMode,
+  deepResearchMode = false,
   theme,
   onNewSession,
   onSelectSession,
@@ -75,6 +79,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenFile,
   onOpenArtifact,
   onToggleAgentMode,
+  onToggleDeepResearchMode,
   onToggleTheme,
   onOpenSettings,
   onOpenMemory,
@@ -112,6 +117,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: agentMode ? 'Currently On' : 'Currently Off',
         onSelect: onToggleAgentMode,
       },
+      ...(onToggleDeepResearchMode
+        ? [
+            {
+              id: 'act-toggle-research',
+              category: 'Actions' as const,
+              label: deepResearchMode ? 'Disable Deep Research Mode' : 'Enable Deep Research Mode',
+              hint: deepResearchMode ? 'Multi-source search ON' : 'Multi-source search & citations',
+              onSelect: onToggleDeepResearchMode,
+            },
+          ]
+        : []),
       ...(onOpenMemory
         ? [
             {
@@ -265,9 +281,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     sessions,
     activeSessionId,
     agentMode,
+    deepResearchMode,
     theme,
     onNewSession,
     onToggleAgentMode,
+    onToggleDeepResearchMode,
     onOpenMemory,
     onImportMemory,
     onOpenSkills,
@@ -306,6 +324,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const getIcon = (item: PaletteItem) => {
     if (item.id === 'act-new-session') return <Plus className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-toggle-agent') return <Bot className="w-3.5 h-3.5 text-emerald-500" />;
+    if (item.id === 'act-toggle-research') return <Compass className="w-3.5 h-3.5 text-cyan-500" />;
     if (item.id === 'act-memory') return <Brain className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-skills') return <BookMarked className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;

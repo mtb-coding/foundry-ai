@@ -10,6 +10,7 @@ import {
   ChevronUp,
   ClipboardList,
   Command,
+  Compass,
   CornerDownRight,
   FileText,
   FolderUp,
@@ -67,6 +68,8 @@ interface VibeComposerProps {
   onToggleAgentMode: () => void;
   planMode?: boolean;
   onTogglePlanMode?: () => void;
+  deepResearchMode?: boolean;
+  onToggleDeepResearchMode?: () => void;
   contextBudget?: ContextBudgetSnapshot | null;
   thinkingSupported: boolean;
   visionSupported?: boolean;
@@ -129,6 +132,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onToggleAgentMode,
   planMode = false,
   onTogglePlanMode,
+  deepResearchMode = false,
+  onToggleDeepResearchMode,
   contextBudget = null,
   thinkingSupported,
   visionSupported,
@@ -1009,6 +1014,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           placeholder={
             isStreaming
               ? 'Type a follow-up to queue it while Foundry responds...'
+              : deepResearchMode
+              ? 'Deep Research: ask a complex question for multi-source search & cited synthesis...'
               : 'Message Foundry... (@ files, / skills, or drop images & docs)'
           }
           className="w-full min-h-[56px] max-h-[200px] px-4 pt-3.5 pb-2 bg-transparent text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 resize-none focus:outline-none leading-relaxed"
@@ -1134,6 +1141,28 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               >
                 <ClipboardList className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Plan</span>
+              </button>
+            )}
+
+            {onToggleDeepResearchMode && (
+              <button
+                type="button"
+                data-testid="composer-deep-research-toggle"
+                onClick={onToggleDeepResearchMode}
+                aria-pressed={deepResearchMode}
+                title={
+                  deepResearchMode
+                    ? 'Deep Research ON — runs multi-step parallel web searches, reads primary sources, and synthesizes a cited report'
+                    : 'Deep Research OFF — click to enable multi-source web research with citations'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
+                  deepResearchMode
+                    ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Research</span>
               </button>
             )}
 
