@@ -38,7 +38,13 @@ function addSource(
   if (!isSafeHttpUrl(url)) return;
   const key = normalizeDedupKey(url);
   const domain = extractHostname(url) || url;
-  const cleanTitle = (candidate.title || '').replace(/\s+/g, ' ').trim();
+  const rawTitle = (candidate.title || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:\*\*|__|[*`])+/, '')
+    .replace(/(?:\*\*|__|[*`])+$/, '')
+    .trim();
+  const cleanTitle = /^(?:\[\s*\d+\s*\]|\d+|\^\d+)$/.test(rawTitle) ? '' : rawTitle;
   const cleanSnippet = (candidate.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 180);
 
   const existing = map.get(key);

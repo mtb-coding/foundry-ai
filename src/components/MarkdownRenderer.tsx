@@ -14,6 +14,7 @@ import {
   splitDisplayMathBlocks,
 } from '../utils/markdownMath';
 import {
+  extractHostname,
   parseMarkdownImagesAndLinks,
   parseStandaloneMarkdownImages,
   type ParsedMarkdownImage,
@@ -31,11 +32,21 @@ import {
   SYNTAX_TOKEN_CLASS,
   type SyntaxToken,
 } from '../utils/syntaxHighlight';
+import {
+  extractIndexedSources,
+  extractLinksAndCitationsPreservingCode,
+  resolveBareNumericCitations,
+  type InlineCitationToken,
+  type RichMarkdownSegment,
+} from '../utils/inlineCitations';
+import type { MessageSource } from '../types/harness';
 import { ProxiedWebImage } from './ProxiedWebImage';
+import { SiteFavicon } from './SiteFavicon';
 
 interface MarkdownRendererProps {
   text: string;
   theme?: 'dark' | 'light';
+  sources?: readonly MessageSource[];
 }
 
 function MarkdownMath({
@@ -77,79 +88,271 @@ function renderMathSegments(text: string, keyPrefix: string): React.ReactNode[] 
   });
 }
 
-function renderRichSegments(text: string, keyPrefix: string): React.ReactNode[] {
-  return parseMarkdownImagesAndLinks(text).map((tok, i) => {
-    const key = `${keyPrefix}-r${i}`;
-    if (tok.kind === 'image') {
-      return <ProxiedWebImage key={key} image={tok.image} compact />;
+function CitationPill({ cit }: { cit: InlineCitationToken }) {
+  const fullTitle =
+    cit.title && cit.title.toLowerCase() !== cit.domain.toLowerCase()
+      ? `${cit.title} (${cit.domain})`
+      : cit.domain || cit.url;
+
+  if (cit.variant === 'inline') {
+    return (
+      <a
+        href={cit.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="inline-citation-pill"
+        data-citation-pill="true"
+        title={fullTitle}
+        aria-label={`Citation: ${cit.title || cit.domain}`}
+        className="group/cit inline text-zinc-900 dark:text-zinc-100 hover:text-cyan-700 dark:hover:text-cyan-300 no-underline transition-colors"
+      >
+        <SiteFavicon domain={cit.domain} title={cit.displayLabel} className="mr-1" />
+        <span className="underline underline-offset-3 decoration-zinc-400/70 dark:decoration-zinc-500/80 group-hover/cit:decoration-cyan-500/80">
+          {cit.displayLabel}
+        </span>
+      </a>
+    );
+  }
+
+  return (
+    <a
+      href={cit.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid="inline-citation-pill"
+      data-citation-pill="true"
+      title={fullTitle}
+      aria-label={`Citation: ${cit.title || cit.domain}`}
+      className={`inline-flex items-center gap-1 align-baseline px-1.5 py-[1px] rounded-md border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-100/90 dark:bg-white/[0.06] hover:bg-cyan-500/10 hover:border-cyan-500/35 text-[12px] leading-[1.35] font-medium text-zinc-700 dark:text-zinc-200 hover:text-cyan-700 dark:hover:text-cyan-300 no-underline transition-colors max-w-[240px] [&+a[data-citation-pill]]:ml-1 ${
+        cit.gapLeft ? 'ml-1' : ''
+      }`}
+    >
+      <SiteFavicon domain={cit.domain} title={cit.displayLabel} />
+      <span className="truncate">{cit.displayLabel}</span>
+    </a>
+  );
+}
+
+interface InlineRenderContext {
+  sources?: readonly MessageSource[];
+  allowBareCitations?: boolean;
+  showLinkFavicons?: boolean;
+}
+
+function renderMathAndBareCitations(
+  text: string,
+  keyPrefix: string,
+  ctx?: InlineRenderContext
+): React.ReactNode[] {
+  return parseMarkdownMath(text).map((segment, i) => {
+    const key = `${keyPrefix}-${i}`;
+    if (segment.kind !== 'text') {
+      return (
+        <MarkdownMath
+          key={key}
+          tex={segment.tex}
+          display={segment.kind === 'display'}
+          raw={segment.raw}
+        />
+      );
     }
-    if (tok.kind === 'link') {
+    if (!ctx?.allowBareCitations || !ctx.sources || ctx.sources.length === 0) {
+      return <React.Fragment key={key}>{segment.text}</React.Fragment>;
+    }
+    const bareParts = resolveBareNumericCitations(segment.text, ctx.sources);
+    return (
+      <React.Fragment key={key}>
+        {bareParts.map((part, pIdx) =>
+          part.kind === 'citation' ? (
+            <CitationPill key={`${key}-c${pIdx}`} cit={part} />
+          ) : (
+            <React.Fragment key={`${key}-t${pIdx}`}>{part.text}</React.Fragment>
+          )
+        )}
+      </React.Fragment>
+    );
+  });
+}
+
+function renderInline(
+  text: string,
+  depth = 0,
+  keyPrefix = 'in',
+  ctx?: InlineRenderContext
+): React.ReactNode[] {
+  // Extract code spans, links, images, and citation pills BEFORE running emphasis (`_` / `*`)
+  // so URLs containing `_` or `*` never collide with italic/bold rules.
+  const preSegments = extractLinksAndCitationsPreservingCode(text, ctx?.sources);
+  const protectedSegs = new Map<string, RichMarkdownSegment>();
+  let maskedText = '';
+  let segCounter = 0;
+
+  for (const seg of preSegments) {
+    if (seg.kind === 'text') {
+      maskedText += seg.text;
+    } else {
+      const marker = `\uE000SEG${segCounter}\uE001`;
+      segCounter += 1;
+      protectedSegs.set(marker, seg);
+      maskedText += marker;
+    }
+  }
+
+  const restoreSegment = (seg: RichMarkdownSegment, key: string): React.ReactNode => {
+    if (seg.kind === 'code') {
+      return (
+        <code
+          key={key}
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-mono text-[13px]"
+        >
+          {seg.text}
+        </code>
+      );
+    }
+    if (seg.kind === 'image') {
+      return <ProxiedWebImage key={key} image={seg.image} compact />;
+    }
+    if (seg.kind === 'citation') {
+      return <CitationPill key={key} cit={seg} />;
+    }
+    if (seg.kind === 'link') {
+      const labelContent =
+        depth < 3
+          ? renderInline(seg.label, depth + 1, `${key}-l`, {
+              ...ctx,
+              allowBareCitations: false,
+              showLinkFavicons: false,
+            })
+          : seg.label;
+      if (ctx?.showLinkFavicons) {
+        const domain = extractHostname(seg.url);
+        return (
+          <a
+            key={key}
+            href={seg.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group/srclink inline text-zinc-800 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 no-underline break-words transition-colors"
+          >
+            {domain && (
+              <SiteFavicon
+                domain={domain}
+                title={typeof seg.label === 'string' ? seg.label : undefined}
+                className="mr-1.5"
+              />
+            )}
+            <span className="underline underline-offset-3 decoration-zinc-400/70 dark:decoration-zinc-500/80 group-hover/srclink:decoration-blue-400">
+              {labelContent}
+            </span>
+          </a>
+        );
+      }
       return (
         <a
           key={key}
-          href={tok.url}
+          href={seg.url}
           target="_blank"
           rel="noopener noreferrer"
           className="text-blue-600 dark:text-blue-400 underline underline-offset-3 decoration-blue-500/40 hover:decoration-blue-400 break-words"
         >
-          {tok.label}
+          {labelContent}
         </a>
       );
     }
-    return <React.Fragment key={key}>{renderMathSegments(tok.text, key)}</React.Fragment>;
-  });
+    return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+  };
+
+  const renderTextWithPlaceholders = (fragment: string, prefix: string): React.ReactNode[] => {
+    if (!fragment) return [];
+    const markerRegex = /\uE000SEG\d+\uE001/g;
+    const out: React.ReactNode[] = [];
+    let last = 0;
+    let m: RegExpExecArray | null;
+    let idx = 0;
+    while ((m = markerRegex.exec(fragment)) !== null) {
+      if (m.index > last) {
+        out.push(
+          ...renderMathAndBareCitations(fragment.slice(last, m.index), `${prefix}-m${idx++}`, ctx)
+        );
+      }
+      const seg = protectedSegs.get(m[0]);
+      if (seg) {
+        out.push(restoreSegment(seg, `${prefix}-s${idx++}`));
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < fragment.length) {
+      out.push(
+        ...renderMathAndBareCitations(fragment.slice(last), `${prefix}-m${idx++}`, ctx)
+      );
+    }
+    return out;
+  };
+
+  const renderMaskedTokens = (
+    maskedSource: string,
+    nestDepth: number,
+    prefix: string
+  ): React.ReactNode[] => {
+    const tokens = tokenizeInlineMarkdown(maskedSource);
+    const renderNested = (inner: string, childPrefix: string): React.ReactNode[] =>
+      nestDepth < 3
+        ? renderMaskedTokens(inner, nestDepth + 1, childPrefix)
+        : renderTextWithPlaceholders(inner, childPrefix);
+
+    return tokens.map((tok, i) => {
+      const k = `${prefix}-${i}`;
+      if (tok.kind === 'code') {
+        return (
+          <code
+            key={k}
+            className="px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-mono text-[13px]"
+          >
+            {tok.text}
+          </code>
+        );
+      }
+      if (tok.kind === 'bold_italic') {
+        return (
+          <strong key={k} className="font-semibold italic text-zinc-900 dark:text-zinc-50">
+            {renderNested(tok.text, `${k}-bi`)}
+          </strong>
+        );
+      }
+      if (tok.kind === 'bold') {
+        return (
+          <strong key={k} className="font-semibold text-zinc-900 dark:text-zinc-50">
+            {renderNested(tok.text, `${k}-b`)}
+          </strong>
+        );
+      }
+      if (tok.kind === 'italic') {
+        return (
+          <em key={k} className="italic">
+            {renderNested(tok.text, `${k}-i`)}
+          </em>
+        );
+      }
+      if (tok.kind === 'strike') {
+        return (
+          <del key={k} className="line-through text-zinc-400 dark:text-zinc-500">
+            {renderNested(tok.text, `${k}-s`)}
+          </del>
+        );
+      }
+      return <React.Fragment key={k}>{renderTextWithPlaceholders(tok.text, `${k}-t`)}</React.Fragment>;
+    });
+  };
+
+  return renderMaskedTokens(maskedText, depth, keyPrefix);
 }
 
-function renderInline(text: string, depth = 0, keyPrefix = 'in'): React.ReactNode[] {
-  const tokens = tokenizeInlineMarkdown(text);
-  const renderNested = (inner: string, childPrefix: string): React.ReactNode[] =>
-    depth < 3 ? renderInline(inner, depth + 1, childPrefix) : renderRichSegments(inner, childPrefix);
-
-  return tokens.map((tok, i) => {
-    const k = `${keyPrefix}-${i}`;
-    if (tok.kind === 'code') {
-      return (
-        <code
-          key={k}
-          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-mono text-[13px]"
-        >
-          {tok.text}
-        </code>
-      );
-    }
-    if (tok.kind === 'bold_italic') {
-      return (
-        <strong key={k} className="font-semibold italic text-zinc-900 dark:text-zinc-50">
-          {renderNested(tok.text, `${k}-bi`)}
-        </strong>
-      );
-    }
-    if (tok.kind === 'bold') {
-      return (
-        <strong key={k} className="font-semibold text-zinc-900 dark:text-zinc-50">
-          {renderNested(tok.text, `${k}-b`)}
-        </strong>
-      );
-    }
-    if (tok.kind === 'italic') {
-      return (
-        <em key={k} className="italic">
-          {renderNested(tok.text, `${k}-i`)}
-        </em>
-      );
-    }
-    if (tok.kind === 'strike') {
-      return (
-        <del key={k} className="line-through text-zinc-400 dark:text-zinc-500">
-          {renderNested(tok.text, `${k}-s`)}
-        </del>
-      );
-    }
-    return <React.Fragment key={k}>{renderRichSegments(tok.text, `${k}-t`)}</React.Fragment>;
-  });
-}
-
-function renderMarkdownListTree(node: MarkdownListNode, keyPrefix: string, depth = 0): React.ReactNode {
+function renderMarkdownListTree(
+  node: MarkdownListNode,
+  keyPrefix: string,
+  depth = 0,
+  ctx?: InlineRenderContext
+): React.ReactNode {
   const allTasks = node.items.length > 0 && node.items.every((item) => item.checked !== undefined);
   const ListTag = node.kind === 'ol' ? 'ol' : 'ul';
   const listClass =
@@ -189,15 +392,15 @@ function renderMarkdownListTree(node: MarkdownListNode, keyPrefix: string, depth
                   item.checked ? 'line-through text-zinc-400 dark:text-zinc-500' : undefined
                 }
               >
-                {renderInline(item.text)}
+                {renderInline(item.text, 0, `${keyPrefix}-${idx}-t`, ctx)}
               </span>
             </div>
           ) : (
-            renderInline(item.text)
+            renderInline(item.text, 0, `${keyPrefix}-${idx}`, ctx)
           )}
           {item.children.length > 0 &&
             item.children.map((child, cIdx) =>
-              renderMarkdownListTree(child, `${keyPrefix}-${idx}-c${cIdx}`, depth + 1)
+              renderMarkdownListTree(child, `${keyPrefix}-${idx}-c${cIdx}`, depth + 1, ctx)
             )}
         </li>
       ))}
@@ -437,10 +640,12 @@ function MarkdownTable({
   headers,
   alignments,
   rows,
+  inlineCtx,
 }: {
   headers: string[];
   alignments: TableAlignment[];
   rows: string[][];
+  inlineCtx?: InlineRenderContext;
 }) {
   const [copied, setCopied] = useState(false);
   const csv = tableToCsv(headers, rows);
@@ -494,7 +699,7 @@ function MarkdownTable({
                   key={i}
                   className={`px-3.5 py-2.5 font-semibold whitespace-nowrap text-zinc-900 dark:text-zinc-100 ${ALIGN_CLASS[alignments[i] || 'left']}`}
                 >
-                  {renderInline(cell)}
+                  {renderInline(cell, 0, `th-${i}`, { ...inlineCtx, allowBareCitations: false })}
                 </th>
               ))}
             </tr>
@@ -510,7 +715,7 @@ function MarkdownTable({
                     key={c}
                     className={`px-3.5 py-2 whitespace-nowrap ${ALIGN_CLASS[alignments[c] || 'left']}`}
                   >
-                    {renderInline(cell)}
+                    {renderInline(cell, 0, `td-${r}-${c}`, inlineCtx)}
                   </td>
                 ))}
               </tr>
@@ -522,7 +727,20 @@ function MarkdownTable({
   );
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme = 'dark' }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
+  text,
+  theme = 'dark',
+  sources,
+}) => {
+  const resolvedSources = useMemo(
+    () => extractIndexedSources(text, sources),
+    [text, sources]
+  );
+  const inlineCtx: InlineRenderContext = useMemo(
+    () => ({ sources: resolvedSources, allowBareCitations: true }),
+    [resolvedSources]
+  );
+
   // Split out fenced code blocks or raw inline <svg>...</svg> blocks
   const blocks: Array<{ kind: 'text' | 'code' | 'raw_svg'; content: string; lang?: string }> = [];
   const blockRegex = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)(?:```|$)|(<svg\b[\s\S]*?<\/svg>)/gi;
@@ -614,6 +832,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                   imageBuffer = [];
                 };
 
+                let inSourcesSection = false;
                 while (lIdx < lines.length) {
                   const rawLine = lines[lIdx];
                   const trimmed = rawLine.trim();
@@ -642,6 +861,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                           headers={table.headers}
                           alignments={table.alignments}
                           rows={table.rows}
+                          inlineCtx={inlineCtx}
                         />
                       );
                       lIdx = table.endIndex;
@@ -650,7 +870,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                   }
 
                   if (heading) {
-                    const headingContent = renderInline(heading.text);
+                    inSourcesSection = /^(?:Sources|References|Citations|Bibliography)\b/i.test(
+                      heading.text
+                    );
+                    const headingContent = renderInline(heading.text, 0, `${prefix}-h-${lIdx}`, {
+                      ...inlineCtx,
+                      allowBareCitations: false,
+                    });
                     if (heading.level === 1) {
                       elements.push(
                         <h1 key={`${prefix}-h-${lIdx}`} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
@@ -692,6 +918,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                     continue;
                   }
 
+                  const activeLineCtx: InlineRenderContext = inSourcesSection
+                    ? { ...inlineCtx, allowBareCitations: false, showLinkFavicons: true }
+                    : inlineCtx;
+
                   if (isMarkdownHorizontalRule(trimmed)) {
                     elements.push(
                       <hr
@@ -714,7 +944,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                           )
                         : blockquote.lines.map((qLine, qi) =>
                             qLine.trim() ? (
-                              <p key={qi}>{renderInline(qLine.trim())}</p>
+                              <p key={qi}>{renderInline(qLine.trim(), 0, `${prefix}-bq-${lIdx}-${qi}`, activeLineCtx)}</p>
                             ) : (
                               <div key={qi} className="h-1.5" />
                             )
@@ -735,14 +965,25 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                   if (listBlock) {
                     listBlock.lists.forEach((node, nIdx) => {
                       elements.push(
-                        renderMarkdownListTree(node, `${prefix}-list-${lIdx}-${nIdx}`)
+                        renderMarkdownListTree(node, `${prefix}-list-${lIdx}-${nIdx}`, 0, activeLineCtx)
                       );
                     });
                     lIdx = listBlock.endIndex;
                     continue;
                   }
 
-                  elements.push(<p key={`${prefix}-p-${lIdx}`}>{renderInline(trimmed)}</p>);
+                  const isInlineSourcesLine = /^\*{0,2}(?:Sources|References|Citations)\*{0,2}\s*:/i.test(
+                    trimmed
+                  );
+                  const paragraphCtx: InlineRenderContext = isInlineSourcesLine
+                    ? { ...activeLineCtx, showLinkFavicons: true }
+                    : activeLineCtx;
+
+                  elements.push(
+                    <p key={`${prefix}-p-${lIdx}`}>
+                      {renderInline(trimmed, 0, `${prefix}-p-${lIdx}`, paragraphCtx)}
+                    </p>
+                  );
                   lIdx += 1;
                 }
                 flushImages(`${prefix}-end`);

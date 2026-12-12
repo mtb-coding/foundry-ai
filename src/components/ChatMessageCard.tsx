@@ -73,6 +73,7 @@ import { diffWorkspaceSnapshots, summarizeWorkspaceDiff } from '../utils/workspa
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import type { MessageVersionInfo } from '../utils/messageVersions';
 import { extractSourcesFromTurn } from '../utils/messageSources';
+import { SiteFavicon } from './SiteFavicon';
 import {
   REGENERATE_MODIFIERS,
   type RegenerateModifierId,
@@ -1573,7 +1574,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               {roundThinking && <ThinkingPanel text={roundThinking} />}
               {roundParsed.segments.map((seg, j) =>
                 seg.kind === 'text' ? (
-                  <MarkdownRenderer key={j} text={seg.text} theme={theme} />
+                  <MarkdownRenderer key={j} text={seg.text} theme={theme} sources={messageSources} />
                 ) : null
               )}
               {roundSteps.length > 0 && (
@@ -1607,7 +1608,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       <div className="space-y-3">
         {parsed.segments.map((seg, i) => {
           if (seg.kind === 'text') {
-            return <MarkdownRenderer key={i} text={seg.text} theme={theme} />;
+            return <MarkdownRenderer key={i} text={seg.text} theme={theme} sources={messageSources} />;
           }
 
           if (seg.kind === 'artifact') {
@@ -2223,9 +2224,10 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 {messageSources.slice(0, 3).map((src) => (
                   <span
                     key={src.url}
-                    className="px-1.5 py-0.5 rounded-md bg-zinc-200/70 dark:bg-white/[0.06] text-[10.5px] font-mono text-zinc-600 dark:text-zinc-300 truncate max-w-[140px]"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-200/70 dark:bg-white/[0.06] text-[10.5px] text-zinc-700 dark:text-zinc-200 truncate max-w-[160px]"
                   >
-                    {src.domain}
+                    <SiteFavicon domain={src.domain} title={src.title} className="translate-y-0" />
+                    <span className="truncate">{src.title || src.domain}</span>
                   </span>
                 ))}
                 {messageSources.length > 3 && (
@@ -2256,8 +2258,11 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   className="group/src flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors min-w-0"
                 >
                   <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100 group-hover/src:text-blue-600 dark:group-hover/src:text-blue-400 truncate">
-                      {src.title}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <SiteFavicon domain={src.domain} title={src.title} className="translate-y-0" />
+                      <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100 group-hover/src:text-blue-600 dark:group-hover/src:text-blue-400 truncate">
+                        {src.title}
+                      </div>
                     </div>
                     <div className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 truncate">
                       {src.domain}

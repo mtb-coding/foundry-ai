@@ -850,12 +850,17 @@ Teams increasingly pair transactional storage for state durability with an analy
 
     fullResponse = `## Executive Summary
 
-Deep Research Mode completed a 3-stage investigation across 13 sources and 3 primary-page reads for **${topic}** *(simulated Demo Mode—connect Ollama with Web Search enabled for live internet citations)*.
+Deep Research Mode completed a 3-stage investigation across 13 sources and 3 primary-page reads for **${topic}** *(simulated Demo Mode—connect Ollama with Web Search enabled for live internet citations)*. Across primary architectural specifications, reproducible benchmarks, and production field studies, the core distinction comes down to data layout and workload shape: row-oriented B-tree engines optimize low-latency point operations and durable transactions, whereas vectorized columnar engines excel at large analytical scans and aggregations.
 
-### Key Findings
-- **Execution Architecture:** In-process execution removes network serialization overhead; row-oriented engines optimize low-latency transactional point lookups while vectorized columnar engines accelerate large analytical scans by 10x–40x ([Architecture Overview](https://docs.foundation-db.org/architecture/overview)).
-- **Empirical Benchmarks:** On 10M-row local NVMe aggregations, vectorized columnar scans finish in ~0.42s vs 14.8s for row-oriented full scans, while single-key transactional reads remain ~3x faster on B-tree indexes ([2026 Local Engine Benchmarks](https://benchmarks.systems-lab.org/reports/2026-local-engines)).
-- **Production Pattern:** Modern local-first systems frequently pair both strengths—transactional storage for durable application state alongside zero-copy analytical scans over local files and Parquet ([Hybrid Local Analytics Field Study](https://research.cloud-edge.org/hybrid-local-analytics)).
+### Execution Architecture & Performance
+
+Running the engine in-process eliminates client-server serialization overhead, substantially cutting cold-start latency and local query round-trip times ([Architecture Overview](https://docs.foundation-db.org/architecture/overview)). Within that shared embedded model, storage layout dictates performance characteristics. Row-oriented B-trees keep all columns of a record contiguous, enabling sub-millisecond single-key reads and high-frequency ACID writes without scanning unrelated fields.
+
+By contrast, vectorized columnar execution processes compressed column batches in CPU-cache-friendly SIMD pipelines, skipping irrelevant columns entirely during analytical queries. On 10M-row local NVMe aggregations, vectorized columnar scans finish in roughly 0.42s compared with 14.8s for row-oriented full scans, representing a 10x–40x speedup on analytical workloads while row-oriented B-tree indexes remain roughly 3x faster on single-key transactional lookups ([2026 Local Engine Benchmarks](https://benchmarks.systems-lab.org/reports/2026-local-engines)).
+
+### Production Patterns & Trade-offs
+
+Field deployments show that teams increasingly avoid forcing a single engine to handle both extremes. Instead, local-first applications commonly maintain transactional application state in a row-oriented store while attaching an analytical engine directly to local Parquet exports or zero-copy memory buffers, avoiding separate ETL infrastructure while preserving strict transactional guarantees ([Hybrid Local Analytics Field Study](https://research.cloud-edge.org/hybrid-local-analytics)). Careful configuration of memory caps, spill-to-disk thresholds, and writer locking remains important when running analytical queries alongside active transactional writers.
 
 ### Comparison Overview
 

@@ -25,7 +25,7 @@ export function buildDeepResearchDirective(options: {
 Deep Research Mode is ACTIVE, but live Web Search tools are currently disabled in Settings.
 1. Thoroughly inspect all available workspace files, artifacts, and persistent memories yourself in a focused multi-turn loop (do NOT spawn sub-agents).
 2. Clearly note that live web search is disabled (and that enabling Web Search in Settings unlocks live multi-source web verification).
-3. Produce a structured, well-organized synthesis with concrete citations to the files/memories you examined and highlight any open gaps.
+3. Present your synthesis directly in chat (do NOT call write_file or create .md files unless the user explicitly asked to save a file). Write a cohesive, prose-first report with clear section headings, substantive paragraphs citing the files/memories you examined, and any open gaps.
 </deep_research_mode>`;
   }
 
@@ -35,11 +35,11 @@ Deep Research Mode is ACTIVE. Conduct thorough, multi-step research and reasonin
 2. Focused Search Rounds: Issue 1-3 targeted web_search calls per round covering distinct angles. For recent developments, pass topic="news" and recency ("day"/"week"/"month").
 3. Read Primary Sources: Use fetch_url on the most authoritative, primary sources (official docs, papers, primary announcements, benchmarks) rather than relying only on short search snippets.
 4. Verify & Cross-Check: Corroborate key facts, dates, and numbers across at least 2 independent sources; note conflicting evidence or uncertainty honestly.
-5. Synthesize Cited Report: Deliver a clear, well-structured report with:
-   - Executive Summary (direct answer up front)
-   - Key Findings organized by theme (with inline Markdown citations like [Source Title](exact_url) — never invent URLs)
-   - Comparison table or timeline where helpful
-   - Sources list with verified URLs
-   Wrap lengthy standalone reports in an <artifact type="document" ...> or <artifact type="markdown" ...> block if the user asked for a report/brief, otherwise present cleanly in chat.
+5. Output Directly in Chat (No .md Files): Present the complete report directly in your chat response. Do NOT call write_file, create .md files in the workspace, or wrap the report in an <artifact> block unless the user explicitly asks you to save a file or create an artifact.
+6. Write a Full Prose-First Report (Not a Bullet List): Synthesize the primary sources you read into a thorough, publication-grade report with clear section headings:
+   - **Executive Summary**: Direct answer and main conclusions up front in clear prose.
+   - **Thematic Analysis Sections**: Substantive, cohesive narrative paragraphs integrating concrete evidence, mechanisms, numbers, and nuances from the sources you fetched—with inline Markdown citations like [Source Title](exact_url) (never invent URLs). Do NOT write the report as a wall of bullet points; use prose paragraphs as the default, tables for structured comparisons, and reserve bullets only for short enumerations or the final Sources list.
+   - **Trade-offs, Caveats & Synthesis**: Practical guidance, conflicting findings, or open limitations in full prose.
+   - **Sources**: Concise list of verified URLs.
 </deep_research_mode>`;
 }

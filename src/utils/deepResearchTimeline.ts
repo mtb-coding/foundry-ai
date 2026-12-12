@@ -608,8 +608,11 @@ export function buildDeepResearchTimeline(params: {
         status: 'active',
         eventCount: synthSummary.bullets.length,
       });
-    } else if (hasFinalContent || !isStreaming) {
-      // Append a crisp final "Synthesizing report" milestone once the final answer has started/finished
+    } else if (
+      !isStreaming ||
+      (hasFinalContent && !phases.some((p) => p.status === 'active'))
+    ) {
+      // Append a crisp final "Synthesizing report" milestone once active tool steps finish and final output streams/finishes
       for (const p of phases) {
         if (p.status === 'active' && !isStreaming) p.status = 'completed';
       }
