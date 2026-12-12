@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   executeWorkspaceTool,
+  extractStreamingArtifactsFromSteps,
   extractStreamingToolSteps,
   filterActiveAgentTools,
   parseXmlToolCalls,
@@ -2126,6 +2127,132 @@ test('runLiveOllamaAgentLoop executes write_artifact end-to-end, streams progres
   assert.equal(result.steps.filter((s) => s.name === 'write_artifact' && s.status === 'completed').length, 1);
   assert.equal(result.steps.filter((s) => s.name === 'patch_artifact' && s.status === 'completed').length, 1);
   assert.match(result.text, /Counter Widget artifact/);
+});
+
+test('extractStreamingToolSteps populates live streamingOutput for write_artifact, write_file, and patches across native, JSON, XML, and tag streams', () => {
+  // 1. Partial native JSON arguments for write_artifact (bare arguments string with title, type, escaped newlines)
+  const partialArtifactNative = extractStreamingToolSteps(
+    '',
+    [
+      {
+        function: {
+          name: 'write_artifact',
+          arguments:
+            '{"title":"Step Sequencer","type":"react","content":"import React from \\"react\\";\\nexport default function App() {\\n  return <div>Seq',
+        },
+      },
+    ],
+    0,
+    false
+  );
+  assert.equal(partialArtifactNative.length, 1);
+  assert.equal(partialArtifactNative[0].name, 'write_artifact');
+  assert.equal(partialArtifactNative[0].arguments.title, 'Step Sequencer');
+  assert.equal(partialArtifactNative[0].arguments.type, 'react');
+  assert.equal(
+    partialArtifactNative[0].streamingOutput,
+    'import React from "react";\nexport default function App() {\n  return <div>Seq'
+  );
+  assert.match(String(partialArtifactNative[0].arguments._liveProgress), /writing ~3 lines/);
+
+  // 2. Partial JSON inside <tool_call> for write_file (even when code inside content contains nested keys)
+  const partialFileJsonXml = `<tool_call>{"name":"write_file","arguments":{"path":"src/App.tsx","content":"const cfg = { \\"path\\": \\"nested\\" };\\nexport default cfg;`;
+  const partialFileSteps = extractStreamingToolSteps(partialFileJsonXml, undefined, 0, false);
+  assert.equal(partialFileSteps.length, 1);
+  assert.equal(partialFileSteps[0].name, 'write_file');
+  assert.equal(partialFileSteps[0].arguments.path, 'src/App.tsx');
+  assert.equal(
+    partialFileSteps[0].streamingOutput,
+    'const cfg = { "path": "nested" };\nexport default cfg;'
+  );
+
+  // 3. Partial Qwen3.5 XML <function=write_artifact> with <parameter=content>
+  const partialArtifactXml = `<tool_call>\n<function=write_artifact>\n<parameter=title>Solar Demo</parameter>\n<parameter=type>html</parameter>\n<parameter=content>\n<!DOCTYPE html>\n<html><body>Hi`;
+  const liveArtifactXml = extractStreamingToolSteps(partialArtifactXml, undefined, 0, false);
+  assert.equal(liveArtifactXml.length, 1);
+  assert.equal(liveArtifactXml[0].name, 'write_artifact');
+  assert.equal(liveArtifactXml[0].arguments.title, 'Solar Demo');
+  assert.equal(liveArtifactXml[0].streamingOutput, '<!DOCTYPE html>\n<html><body>Hi');
+
+  // 4. Inline streaming <foundry_file> and <artifact> tags
+  const inlineFileSteps = extractStreamingToolSteps(
+    '<foundry_file path="src/main.ts">\nconsole.log(1);\nconsole.log(2);',
+    undefined,
+    0,
+    false
+  );
+  assert.equal(inlineFileSteps.length, 1);
+  assert.equal(inlineFileSteps[0].name, 'write_file');
+  assert.equal(inlineFileSteps[0].streamingOutput, 'console.log(1);\nconsole.log(2);');
+
+  const inlinePatchSteps = extractStreamingToolSteps(
+    '<foundry_patch path="src/main.ts">\n<<<<<<< SEARCH\nconsole.log(1);\n=======\nconsole.log(42);',
+    undefined,
+    0,
+    false
+  );
+  assert.equal(inlinePatchSteps.length, 1);
+  assert.equal(inlinePatchSteps[0].name, 'patch_file');
+  assert.equal(inlinePatchSteps[0].streamingOutput, 'console.log(42);');
+});
+
+test('extractStreamingArtifactsFromSteps converts running write_artifact tool steps into Studio streaming artifacts and skips inline tags', () => {
+  const steps = extractStreamingToolSteps(
+    '',
+    [
+      {
+        function: {
+          name: 'write_artifact',
+          arguments:
+            '{"title":"Audio Synth","type":"react","content":"export default function App() {\\n  return <main>Synth</main>;',
+        },
+      },
+    ],
+    0,
+    false
+  );
+  const studioDrafts = extractStreamingArtifactsFromSteps(steps, {});
+  assert.equal(studioDrafts.length, 1);
+  assert.equal(studioDrafts[0].id, 'audio-synth');
+  assert.equal(studioDrafts[0].title, 'Audio Synth');
+  assert.equal(studioDrafts[0].type, 'react');
+  assert.equal(studioDrafts[0].language, 'tsx');
+  assert.equal(studioDrafts[0].isStreaming, true);
+  assert.match(studioDrafts[0].content, /return <main>Synth<\/main>;/);
+
+  // Inline <artifact> tag step is already handled by parseAssistantResponse and should be skipped
+  const inlineTagSteps = extractStreamingToolSteps(
+    '<artifact id="inline-demo" title="Inline Demo" type="html"><h1>Hi',
+    undefined,
+    0,
+    false
+  );
+  assert.equal(extractStreamingArtifactsFromSteps(inlineTagSteps, {}).length, 0);
+});
+
+test('runLiveOllamaAgentLoop persists completed write_artifact/write_file tag steps instead of dropping them on completion', async () => {
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u1', role: 'user', content: 'Build a file and artifact', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async () => ({
+      text: '<artifact id="viz" title="Viz" type="html"><h1>Hi</h1></artifact>\n<foundry_file path="src/note.txt">hello</foundry_file>',
+      thinking: '',
+      toolCalls: [],
+      stats: {},
+    }),
+  });
+
+  assert.equal(result.steps.length, 2);
+  assert.equal(result.steps[0].name, 'write_artifact');
+  assert.equal(result.steps[0].status, 'completed');
+  assert.equal(result.steps[1].name, 'write_file');
+  assert.equal(result.steps[1].status, 'completed');
 });
 
 

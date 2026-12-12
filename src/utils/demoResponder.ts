@@ -12,7 +12,12 @@ import type {
 } from '../types/harness';
 import { estimateTokens, isPythonLanguage, parseAssistantResponse, inferLanguageFromPath } from './harnessParser';
 import { extractInvokedSkills, findSkillByTarget } from './skillStore';
-import { executeWorkspaceTool, resolveArtifactVersionEntry, type ToolExecutionContext } from './agentRunner';
+import {
+  clipStreamingCodePreview,
+  executeWorkspaceTool,
+  resolveArtifactVersionEntry,
+  type ToolExecutionContext,
+} from './agentRunner';
 import { applySurgicalPatch } from './surgicalPatch';
 import { parseDayOfWeek } from './routineStore';
 import { formatAutoVerifyStepOutput, verifyWorkspaceStatic } from './autoVerify';
@@ -1264,11 +1269,15 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
             id: a.id,
             title: a.title,
             type: a.type,
+            language: a.language,
             ...(a.isStreaming
               ? { _liveProgress: `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...` }
               : {}),
           },
           status: a.isStreaming ? 'running' : 'completed',
+          ...(a.isStreaming && a.content
+            ? { streamingOutput: clipStreamingCodePreview(a.content) }
+            : {}),
           output: a.isStreaming ? undefined : `Wrote artifact "${a.title}" (${lines} lines).`,
         });
       });
@@ -1284,11 +1293,24 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
               : {}),
           },
           status: f.isStreaming ? 'running' : 'completed',
+          ...(f.isStreaming && f.content
+            ? { streamingOutput: clipStreamingCodePreview(f.content) }
+            : {}),
           output: f.isStreaming ? undefined : `Wrote ${f.path} (${lines} lines).`,
         });
       });
       parsedPartial.patches.forEach((p, idx) => {
         const isArtifact = p.targetType === 'artifact' || Boolean(p.artifactId);
+        const rawReplace = p.hunks[p.hunks.length - 1]?.replace;
+        const replaceIdx = p.rawContent.lastIndexOf('=======');
+        const partialPatchText =
+          rawReplace ||
+          (replaceIdx >= 0
+            ? p.rawContent
+                .slice(replaceIdx + 7)
+                .replace(/\n>>>>>>>\s*REPLACE[\s\S]*$/i, '')
+                .replace(/^\r?\n/, '')
+            : p.rawContent);
         liveSteps.push({
           id: `demo-stream-patch-${idx}`,
           name: isArtifact ? 'patch_artifact' : 'patch_file',
@@ -1297,6 +1319,9 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
             ...(p.isStreaming ? { _liveProgress: 'streaming patch...' } : {}),
           },
           status: p.isStreaming ? 'running' : 'completed',
+          ...(p.isStreaming && partialPatchText.trim()
+            ? { streamingOutput: clipStreamingCodePreview(partialPatchText) }
+            : {}),
         });
       });
     }

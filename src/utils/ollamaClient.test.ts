@@ -8,6 +8,7 @@ import {
   clearThinkingSupportCache,
   isReasoningModelName,
   isVisionModelName,
+  mergeIncomingOllamaToolCalls,
   resolveThinkingBudget,
   shouldCutThinking,
   supportsThinkingFromShow,
@@ -215,6 +216,36 @@ test('buildOllamaMessagesPayload keeps messages[0] constant across turns and pla
     assistantReply: 'Looks good.',
   });
   assert.deepEqual(prefix.wireMessages, turn2.slice(0, 3));
+});
+
+test('mergeIncomingOllamaToolCalls appends incremental string deltas without duplicating calls', () => {
+  let calls = mergeIncomingOllamaToolCalls([], [
+    { index: 0, id: 'call_1', function: { name: 'write_file', arguments: '{"path":"src/App.tsx",' } },
+  ]);
+  calls = mergeIncomingOllamaToolCalls(calls, [
+    { index: 0, function: { name: '', arguments: '"content":"hello\\nworld"}' } },
+  ]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, 'call_1');
+  assert.equal(calls[0].function.name, 'write_file');
+  assert.equal(calls[0].function.arguments, '{"path":"src/App.tsx","content":"hello\\nworld"}');
+
+  // Also merges when backend repeats name without index while prior JSON is incomplete
+  let repeated = mergeIncomingOllamaToolCalls([], [
+    { function: { name: 'write_artifact', arguments: '{"title":"Demo",' } },
+  ]);
+  repeated = mergeIncomingOllamaToolCalls(repeated, [
+    { function: { name: 'write_artifact', arguments: '"content":"<svg/>"}' } },
+  ]);
+  assert.equal(repeated.length, 1);
+  assert.equal(repeated[0].function.arguments, '{"title":"Demo","content":"<svg/>"}');
+
+  // Distinct completed parallel calls remain separate entries
+  const parallel = mergeIncomingOllamaToolCalls(
+    [{ function: { name: 'read_file', arguments: { path: 'a.ts' } } }],
+    [{ function: { name: 'read_file', arguments: { path: 'b.ts' } } }]
+  );
+  assert.equal(parallel.length, 2);
 });
 
 

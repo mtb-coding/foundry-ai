@@ -235,6 +235,34 @@ const RunningElapsedBadge: React.FC<{ startedAt?: number }> = ({ startedAt }) =>
   return <span className="text-zinc-400 tabular-nums">{elapsedSec}s</span>;
 };
 
+const StreamingToolOutputBox: React.FC<{ text: string }> = ({ text }) => {
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const pinnedRef = useRef(true);
+
+  const handleScroll = useCallback(() => {
+    const el = preRef.current;
+    if (!el) return;
+    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+  }, []);
+
+  useEffect(() => {
+    const el = preRef.current;
+    if (!el || !pinnedRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [text]);
+
+  return (
+    <pre
+      ref={preRef}
+      onScroll={handleScroll}
+      data-testid="streaming-tool-output"
+      className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300 bg-zinc-50 dark:bg-[#0E0E11] border border-blue-500/20 rounded-lg p-2.5 max-h-36 overflow-auto whitespace-pre-wrap"
+    >
+      {text}
+    </pre>
+  );
+};
+
 const SubAgentRunCard: React.FC<{
   sub: SubAgentRunSummary;
   onOpen: (subId: string) => void;
@@ -736,12 +764,7 @@ const ToolStepsPanel: React.FC<{
         ) : null}
 
         {isRunning && step.streamingOutput && (
-          <pre
-            data-testid="streaming-tool-output"
-            className="text-[11px] font-mono text-zinc-700 dark:text-zinc-300 bg-zinc-50 dark:bg-[#0E0E11] border border-blue-500/20 rounded-lg p-2.5 max-h-36 overflow-auto whitespace-pre-wrap"
-          >
-            {step.streamingOutput}
-          </pre>
+          <StreamingToolOutputBox text={step.streamingOutput} />
         )}
 
         {hasRegularOutput && (

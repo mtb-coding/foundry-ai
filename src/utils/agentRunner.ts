@@ -1076,77 +1076,351 @@ export function stripStreamingToolCallMarkup(text: string): string {
     .trimEnd();
 }
 
-function extractPartialXmlToolCallArgs(rawBody: string): {
+const STREAMING_CODE_PREVIEW_MAX_CHARS = 12_000;
+
+export function clipStreamingCodePreview(
+  raw: string,
+  maxChars = STREAMING_CODE_PREVIEW_MAX_CHARS
+): string {
+  const normalized = raw.replace(/^\n/, '');
+  if (normalized.length <= maxChars) return normalized;
+  return `... [earlier lines] ...\n${normalized.slice(-maxChars)}`;
+}
+
+function readPartialJsonString(
+  raw: string,
+  quoteIdx: number
+): { value: string; nextIdx: number; closed: boolean } {
+  let out = '';
+  let i = quoteIdx + 1;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') {
+      return { value: out, nextIdx: i + 1, closed: true };
+    }
+    if (ch === '\\') {
+      if (i + 1 >= raw.length) {
+        return { value: out, nextIdx: raw.length, closed: false };
+      }
+      const esc = raw[i + 1];
+      if (esc === 'n') {
+        out += '\n';
+        i += 2;
+      } else if (esc === 'r') {
+        out += '\r';
+        i += 2;
+      } else if (esc === 't') {
+        out += '\t';
+        i += 2;
+      } else if (esc === 'b') {
+        out += '\b';
+        i += 2;
+      } else if (esc === 'f') {
+        out += '\f';
+        i += 2;
+      } else if (esc === '"' || esc === '\\' || esc === '/') {
+        out += esc;
+        i += 2;
+      } else if (esc === 'u') {
+        const hex = raw.slice(i + 2, i + 6);
+        if (hex.length < 4) {
+          return { value: out, nextIdx: raw.length, closed: false };
+        }
+        const code = Number.parseInt(hex, 16);
+        if (Number.isFinite(code)) {
+          out += String.fromCharCode(code);
+        } else {
+          out += `\\u${hex}`;
+        }
+        i += 6;
+      } else {
+        out += esc;
+        i += 2;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return { value: out, nextIdx: raw.length, closed: false };
+}
+
+function extractPartialJsonFields(
+  rawBody: string,
+  hasExplicitFallbackName: boolean
+): {
+  topLevelName?: string;
+  fields: Record<string, unknown>;
+} {
+  const fields: Record<string, unknown> = {};
+  let topLevelName: string | undefined;
+  let argumentsDepth: number | null = null;
+  const stack: Array<{
+    type: 'object' | 'array';
+    expectKey: boolean;
+    expectColon: boolean;
+    pendingKey?: string;
+  }> = [];
+
+  let i = 0;
+  while (i < rawBody.length) {
+    const ch = rawBody[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+
+    const cur = stack[stack.length - 1];
+    if (ch === '"') {
+      const str = readPartialJsonString(rawBody, i);
+      i = str.nextIdx;
+      if (cur && cur.type === 'object') {
+        if (cur.expectKey) {
+          if (!str.closed) break;
+          cur.pendingKey = str.value;
+          cur.expectKey = false;
+          cur.expectColon = true;
+        } else if (cur.pendingKey && !cur.expectColon) {
+          const depth = stack.length;
+          if (depth === 1 && !hasExplicitFallbackName && cur.pendingKey === 'name') {
+            topLevelName = str.value;
+          } else if (
+            (argumentsDepth !== null && depth === argumentsDepth) ||
+            (argumentsDepth === null && depth === 1)
+          ) {
+            fields[cur.pendingKey] = str.value;
+          }
+          cur.pendingKey = undefined;
+          if (!str.closed) break;
+        }
+      }
+      if (!str.closed) break;
+      continue;
+    }
+
+    if (ch === ':') {
+      if (cur && cur.type === 'object') {
+        cur.expectColon = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '{') {
+      if (
+        cur &&
+        cur.type === 'object' &&
+        !cur.expectColon &&
+        cur.pendingKey === 'arguments' &&
+        stack.length === 1 &&
+        !hasExplicitFallbackName
+      ) {
+        argumentsDepth = 2;
+      }
+      stack.push({ type: 'object', expectKey: true, expectColon: false });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '}') {
+      stack.pop();
+      const parent = stack[stack.length - 1];
+      if (parent && parent.type === 'object') {
+        parent.pendingKey = undefined;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '[') {
+      stack.push({ type: 'array', expectKey: false, expectColon: false });
+      i += 1;
+      continue;
+    }
+
+    if (ch === ']') {
+      stack.pop();
+      const parent = stack[stack.length - 1];
+      if (parent && parent.type === 'object') {
+        parent.pendingKey = undefined;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ',') {
+      if (cur && cur.type === 'object') {
+        cur.expectKey = true;
+        cur.expectColon = false;
+        cur.pendingKey = undefined;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (cur && cur.type === 'object' && cur.pendingKey && !cur.expectColon) {
+      let end = i;
+      while (
+        end < rawBody.length &&
+        rawBody[end] !== ',' &&
+        rawBody[end] !== '}' &&
+        rawBody[end] !== ']' &&
+        rawBody[end] !== ' ' &&
+        rawBody[end] !== '\n' &&
+        rawBody[end] !== '\r' &&
+        rawBody[end] !== '\t'
+      ) {
+        end += 1;
+      }
+      const token = rawBody.slice(i, end);
+      const depth = stack.length;
+      const inTargetDepth =
+        (argumentsDepth !== null && depth === argumentsDepth) ||
+        (argumentsDepth === null && depth === 1);
+      if (inTargetDepth) {
+        if (token === 'true') fields[cur.pendingKey] = true;
+        else if (token === 'false') fields[cur.pendingKey] = false;
+        else if (/^-?\d+(?:\.\d+)?$/.test(token)) fields[cur.pendingKey] = Number(token);
+      }
+      cur.pendingKey = undefined;
+      i = Math.max(end, i + 1);
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return { topLevelName, fields };
+}
+
+function buildWriteStreamingPreview(
+  name: string,
+  args: Record<string, unknown>
+): { streamingOutput?: string; liveProgress?: string } {
+  if (name === 'write_file' || name === 'write_artifact') {
+    const content = typeof args.content === 'string' ? args.content : '';
+    if (content.length > 0) {
+      const normalized = content.replace(/^\n/, '');
+      const lineCount = Math.max(1, normalized.split('\n').length);
+      return {
+        streamingOutput: clipStreamingCodePreview(normalized),
+        liveProgress: `writing ~${lineCount} ${lineCount === 1 ? 'line' : 'lines'}...`,
+      };
+    }
+    return {};
+  }
+
+  if (name === 'patch_file' || name === 'patch_artifact') {
+    const raw =
+      typeof args.replace === 'string' && args.replace.length > 0
+        ? args.replace
+        : typeof args.patch === 'string' && args.patch.length > 0
+        ? args.patch
+        : typeof args.search === 'string' && args.search.length > 0
+        ? args.search
+        : '';
+    if (raw.length > 0) {
+      const normalized = raw.replace(/^\n/, '');
+      const lineCount = Math.max(1, normalized.split('\n').length);
+      return {
+        streamingOutput: clipStreamingCodePreview(normalized),
+        liveProgress: `patching (~${lineCount} ${lineCount === 1 ? 'line' : 'lines'})...`,
+      };
+    }
+    return {};
+  }
+
+  return {};
+}
+
+function extractStreamingPatchPreview(rawContent: string, fallbackReplace?: string): string {
+  if (fallbackReplace && fallbackReplace.trim()) {
+    return clipStreamingCodePreview(fallbackReplace);
+  }
+  const replaceIdx = rawContent.lastIndexOf('=======');
+  if (replaceIdx >= 0) {
+    const tail = rawContent
+      .slice(replaceIdx + 7)
+      .replace(/\n>>>>>>>\s*REPLACE[\s\S]*$/i, '')
+      .replace(/^\r?\n/, '');
+    if (tail.length > 0) return clipStreamingCodePreview(tail);
+  }
+  if (rawContent.trim().length > 0) {
+    return clipStreamingCodePreview(rawContent);
+  }
+  return '';
+}
+
+function extractPartialXmlToolCallArgs(
+  rawBody: string,
+  fallbackName?: string
+): {
   name: string;
   arguments: Record<string, unknown>;
+  streamingOutput?: string;
 } {
   const xmlFnMatch = rawBody.match(/<function\s*=\s*([a-zA-Z0-9_.-]+)\s*>/i);
   if (xmlFnMatch) {
-    const name = xmlFnMatch[1].trim() || 'tool_call';
+    const name = xmlFnMatch[1].trim() || fallbackName || 'tool_call';
     const args: Record<string, unknown> = {};
     const paramRegex = /<parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)(?:<\/parameter>|$)/gi;
     let pm: RegExpExecArray | null;
     while ((pm = paramRegex.exec(rawBody)) !== null) {
       const key = pm[1].trim();
-      const val = pm[2].replace(/^\n/, '').replace(/\n$/, '');
-      if (key === 'content' || key === 'replace' || key === 'instructions') {
-        const lineCount = Math.max(1, val.split('\n').length);
-        args._liveProgress =
-          name === 'patch_file' || name === 'patch_artifact'
-            ? `patching (~${lineCount} ${lineCount === 1 ? 'line' : 'lines'})...`
-            : `writing ~${lineCount} ${lineCount === 1 ? 'line' : 'lines'}...`;
+      const rawParamBody = pm[2];
+      const val = rawParamBody.replace(/^\n/, '').replace(/\n$/, '');
+      if (
+        key === 'content' ||
+        key === 'replace' ||
+        key === 'patch' ||
+        key === 'instructions' ||
+        key === 'search'
+      ) {
+        args[key] = rawParamBody.replace(/^\n/, '');
       } else if (val.trim()) {
         args[key] = val.trim();
       }
     }
-    if (!args._liveProgress) {
+    const preview = buildWriteStreamingPreview(name, args);
+    if (preview.liveProgress) {
+      args._liveProgress = preview.liveProgress;
+    } else if (typeof args.instructions === 'string' && args.instructions.length > 0) {
+      const lineCount = Math.max(1, args.instructions.split('\n').length);
+      args._liveProgress = `writing ~${lineCount} ${lineCount === 1 ? 'line' : 'lines'}...`;
+    } else {
       args._liveProgress = 'streaming arguments...';
     }
-    return { name, arguments: args };
+    return {
+      name,
+      arguments: args,
+      ...(preview.streamingOutput ? { streamingOutput: preview.streamingOutput } : {}),
+    };
   }
 
-  const nameMatch = rawBody.match(/"name"\s*:\s*"([^"]+)"/);
-  const name = nameMatch?.[1]?.trim() || 'tool_call';
-  const args: Record<string, unknown> = {};
+  const parsedJson = extractPartialJsonFields(rawBody, Boolean(fallbackName));
+  const name = parsedJson.topLevelName?.trim() || fallbackName || 'tool_call';
+  const args: Record<string, unknown> = { ...parsedJson.fields };
 
-  const simpleKeys = [
-    'path',
-    'id',
-    'artifact',
-    'command',
-    'query',
-    'target',
-    'slug',
-    'url',
-    'source',
-    'directory',
-    'pattern',
-  ] as const;
-  for (const key of simpleKeys) {
-    const m = rawBody.match(new RegExp(`"${key}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)"`));
-    if (m && m[1]) {
-      args[key] = m[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-    }
-  }
-
-  const contentIdx = rawBody.search(/"(?:content|replace|instructions)"\s*:\s*"/);
-  if (contentIdx >= 0) {
-    const tail = rawBody.slice(contentIdx);
-    const newlineCount = (tail.match(/\\n/g)?.length || 0) + 1;
-    args._liveProgress =
-      name === 'patch_file' || name === 'patch_artifact'
-        ? `patching (~${newlineCount} ${newlineCount === 1 ? 'line' : 'lines'})...`
-        : `writing ~${newlineCount} ${newlineCount === 1 ? 'line' : 'lines'}...`;
+  const preview = buildWriteStreamingPreview(name, args);
+  if (preview.liveProgress) {
+    args._liveProgress = preview.liveProgress;
+  } else if (typeof args.instructions === 'string' && args.instructions.length > 0) {
+    const lineCount = Math.max(1, args.instructions.split('\n').length);
+    args._liveProgress = `writing ~${lineCount} ${lineCount === 1 ? 'line' : 'lines'}...`;
   } else {
     args._liveProgress = 'streaming arguments...';
   }
 
-  return { name, arguments: args };
+  return {
+    name,
+    arguments: args,
+    ...(preview.streamingOutput ? { streamingOutput: preview.streamingOutput } : {}),
+  };
 }
 
 /**
  * Extracts live in-progress AgentToolSteps while a model turn is still streaming:
- * - Native Ollama tool_calls emitted mid-stream
+ * - Native Ollama / OpenAI / Cloud tool_calls emitted mid-stream
  * - Closed or partially streamed <tool_call>{...} or <tool_call><function=...> payloads
  * - In-progress <foundry_file> / <foundry_patch> / <artifact> tags written directly in text
  * - Silent native tool-call buffering by Ollama after thinking/prose (`bufferingToolCall`)
@@ -1163,27 +1437,40 @@ export function extractStreamingToolSteps(
     nativeToolCalls.forEach((raw, idx) => {
       const normalized = normalizeNativeToolCall(raw);
       let args: Record<string, unknown> = { ...normalized.arguments };
+      let streamingOutput: string | undefined;
       if (
-        Object.keys(args).length === 0 &&
+        (Object.keys(args).length === 0 || normalized.parseError) &&
         typeof raw.function.arguments === 'string' &&
         raw.function.arguments.trim().length > 0
       ) {
-        args = extractPartialXmlToolCallArgs(raw.function.arguments).arguments;
+        const partial = extractPartialXmlToolCallArgs(raw.function.arguments, normalized.name);
+        args = { ...partial.arguments, ...args };
+        streamingOutput = partial.streamingOutput;
+      }
+      const preview = buildWriteStreamingPreview(normalized.name, args);
+      if (preview.streamingOutput) {
+        streamingOutput = preview.streamingOutput;
       }
       if (
         (normalized.name === 'write_file' || normalized.name === 'write_artifact') &&
-        typeof args.content === 'string'
+        typeof args.content === 'string' &&
+        args.content.length > 0
       ) {
-        const lines = args.content.split('\n').length;
-        args._liveProgress = `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...`;
+        const isPartial =
+          Boolean(normalized.parseError) || Object.keys(normalized.arguments).length === 0;
+        const lines = Math.max(1, args.content.replace(/^\n/, '').split('\n').length);
+        args._liveProgress = isPartial
+          ? preview.liveProgress || `writing ~${lines} ${lines === 1 ? 'line' : 'lines'}...`
+          : `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...`;
       } else if (normalized.name === 'patch_file' || normalized.name === 'patch_artifact') {
-        args._liveProgress = args._liveProgress || 'preparing patch...';
+        args._liveProgress = preview.liveProgress || args._liveProgress || 'preparing patch...';
       }
       live.push({
         id: `stream-native-${turnIndex}-${idx}`,
         name: normalized.name,
         arguments: args,
         status: 'running',
+        ...(streamingOutput ? { streamingOutput } : {}),
       });
     });
     return live;
@@ -1196,7 +1483,11 @@ export function extractStreamingToolSteps(
     while ((m = regex.exec(accumulatedText)) !== null) {
       const body = m[1] || '';
       const isClosed = m[2] === '</tool_call>';
-      let parsedCall: { name: string; arguments: Record<string, unknown> } | null = null;
+      let parsedCall: {
+        name: string;
+        arguments: Record<string, unknown>;
+        streamingOutput?: string;
+      } | null = null;
       if (isClosed) {
         try {
           const parsed = JSON.parse(body);
@@ -1215,18 +1506,30 @@ export function extractStreamingToolSteps(
       }
       if (!parsedCall) {
         parsedCall = extractPartialXmlToolCallArgs(body);
-      } else if (
-        (parsedCall.name === 'write_file' || parsedCall.name === 'write_artifact') &&
-        typeof parsedCall.arguments.content === 'string'
-      ) {
-        const lines = parsedCall.arguments.content.split('\n').length;
-        parsedCall.arguments._liveProgress = `queued (${lines} ${lines === 1 ? 'line' : 'lines'})`;
+      } else {
+        const preview = buildWriteStreamingPreview(parsedCall.name, parsedCall.arguments);
+        if (preview.streamingOutput) {
+          parsedCall.streamingOutput = preview.streamingOutput;
+        }
+        if (
+          (parsedCall.name === 'write_file' || parsedCall.name === 'write_artifact') &&
+          typeof parsedCall.arguments.content === 'string'
+        ) {
+          const lines = Math.max(1, parsedCall.arguments.content.split('\n').length);
+          parsedCall.arguments._liveProgress = `queued (${lines} ${lines === 1 ? 'line' : 'lines'})`;
+        } else if (
+          (parsedCall.name === 'patch_file' || parsedCall.name === 'patch_artifact') &&
+          preview.liveProgress
+        ) {
+          parsedCall.arguments._liveProgress = preview.liveProgress;
+        }
       }
       live.push({
         id: `stream-xml-${turnIndex}-${idx++}`,
         name: parsedCall.name,
         arguments: parsedCall.arguments,
         status: 'running',
+        ...(parsedCall.streamingOutput ? { streamingOutput: parsedCall.streamingOutput } : {}),
       });
     }
     if (live.length > 0) return live;
@@ -1253,11 +1556,15 @@ export function extractStreamingToolSteps(
           id: a.id,
           title: a.title,
           type: a.type,
+          language: a.language,
           ...(a.isStreaming
             ? { _liveProgress: `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...` }
             : {}),
         },
         status: a.isStreaming ? 'running' : 'completed',
+        ...(a.isStreaming && a.content
+          ? { streamingOutput: clipStreamingCodePreview(a.content) }
+          : {}),
         output: a.isStreaming ? undefined : `Wrote artifact "${a.title}" (${lines} lines).`,
       });
     });
@@ -1273,11 +1580,20 @@ export function extractStreamingToolSteps(
             : {}),
         },
         status: f.isStreaming ? 'running' : 'completed',
+        ...(f.isStreaming && f.content
+          ? { streamingOutput: clipStreamingCodePreview(f.content) }
+          : {}),
         output: f.isStreaming ? undefined : `Wrote ${f.path} (${lines} lines).`,
       });
     });
     parsed.patches.forEach((p, idx) => {
       const isArtifact = p.targetType === 'artifact' || Boolean(p.artifactId);
+      const patchPreview = p.isStreaming
+        ? extractStreamingPatchPreview(
+            p.rawContent,
+            p.hunks[p.hunks.length - 1]?.replace
+          )
+        : '';
       live.push({
         id: `stream-patch-${turnIndex}-${idx}`,
         name: isArtifact ? 'patch_artifact' : 'patch_file',
@@ -1286,6 +1602,7 @@ export function extractStreamingToolSteps(
           ...(p.isStreaming ? { _liveProgress: 'streaming patch...' } : {}),
         },
         status: p.isStreaming ? 'running' : 'completed',
+        ...(patchPreview ? { streamingOutput: patchPreview } : {}),
       });
     });
   }
@@ -1302,6 +1619,155 @@ export function extractStreamingToolSteps(
   }
 
   return live;
+}
+
+export function resolveWriteArtifactSpec(
+  args: Record<string, unknown>,
+  artifactVersions?: Record<string, ArtifactVersion[]>,
+  isStreaming = false
+): {
+  artifact: ParsedArtifact;
+  existing: ReturnType<typeof resolveArtifactVersionEntry>;
+} | null {
+  const rawId = typeof args.id === 'string' ? args.id.trim() : '';
+  const rawTitle = typeof args.title === 'string' ? args.title.trim() : '';
+  const rawType = typeof args.type === 'string' ? args.type.trim() : '';
+  const rawLang = typeof args.language === 'string' ? args.language.trim() : '';
+  const content = String(args.content ?? '').replace(/^\n/, '').replace(/\n$/, '');
+
+  if (!content.trim()) {
+    return null;
+  }
+
+  const existing = rawId ? resolveArtifactVersionEntry(artifactVersions, rawId) : null;
+  const title = rawTitle || existing?.latest.artifact.title || rawId || 'Untitled Artifact';
+
+  let artifactId = existing?.id || '';
+  if (!artifactId && rawId) {
+    artifactId =
+      rawId
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64) || 'artifact';
+  }
+  if (!artifactId) {
+    const baseSlug =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'artifact';
+    const existingVersions = artifactVersions || {};
+    const atBase = existingVersions[baseSlug];
+    if (
+      !atBase ||
+      atBase.length === 0 ||
+      atBase[atBase.length - 1].artifact.title.trim().toLowerCase() === title.toLowerCase()
+    ) {
+      artifactId = baseSlug;
+    } else {
+      let suffix = 2;
+      while (existingVersions[`${baseSlug}-${suffix}`]?.length) {
+        suffix += 1;
+      }
+      artifactId = `${baseSlug}-${suffix}`;
+    }
+  }
+
+  const inferredPython =
+    !rawLang && (!rawType || rawType.toLowerCase() === 'code') && looksLikePythonCode(content);
+  const inferredMarkupType =
+    !rawType && !rawLang && !inferredPython
+      ? /^\s*(?:<!doctype\s+html|<html\b)/i.test(content)
+        ? 'html'
+        : /^\s*<svg\b/i.test(content)
+        ? 'svg'
+        : /^\s*\\documentclass\b/i.test(content)
+        ? 'latex'
+        : ''
+      : '';
+  const effectiveRawType =
+    rawType || (inferredPython ? 'code' : inferredMarkupType || existing?.latest.artifact.type || '');
+  const effectiveRawLang =
+    rawLang ||
+    (inferredPython
+      ? 'python'
+      : !rawType && existing
+      ? existing.latest.artifact.language
+      : '');
+  const type = normalizeArtifactType(effectiveRawType, effectiveRawLang);
+  const language =
+    type === 'react' && !effectiveRawLang
+      ? 'tsx'
+      : type === 'latex' && !effectiveRawLang
+      ? 'latex'
+      : type === 'html' && !effectiveRawLang
+      ? 'html'
+      : type === 'svg' && !effectiveRawLang
+      ? 'svg'
+      : type === 'mermaid' && !effectiveRawLang
+      ? 'mermaid'
+      : (type === 'markdown' || type === 'document') && !effectiveRawLang
+      ? 'markdown'
+      : normalizeLanguage(effectiveRawLang || (type === 'code' ? 'tsx' : type)) || 'tsx';
+
+  return {
+    artifact: {
+      id: artifactId,
+      title,
+      type,
+      language,
+      content,
+      isStreaming,
+    },
+    existing,
+  };
+}
+
+/**
+ * Extracts live streaming ParsedArtifact payloads from active `write_artifact` tool steps
+ * (native tool calls or `<tool_call>` payloads) so Studio can render artifacts token-by-token
+ * while generation is still in flight. Inline `<artifact>` tags are skipped here because
+ * `parseAssistantResponse` already handles them directly.
+ */
+export function extractStreamingArtifactsFromSteps(
+  steps: AgentToolStep[],
+  existingArtifactVersions?: Record<string, ArtifactVersion[]>
+): ParsedArtifact[] {
+  const out: ParsedArtifact[] = [];
+  for (const step of steps) {
+    if (
+      step.name !== 'write_artifact' ||
+      step.status !== 'running' ||
+      step.id.startsWith('stream-artifact-') ||
+      step.id.startsWith('demo-stream-artifact-')
+    ) {
+      continue;
+    }
+    const args = step.arguments || {};
+    const content =
+      typeof args.content === 'string' && args.content.length > 0
+        ? args.content
+        : typeof step.streamingOutput === 'string'
+        ? step.streamingOutput
+        : '';
+    if (!content.trim()) continue;
+    const hasIdentity =
+      (typeof args.id === 'string' && args.id.trim().length > 0) ||
+      (typeof args.title === 'string' && args.title.trim().length > 0);
+    if (!hasIdentity && content.trim().length < 24) continue;
+
+    const spec = resolveWriteArtifactSpec(
+      { ...args, content },
+      existingArtifactVersions,
+      true
+    );
+    if (spec) {
+      out.push(spec.artifact);
+    }
+  }
+  return out;
 }
 
 export interface CompactContextToolResult {
@@ -1805,101 +2271,13 @@ export async function executeWorkspaceTool(
     }
 
     if (name === 'write_artifact') {
-      const rawId = typeof args.id === 'string' ? args.id.trim() : '';
-      const rawTitle = typeof args.title === 'string' ? args.title.trim() : '';
-      const rawType = typeof args.type === 'string' ? args.type.trim() : '';
-      const rawLang = typeof args.language === 'string' ? args.language.trim() : '';
-      const content = String(args.content ?? '').replace(/^\n/, '').replace(/\n$/, '');
-
-      if (!content.trim()) {
+      const resolvedSpec = resolveWriteArtifactSpec(args, ctx.artifactVersions, false);
+      if (!resolvedSpec) {
         return { status: 'error', output: 'Artifact content cannot be empty.' };
       }
-
-      const existing = rawId ? resolveArtifactVersionEntry(ctx.artifactVersions, rawId) : null;
-      const title = rawTitle || existing?.latest.artifact.title || rawId || 'Untitled Artifact';
-
-      let artifactId = existing?.id || '';
-      if (!artifactId && rawId) {
-        artifactId =
-          rawId
-            .toLowerCase()
-            .replace(/[^a-z0-9_-]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 64) || 'artifact';
-      }
-      if (!artifactId) {
-        const baseSlug =
-          title
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '')
-            .slice(0, 48) || 'artifact';
-        const existingVersions = ctx.artifactVersions || {};
-        const atBase = existingVersions[baseSlug];
-        if (
-          !atBase ||
-          atBase.length === 0 ||
-          atBase[atBase.length - 1].artifact.title.trim().toLowerCase() === title.toLowerCase()
-        ) {
-          artifactId = baseSlug;
-        } else {
-          let suffix = 2;
-          while (existingVersions[`${baseSlug}-${suffix}`]?.length) {
-            suffix += 1;
-          }
-          artifactId = `${baseSlug}-${suffix}`;
-        }
-      }
-
-      const inferredPython =
-        !rawLang &&
-        (!rawType || rawType.toLowerCase() === 'code') &&
-        looksLikePythonCode(content);
-      const inferredMarkupType =
-        !rawType && !rawLang && !inferredPython
-          ? /^\s*(?:<!doctype\s+html|<html\b)/i.test(content)
-            ? 'html'
-            : /^\s*<svg\b/i.test(content)
-            ? 'svg'
-            : /^\s*\\documentclass\b/i.test(content)
-            ? 'latex'
-            : ''
-          : '';
-      const effectiveRawType =
-        rawType || (inferredPython ? 'code' : inferredMarkupType || existing?.latest.artifact.type || '');
-      const effectiveRawLang =
-        rawLang ||
-        (inferredPython
-          ? 'python'
-          : !rawType && existing
-          ? existing.latest.artifact.language
-          : '');
-      const type = normalizeArtifactType(effectiveRawType, effectiveRawLang);
-      const language =
-        type === 'react' && !effectiveRawLang
-          ? 'tsx'
-          : type === 'latex' && !effectiveRawLang
-          ? 'latex'
-          : type === 'html' && !effectiveRawLang
-          ? 'html'
-          : type === 'svg' && !effectiveRawLang
-          ? 'svg'
-          : type === 'mermaid' && !effectiveRawLang
-          ? 'mermaid'
-          : (type === 'markdown' || type === 'document') && !effectiveRawLang
-          ? 'markdown'
-          : normalizeLanguage(
-              effectiveRawLang || (type === 'code' ? 'tsx' : type)
-            ) || 'tsx';
-
-      const artifact: ParsedArtifact = {
-        id: artifactId,
-        title,
-        type,
-        language,
-        content,
-        isStreaming: false,
-      };
+      const { artifact, existing } = resolvedSpec;
+      const { id: artifactId, title, type, language, content } = artifact;
+      void existing;
 
       const now = ctx.now ? ctx.now().getTime() : Date.now();
       const prevList = ctx.artifactVersions?.[artifactId] || [];
@@ -3222,9 +3600,60 @@ export async function runLiveOllamaAgentLoop(params: {
     const calls = [...nativeCalls, ...xmlCalls];
 
     if (calls.length === 0) {
-      const parsedTurn = autoVerifyActive
-        ? parseAssistantResponse(turnResult.text, { isFinal: true })
-        : null;
+      const hasTagMarkup =
+        turnResult.text.includes('<artifact') ||
+        turnResult.text.includes('<antArtifact') ||
+        turnResult.text.includes('<foundry_file') ||
+        turnResult.text.includes('<file ') ||
+        turnResult.text.includes('<foundry_patch') ||
+        turnResult.text.includes('<foundry_artifact_patch') ||
+        turnResult.text.includes('<artifact_patch') ||
+        turnResult.text.includes('<patch ') ||
+        turnResult.text.includes('```');
+      const parsedTurn =
+        autoVerifyActive || hasTagMarkup
+          ? parseAssistantResponse(turnResult.text, { isFinal: true })
+          : null;
+      const completedTagSteps: AgentToolStep[] = [];
+      if (parsedTurn) {
+        parsedTurn.artifacts.forEach((a, idx) => {
+          const lines = a.content ? a.content.split('\n').length : 0;
+          completedTagSteps.push({
+            id: `tag-artifact-${turn}-${idx}`,
+            name: 'write_artifact',
+            arguments: {
+              id: a.id,
+              title: a.title,
+              type: a.type,
+              language: a.language,
+            },
+            status: 'completed',
+            output: `Wrote artifact "${a.title}" (${lines} lines).`,
+          });
+        });
+        parsedTurn.files.forEach((f, idx) => {
+          const lines = f.content ? f.content.split('\n').length : 0;
+          completedTagSteps.push({
+            id: `tag-file-${turn}-${idx}`,
+            name: 'write_file',
+            arguments: { path: f.path },
+            status: 'completed',
+            output: `Wrote ${f.path} (${lines} lines).`,
+          });
+        });
+        parsedTurn.patches.forEach((p, idx) => {
+          const isArtifact = p.targetType === 'artifact' || Boolean(p.artifactId);
+          completedTagSteps.push({
+            id: `tag-patch-${turn}-${idx}`,
+            name: isArtifact ? 'patch_artifact' : 'patch_file',
+            arguments: {
+              ...(isArtifact ? { id: p.artifactId || p.path } : { path: p.path }),
+            },
+            status: 'completed',
+            output: `Emitted patch for ${isArtifact ? p.artifactId || p.path : p.path}.`,
+          });
+        });
+      }
       const verifyFiles: Record<string, WorkspaceFile> = { ...localFiles };
       const pendingTagUpserts: Array<{ path: string; content: string; previousContent?: string }> = [];
       const pendingArtifactTagPatches: Array<{
@@ -3339,6 +3768,10 @@ export async function runLiveOllamaAgentLoop(params: {
         canExecutePlan &&
         !alreadyRanSameVerifyAfterLastEdit(steps, verifyPlan.command) &&
         verifyAttempts <= autoVerifyMaxRetries;
+
+      if (completedTagSteps.length > 0) {
+        steps.push(...completedTagSteps);
+      }
 
       if (shouldRunAutoVerify) {
         verifyAttempts += 1;

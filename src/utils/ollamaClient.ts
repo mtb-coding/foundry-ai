@@ -73,12 +73,110 @@ export interface OllamaHealthResult {
 }
 
 export interface NativeToolCall {
+  index?: number;
   id?: string;
   thoughtSignature?: string;
   function: {
     name: string;
     arguments: Record<string, unknown> | string;
   };
+}
+
+function isCompleteJsonObjectString(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Merges incoming streamed `message.tool_calls` chunks into the accumulated array
+ * without duplicating entries when a backend sends incremental string argument deltas.
+ */
+export function mergeIncomingOllamaToolCalls(
+  existing: NativeToolCall[],
+  incoming: NativeToolCall[]
+): NativeToolCall[] {
+  if (incoming.length === 0) return existing;
+  const next = existing.map((call) => ({
+    ...call,
+    function: {
+      ...call.function,
+      arguments:
+        call.function.arguments && typeof call.function.arguments === 'object'
+          ? { ...call.function.arguments }
+          : call.function.arguments,
+    },
+  }));
+
+  for (const inc of incoming) {
+    const incFn = inc.function || { name: '', arguments: '' };
+    const incName = typeof incFn.name === 'string' ? incFn.name : '';
+    const incArgs = incFn.arguments;
+
+    let targetIdx = -1;
+    if (typeof inc.index === 'number' && Number.isInteger(inc.index) && inc.index >= 0) {
+      targetIdx = next.findIndex((c, idx) => (typeof c.index === 'number' ? c.index === inc.index : idx === inc.index));
+    }
+    if (targetIdx < 0 && typeof inc.id === 'string' && inc.id.trim()) {
+      targetIdx = next.findIndex((c) => typeof c.id === 'string' && c.id === inc.id);
+    }
+    if (targetIdx < 0 && !incName.trim() && next.length > 0) {
+      targetIdx = next.length - 1;
+    }
+    if (
+      targetIdx < 0 &&
+      next.length > 0 &&
+      incName.trim() &&
+      next[next.length - 1].function.name === incName &&
+      typeof next[next.length - 1].function.arguments === 'string' &&
+      typeof incArgs === 'string' &&
+      !isCompleteJsonObjectString(next[next.length - 1].function.arguments as string)
+    ) {
+      targetIdx = next.length - 1;
+    }
+
+    if (targetIdx >= 0) {
+      const target = next[targetIdx];
+      if (typeof inc.index === 'number') target.index = inc.index;
+      if (typeof inc.id === 'string' && inc.id.trim()) target.id = inc.id;
+      if (typeof inc.thoughtSignature === 'string' && inc.thoughtSignature.trim()) {
+        target.thoughtSignature = inc.thoughtSignature;
+      }
+      if (!target.function.name && incName.trim()) {
+        target.function.name = incName;
+      }
+      if (typeof incArgs === 'string') {
+        if (typeof target.function.arguments === 'string') {
+          target.function.arguments += incArgs;
+        } else if (
+          !target.function.arguments ||
+          Object.keys(target.function.arguments).length === 0
+        ) {
+          target.function.arguments = incArgs;
+        }
+      } else if (incArgs && typeof incArgs === 'object') {
+        target.function.arguments = { ...incArgs };
+      }
+    } else {
+      next.push({
+        ...(typeof inc.index === 'number' ? { index: inc.index } : {}),
+        ...(inc.id ? { id: inc.id } : {}),
+        ...(inc.thoughtSignature ? { thoughtSignature: inc.thoughtSignature } : {}),
+        function: {
+          name: incName,
+          arguments:
+            incArgs && typeof incArgs === 'object' ? { ...incArgs } : (incArgs ?? ''),
+        },
+      });
+    }
+  }
+
+  return next;
 }
 
 export interface OllamaWireMessage {
@@ -895,7 +993,7 @@ export async function streamOllamaWireTurn(params: {
         }
         deltas = next;
         if (incomingToolCalls.length > 0) {
-          toolCalls = [...toolCalls, ...incomingToolCalls];
+          toolCalls = mergeIncomingOllamaToolCalls(toolCalls, incomingToolCalls);
           bufferingToolCall = false;
           clearBufferingTimer();
         }

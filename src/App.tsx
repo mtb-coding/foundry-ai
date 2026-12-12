@@ -91,6 +91,7 @@ import {
   streamDemoResponse,
 } from './utils/demoResponder';
 import {
+  extractStreamingArtifactsFromSteps,
   filterActiveAgentTools,
   resolveArtifactVersionEntry,
   runLiveOllamaAgentLoop,
@@ -910,13 +911,17 @@ export default function App() {
     return () => window.removeEventListener('focus', syncRoutinesFromServer);
   }, []);
 
+  // Clear FTS hits when the search box is emptied
+  useEffect(() => {
+    if (!sessionSearchQuery.trim()) {
+      setHistorySearchHits((prev) => (prev.length === 0 ? prev : []));
+    }
+  }, [sessionSearchQuery]);
+
   // Full-text history search (SQLite FTS5 with local fallback)
   useEffect(() => {
     const q = sessionSearchQuery.trim();
-    if (!q) {
-      setHistorySearchHits([]);
-      return;
-    }
+    if (!q) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void searchHistoryFullText(q, sessionsRef.current, 18).then((hits) => {
@@ -2551,25 +2556,45 @@ export default function App() {
     (artifact: ParsedArtifact) => {
       updateActiveSession((sess) => {
         const prevList = sess.artifactVersions[artifact.id] || [];
-        const nextVersionNumber = (prevList[prevList.length - 1]?.version ?? prevList.length) + 1;
+        const streamingDraftIdx = prevList.findIndex(
+          (v) => v.artifact.isStreaming && v.messageId.startsWith('stream-tool-art:')
+        );
         const now = Date.now();
-        const entry: ArtifactVersion = {
-          version: nextVersionNumber,
-          timestamp: now,
-          messageId: `tool-artifact-${artifact.id}-v${nextVersionNumber}-${now}`,
-          label: prevList.length > 0 ? 'Updated via write_artifact' : 'Created via write_artifact',
-          source: 'model',
-          artifact: {
-            ...artifact,
-            isStreaming: false,
-          },
-        };
+        const nextList = [...prevList];
+        if (streamingDraftIdx >= 0) {
+          const draftVersion = nextList[streamingDraftIdx].version;
+          const hadPriorFinal = nextList.some((v, idx) => idx !== streamingDraftIdx);
+          nextList[streamingDraftIdx] = {
+            version: draftVersion,
+            timestamp: now,
+            messageId: `tool-artifact-${artifact.id}-v${draftVersion}-${now}`,
+            label: hadPriorFinal ? 'Updated via write_artifact' : 'Created via write_artifact',
+            source: 'model',
+            artifact: {
+              ...artifact,
+              isStreaming: false,
+            },
+          };
+        } else {
+          const nextVersionNumber = (prevList[prevList.length - 1]?.version ?? prevList.length) + 1;
+          nextList.push({
+            version: nextVersionNumber,
+            timestamp: now,
+            messageId: `tool-artifact-${artifact.id}-v${nextVersionNumber}-${now}`,
+            label: prevList.length > 0 ? 'Updated via write_artifact' : 'Created via write_artifact',
+            source: 'model',
+            artifact: {
+              ...artifact,
+              isStreaming: false,
+            },
+          });
+        }
         return {
           ...sess,
           updatedAt: now,
           artifactVersions: {
             ...sess.artifactVersions,
-            [artifact.id]: [...prevList, entry],
+            [artifact.id]: nextList,
           },
         };
       });
@@ -3249,6 +3274,109 @@ export default function App() {
     ]
   );
 
+  const syncStreamingToolArtifactsToSession = useCallback(
+    (assistantMsgId: string, steps: AgentToolStep[], readOnly = false) => {
+      if (readOnly || steps.length === 0) return;
+      const streamingArtifacts = extractStreamingArtifactsFromSteps(
+        steps,
+        activeSessionRef.current.artifactVersions
+      );
+      if (streamingArtifacts.length === 0) return;
+
+      const now = Date.now();
+      updateActiveSession((sess) => {
+        const nextArtifactVersions = { ...sess.artifactVersions };
+        for (const art of streamingArtifacts) {
+          if (art.id !== 'untitled-artifact' && nextArtifactVersions['untitled-artifact']) {
+            const cleaned = nextArtifactVersions['untitled-artifact'].filter(
+              (v) => v.messageId !== `stream-tool-art:${assistantMsgId}:untitled-artifact`
+            );
+            if (cleaned.length === 0) {
+              delete nextArtifactVersions['untitled-artifact'];
+            } else {
+              nextArtifactVersions['untitled-artifact'] = cleaned;
+            }
+          }
+          const streamMsgId = `stream-tool-art:${assistantMsgId}:${art.id}`;
+          const list = [...(nextArtifactVersions[art.id] || [])];
+          const existingIdx = list.findIndex((v) => v.messageId === streamMsgId);
+          if (existingIdx >= 0) {
+            list[existingIdx] = {
+              ...list[existingIdx],
+              timestamp: now,
+              artifact: art,
+            };
+          } else {
+            const nextVersionNumber = (list[list.length - 1]?.version ?? list.length) + 1;
+            list.push({
+              version: nextVersionNumber,
+              timestamp: now,
+              messageId: streamMsgId,
+              label: 'Streaming via write_artifact',
+              source: 'model',
+              artifact: art,
+            });
+          }
+          nextArtifactVersions[art.id] = list;
+        }
+        return {
+          ...sess,
+          updatedAt: now,
+          artifactVersions: nextArtifactVersions,
+        };
+      });
+
+      if (settings.autoOpenArtifact) {
+        const latest = streamingArtifacts[streamingArtifacts.length - 1];
+        const autoKey = `${assistantMsgId}:${latest.id}`;
+        if (autoOpenedKeyRef.current !== autoKey) {
+          autoOpenedKeyRef.current = autoKey;
+          setActiveArtifactId(latest.id);
+          setStudioTab('artifact');
+          setLayoutMode((m) => (m === 'chat' ? 'split' : m));
+          setSelectedVersionMap((prev) => {
+            const copy = { ...prev };
+            delete copy[latest.id];
+            return copy;
+          });
+        }
+      }
+    },
+    [settings.autoOpenArtifact, updateActiveSession]
+  );
+
+  const finalizeStreamingToolArtifactsForMessage = useCallback(
+    (assistantMsgId: string) => {
+      const prefix = `stream-tool-art:${assistantMsgId}:`;
+      updateActiveSession((sess) => {
+        let changed = false;
+        const nextArtifactVersions: Record<string, ArtifactVersion[]> = {};
+        for (const [artId, list] of Object.entries(sess.artifactVersions)) {
+          let listChanged = false;
+          const nextList = list.map((v) => {
+            if (v.artifact.isStreaming && v.messageId.startsWith(prefix)) {
+              changed = true;
+              listChanged = true;
+              return {
+                ...v,
+                artifact: { ...v.artifact, isStreaming: false },
+              };
+            }
+            return v;
+          });
+          nextArtifactVersions[artId] = listChanged ? nextList : list;
+        }
+        if (!changed) return sess;
+        return {
+          ...sess,
+          updatedAt: Date.now(),
+          artifactVersions: nextArtifactVersions,
+        };
+      });
+    },
+    [updateActiveSession]
+  );
+
   const executeAssistantTurn = useCallback(
     async (
       historyForModel: ChatMessage[],
@@ -3620,6 +3748,7 @@ export default function App() {
                 ),
               }));
               syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
+              syncStreamingToolArtifactsToSession(assistantMsgId, steps, effectivePlanMode);
             },
             onUpsertFile: (path, content) => {
               handleUpsertFile(path, content, 'model');
@@ -3761,6 +3890,7 @@ export default function App() {
             ),
           }));
           syncParsedOutputToSession(assistantMsgId, result.text, true, effectivePlanMode);
+          finalizeStreamingToolArtifactsForMessage(assistantMsgId);
           finalAssistantText = result.text;
           finalAgentSteps = result.steps;
           postTurnCachePrefix = result.postTurnCachePrefix;
@@ -3912,6 +4042,7 @@ export default function App() {
           userStopped: userStoppedRef.current,
           hadPartialOutput,
         });
+        finalizeStreamingToolArtifactsForMessage(assistantMsgId);
         updateActiveSession((sess) => ({
           ...sess,
           messages: sess.messages.map((m) =>
