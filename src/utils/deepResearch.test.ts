@@ -18,7 +18,7 @@ test('buildDeepResearchDirective guides single-agent multi-turn search, direct-i
   const full = buildDeepResearchDirective({ webToolsEnabled: true, subAgentsEnabled: true });
   assert.match(full, /<deep_research_mode>/);
   assert.match(full, /do NOT spawn sub-agents/i);
-  assert.match(full, /Do NOT call write_file, create \.md files/i);
+  assert.match(full, /Do NOT call write_file, write_artifact, create \.md files/i);
   assert.match(full, /Prose-First Report \(Not a Bullet List\)/i);
   assert.match(full, /web_search/);
   assert.match(full, /fetch_url/);

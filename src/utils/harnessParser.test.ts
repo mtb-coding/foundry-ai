@@ -669,6 +669,8 @@ test('buildHarnessSystemPrompt grounds enabled capabilities, encourages proactiv
   assert.match(full, /compiles to real PDF/);
   assert.match(full, /mcp__\* tools connect to live external MCP servers/);
   assert.match(full, /Vision is enabled: attached images and inspect_browser screenshots are visible directly/);
+  assert.match(full, /\bwrite_artifact\b/);
+  assert.match(full, /ALWAYS call write_artifact \(never write_file\)/);
   assert.doesNotMatch(full, /\bread_image\b/);
 
   const readOnly = buildHarnessSystemPrompt('standard', '', {}, true, {
@@ -678,6 +680,7 @@ test('buildHarnessSystemPrompt grounds enabled capabilities, encourages proactiv
   });
   assert.doesNotMatch(readOnly, /<foundry_file path=/);
   assert.doesNotMatch(readOnly, /<foundry_patch path=/);
+  assert.doesNotMatch(readOnly, /\bwrite_artifact\b/);
   assert.doesNotMatch(readOnly, /Auto-Verify/);
   assert.match(readOnly, /Workspace is READ-ONLY/);
 
@@ -686,6 +689,7 @@ test('buildHarnessSystemPrompt grounds enabled capabilities, encourages proactiv
   });
   assert.doesNotMatch(disabled, /<foundry_file path=/);
   assert.doesNotMatch(disabled, /<foundry_patch path=/);
+  assert.doesNotMatch(disabled, /\bwrite_artifact\b/);
   assert.match(disabled, /Workspace access is disabled for this run/);
 });
 

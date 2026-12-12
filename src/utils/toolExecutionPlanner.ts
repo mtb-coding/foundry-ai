@@ -31,6 +31,7 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 
 export const STATE_MUTATING_TOOLS: ReadonlySet<string> = new Set([
   'write_file',
+  'write_artifact',
   'patch_file',
   'patch_artifact',
   'delete_file',

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   executeWorkspaceTool,
   extractStreamingToolSteps,
+  filterActiveAgentTools,
   parseXmlToolCalls,
   runLiveOllamaAgentLoop,
   stripStreamingToolCallMarkup,
@@ -1941,6 +1942,192 @@ graph TD
   assert.equal(partialNative[0].arguments.path, 'diagrams/arch.mmd');
   assert.match(String(partialNative[0].arguments._liveProgress), /writing ~2 lines/);
 });
+
+test('filterActiveAgentTools exposes write_artifact in editable Agent Mode and hides it when read-only or disabled', () => {
+  const standardNames = filterActiveAgentTools({}).map((t) => t.function.name);
+  assert.equal(standardNames.includes('write_artifact'), true);
+
+  const readOnlyNames = filterActiveAgentTools({ workspaceReadOnly: true }).map((t) => t.function.name);
+  assert.equal(readOnlyNames.includes('write_artifact'), false);
+
+  const disabledNames = filterActiveAgentTools({ workspaceAccessDisabled: true }).map((t) => t.function.name);
+  assert.equal(disabledNames.includes('write_artifact'), false);
+});
+
+test('executeWorkspaceTool supports write_artifact with slugging, type inference, versioning, and diagnostics', async () => {
+  const artifactVersions: Record<string, import('../types/harness').ArtifactVersion[]> = {};
+  const written: import('../types/harness').ParsedArtifact[] = [];
+
+  // 1) Create HTML artifact via write_artifact
+  const created = await executeWorkspaceTool(
+    'write_artifact',
+    {
+      title: 'Solar System Explorer',
+      type: 'html',
+      content: '<!DOCTYPE html><html><body><h1>Solar System</h1></body></html>',
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+      onWriteArtifact: (art) => written.push(art),
+      now: () => new Date(2026, 11, 12, 10, 0, 0),
+    }
+  );
+  assert.equal(created.status, 'completed');
+  assert.match(created.output, /Created artifact "Solar System Explorer" \(id: solar-system-explorer, type: html, language: html, v1/);
+  assert.equal(written.length, 1);
+  assert.equal(written[0].id, 'solar-system-explorer');
+  assert.equal(written[0].type, 'html');
+  assert.equal(artifactVersions['solar-system-explorer']?.length, 1);
+
+  // 2) Update existing artifact by passing its id -> appends v2
+  const updated = await executeWorkspaceTool(
+    'write_artifact',
+    {
+      id: 'solar-system-explorer',
+      title: 'Solar System Explorer v2',
+      type: 'html',
+      content: '<!DOCTYPE html><html><body><h1>Solar System</h1><p>Updated</p></body></html>',
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+      onWriteArtifact: (art) => written.push(art),
+    }
+  );
+  assert.equal(updated.status, 'completed');
+  assert.match(updated.output, /Updated artifact "Solar System Explorer v2" \(id: solar-system-explorer, type: html, language: html, v2/);
+  assert.equal(artifactVersions['solar-system-explorer']?.length, 2);
+  assert.equal(artifactVersions['solar-system-explorer'][1].version, 2);
+
+  // 3) Python code artifact infers type=code, language=python and runs static diagnostics cleanly
+  const pyArt = await executeWorkspaceTool(
+    'write_artifact',
+    {
+      title: 'Prime Sieve',
+      content: 'def sieve(n):\n    return [x for x in range(2, n)]\n',
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+      onWriteArtifact: (art) => written.push(art),
+    }
+  );
+  assert.equal(pyArt.status, 'completed');
+  assert.match(pyArt.output, /type: code, language: python, v1/);
+
+  // 4) Empty content fails cleanly
+  const emptyRes = await executeWorkspaceTool(
+    'write_artifact',
+    { title: 'Empty', type: 'react', content: '   ' },
+    { files: {}, artifactVersions, onUpsertFile: () => {} }
+  );
+  assert.equal(emptyRes.status, 'error');
+});
+
+test('runLiveOllamaAgentLoop executes write_artifact end-to-end, streams progress, supports follow-up patch_artifact, and triggers onWriteArtifact', async () => {
+  const createdArtifacts: import('../types/harness').ParsedArtifact[] = [];
+  const patchedPayloads: Array<{ id: string; content: string }> = [];
+  const liveProgressLabels: string[] = [];
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u1', role: 'user', content: 'Create a React counter artifact', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: (_text, steps) => {
+      for (const s of steps) {
+        if (s.name === 'write_artifact' && typeof s.arguments._liveProgress === 'string') {
+          liveProgressLabels.push(s.arguments._liveProgress);
+        }
+      }
+    },
+    onUpsertFile: () => {},
+    onWriteArtifact: (art) => createdArtifacts.push(art),
+    onPatchArtifact: (id, content) => patchedPayloads.push({ id, content }),
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async ({ onChunk }) => {
+      turn += 1;
+      if (turn === 1) {
+        onChunk(
+          '',
+          {},
+          {
+            isThinking: false,
+            toolCalls: [
+              {
+                function: {
+                  name: 'write_artifact',
+                  arguments: {
+                    id: 'counter-widget',
+                    title: 'Counter Widget',
+                    type: 'react',
+                    content: 'export default function App() {\n  return <button>Count: 0</button>;\n}',
+                  },
+                },
+              },
+            ],
+          }
+        );
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'write_artifact',
+                arguments: {
+                  id: 'counter-widget',
+                  title: 'Counter Widget',
+                  type: 'react',
+                  content: 'export default function App() {\n  return <button>Count: 0</button>;\n}',
+                },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      if (turn === 2) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'patch_artifact',
+                arguments: {
+                  id: 'counter-widget',
+                  search: 'Count: 0',
+                  replace: 'Clicks: 0',
+                },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Created and updated the Counter Widget artifact in Studio.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.equal(liveProgressLabels.some((lbl) => /writing 3 lines/.test(lbl)), true);
+  assert.equal(createdArtifacts.length, 1);
+  assert.equal(createdArtifacts[0].id, 'counter-widget');
+  assert.equal(createdArtifacts[0].type, 'react');
+  assert.equal(createdArtifacts[0].language, 'tsx');
+  assert.equal(patchedPayloads.length, 1);
+  assert.match(patchedPayloads[0].content, /Clicks: 0/);
+  assert.equal(result.steps.filter((s) => s.name === 'write_artifact' && s.status === 'completed').length, 1);
+  assert.equal(result.steps.filter((s) => s.name === 'patch_artifact' && s.status === 'completed').length, 1);
+  assert.match(result.text, /Counter Widget artifact/);
+});
+
 
 
 

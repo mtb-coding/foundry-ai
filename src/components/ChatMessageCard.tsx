@@ -326,6 +326,7 @@ const ToolStepsPanel: React.FC<{
   ) => void;
   onAnswerClarification?: (stepId: string, answers: AskUserAnswerMap | null) => void;
   onOpenFilePath?: (path: string) => void;
+  onOpenArtifactById?: (artifactId: string) => void;
 }> = ({
   steps,
   theme = 'dark',
@@ -333,6 +334,7 @@ const ToolStepsPanel: React.FC<{
   onApproveCommand,
   onAnswerClarification,
   onOpenFilePath,
+  onOpenArtifactById,
 }) => {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
   const [activeSubModal, setActiveSubModal] = useState<{
@@ -473,6 +475,39 @@ const ToolStepsPanel: React.FC<{
           </div>
 
           <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono">
+            {step.status === 'completed' &&
+              (step.name === 'write_artifact' || step.name === 'patch_artifact') &&
+              onOpenArtifactById &&
+              (() => {
+                const outputId = step.output?.match(/\(id:\s*([^,)]+)/)?.[1]?.trim();
+                const fallbackId =
+                  typeof step.arguments?.id === 'string'
+                    ? step.arguments.id.trim()
+                    : typeof step.arguments?.artifact === 'string'
+                    ? step.arguments.artifact.trim()
+                    : typeof step.arguments?.artifact_id === 'string'
+                    ? step.arguments.artifact_id.trim()
+                    : typeof step.arguments?.title === 'string'
+                    ? step.arguments.title.trim()
+                    : '';
+                const targetArtifactId = outputId || fallbackId;
+                if (!targetArtifactId) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid="open-artifact-tool-step-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenArtifactById(targetArtifactId);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] text-[10.5px] font-sans font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
+                    aria-label={`Open artifact ${targetArtifactId} in Studio`}
+                  >
+                    <Layers className="w-2.5 h-2.5 text-blue-500 shrink-0" />
+                    Open Studio
+                  </button>
+                );
+              })()}
             {step.durationMs !== undefined ? (
               <span className="text-zinc-400 tabular-nums">{step.durationMs}ms</span>
             ) : isRunning ? (
@@ -1526,6 +1561,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 onApproveCommand={onApproveCommand}
                 onAnswerClarification={onAnswerClarification}
                 onOpenFilePath={onOpenFilePath}
+                onOpenArtifactById={onOpenArtifactById}
               />
             )}
           </>
@@ -1540,6 +1576,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           onApproveCommand={onApproveCommand}
           onAnswerClarification={onAnswerClarification}
           onOpenFilePath={onOpenFilePath}
+          onOpenArtifactById={onOpenArtifactById}
         />
       )}
 
@@ -1584,6 +1621,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                   onApproveCommand={onApproveCommand}
                   onAnswerClarification={onAnswerClarification}
                   onOpenFilePath={onOpenFilePath}
+                  onOpenArtifactById={onOpenArtifactById}
                 />
               )}
             </div>
@@ -2119,6 +2157,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           onApproveCommand={onApproveCommand}
           onAnswerClarification={onAnswerClarification}
           onOpenFilePath={onOpenFilePath}
+          onOpenArtifactById={onOpenArtifactById}
         />
       )}
 

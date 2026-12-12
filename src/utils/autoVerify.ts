@@ -18,6 +18,7 @@ export type AutoVerifyPlan =
 
 const WORKSPACE_MUTATING_TOOLS = new Set([
   'write_file',
+  'write_artifact',
   'patch_file',
   'patch_artifact',
   'delete_file',
@@ -622,5 +623,5 @@ Exit code: ${exitCode}
 
 ${combined || '(No command output captured)'}
 
-Please diagnose the exact failure above, fix the broken code (using surgical \`patch_file\` / \`patch_artifact\` / \`write_file\` edits or an updated \`<artifact>\` without touching unrelated code), and then confirm once fixed. Foundry will automatically re-verify after your edits.`;
+Please diagnose the exact failure above, fix the broken code (using surgical \`patch_file\` / \`patch_artifact\` / \`write_file\` / \`write_artifact\` edits or an updated \`<artifact>\` without touching unrelated code), and then confirm once fixed. Foundry will automatically re-verify after your edits.`;
 }

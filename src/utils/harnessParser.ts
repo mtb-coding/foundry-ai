@@ -686,6 +686,7 @@ export function buildHarnessSystemPrompt(
       ? []
       : [
           'write_file',
+          'write_artifact',
           'patch_file',
           'patch_artifact',
           'delete_file',
@@ -726,27 +727,35 @@ export function buildHarnessSystemPrompt(
     ? `\n\nNew workspace file:\n<foundry_file path="src/path/to/file.tsx">\n// complete content\n</foundry_file>\n\nSurgical edit (prefer over full rewrite):\n<foundry_patch path="src/path/to/file.tsx">\n<<<<<<< SEARCH\nexact lines\n=======\nreplacement\n>>>>>>> REPLACE\n</foundry_patch>\nOr for an artifact: <foundry_patch artifact="existing-artifact-id">...</foundry_patch>`
     : '';
 
+  const preferToolsList = [
+    ...(canWriteWorkspace ? ['write_artifact', 'write_file', 'patch_file', 'patch_artifact'] : []),
+    ...(memoryEnabled ? ['memory_write'] : []),
+  ];
+
   const agentGuidance =
     agentMode && toolNames.length > 0
-      ? `\n\nAgent Tools Enabled: ${toolNames.join(', ')}.
-- Prefer tool calls (write_file, patch_file, patch_artifact, memory_write) over inline <foundry_*> tags; use <artifact> tags for live Studio previews.
+      ? `\n\nAgent Tools Enabled: ${toolNames.join(', ')}.${
+          preferToolsList.length > 0
+            ? `\n- Prefer tool calls (${preferToolsList.join(', ')}) over inline <foundry_*> tags.`
+            : ''
+        }
 - Fetch live context proactively—date/time, workspace files, and artifacts are NOT pre-injected, so call get_current_time, ${
           !workspaceAccessDisabled
             ? `${findFilesToolEnabled ? 'list_files/find_files' : 'list_files'}, read_artifact`
             : 'tools'
         } before assuming values.${
           !workspaceAccessDisabled
-            ? `\n- Inspect code proactively via search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', semantic_search' : ''}, and code_intel (repo_map, diagnostics, definition, references); read artifacts via read_artifact.`
+            ? `\n- Inspect code via search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', semantic_search' : ''}, and code_intel (repo_map, diagnostics, definition, references); read artifacts via read_artifact.`
             : ''
         }${
           canWriteWorkspace
-            ? `\n- Prefer patch_file / patch_artifact over full rewrites. Use delete_file to remove a file inside the workspace.${
+            ? `\n- ALWAYS call write_artifact (never write_file) for artifacts; use write_file/patch_file for workspace files, and prefer patch_file/patch_artifact over full rewrites. Use delete_file to remove a file inside the workspace.${
                 runCommandEnabled
-                  ? ` Run builds/tests via run_command, long-lived/interactive shells via terminal, and verify live web UIs via inspect_browser (DOM, console/network errors, UI actions${visionSupported ? ', screenshots' : ''}).`
+                  ? ` Run builds/tests via run_command, long-lived/interactive shells via terminal, and verify live web UIs via inspect_browser (DOM, errors${visionSupported ? ', screenshots' : ''}).`
                   : ''
               }${
                 autoVerifyEnabled
-                  ? ' Finish all code edits before wrapping up so Auto-Verify checks complete changes.'
+                  ? ' Finish edits before wrapping up so Auto-Verify runs.'
                   : ''
               }`
             : !workspaceAccessDisabled && workspaceReadOnly
@@ -754,19 +763,19 @@ export function buildHarnessSystemPrompt(
             : ''
         }${
           subAgentsEnabled
-            ? '\n- Use spawn_subagents (1-3 parallel isolated subtasks) to keep parent context lean.'
+            ? '\n- Use spawn_subagents (1-3 parallel subtasks) to keep parent context lean.'
             : ''
         }${
           askUserEnabled
-            ? '\n- Use ask_user only for genuine ambiguity that cannot be resolved from context (1-3 brief questions).'
+            ? '\n- Use ask_user only for genuine ambiguity (1-3 brief questions).'
             : ''
         }${
           memoryEnabled
-            ? '\n- Proactively call memory_write for durable atomic facts/preferences (one topic each); use memory_read for older memories.'
+            ? '\n- Proactively call memory_write for durable atomic facts/preferences; use memory_read for older memories.'
             : ''
         }${
           skillsWriteEnabled
-            ? '\n- Use write_skill/delete_skill only for reusable multi-step playbooks/workflows (use memory_write for short facts).'
+            ? '\n- Use write_skill/delete_skill only for reusable multi-step playbooks (memory_write for short facts).'
             : ''
         }${
           compactionToolEnabled || routinesToolEnabled
@@ -775,7 +784,7 @@ export function buildHarnessSystemPrompt(
                   ? 'Call compact_context only when a conversation grows long or the user asks.'
                   : '',
                 routinesToolEnabled
-                  ? 'Use routine_* tools only when the user asks to view, create, edit, or delete recurring background schedules.'
+                  ? 'Use routine_* tools only when asked to view/manage recurring schedules.'
                   : '',
               ]
                 .filter(Boolean)
@@ -783,21 +792,21 @@ export function buildHarnessSystemPrompt(
             : ''
         }${
           webToolsEnabled
-            ? '\n- Proactively use web_search for current info, docs, or news (pass topic="news", recency="day"/"week", verify dates) and fetch_url for full pages. Embed search_images / fetch_url images via `![descriptive alt](exact_image_url)`—never invent URLs.'
+            ? '\n- Use web_search (topic="news", recency) and fetch_url for current info; embed images via `![descriptive alt](exact_image_url)`.'
             : ''
         }${
           effectiveReadImageTool
-            ? '\n- Vision is enabled: attached images are visible directly, and read_image(source) inspects web image URLs or earlier uploads.'
+            ? '\n- Vision is enabled: attached images are visible directly; read_image(source) inspects image URLs or earlier uploads.'
             : visionSupported
             ? '\n- Vision is enabled: attached images and inspect_browser screenshots are visible directly.'
             : ''
         }${
           enabledSkills.length > 0
-            ? '\n- Call read_skill(name) to load matching instructions from <available_skills> before implementing.'
+            ? '\n- Call read_skill(name) to load matching <available_skills> instructions before implementing.'
             : ''
         }${
           mcpToolNames.length > 0
-            ? '\n- mcp__* tools connect to live external MCP servers configured by the user—use them when relevant.'
+            ? '\n- mcp__* tools connect to live external MCP servers—use when relevant.'
             : ''
         }`
       : '';
@@ -828,11 +837,11 @@ export function buildHarnessSystemPrompt(
   // Ordered from most globally constant to least static to maximize KV-cache prefix reuse.
   return `${STANDARD_ASSISTANT_INTRO}
 
-Artifacts (live Studio preview):
+Artifacts (live Studio preview${agentMode && canWriteWorkspace ? ' — prefer write_artifact tool' : ''}):
 <artifact id="unique-kebab-id" type="react" title="Descriptive Title" language="tsx">
 // Complete code (relative workspace imports supported)
 </artifact>
-Types: react (TSX + Tailwind/lucide-react/recharts), html, svg, mermaid, latex (type="latex" language="latex" — compiles to real PDF; complete \\documentclass[11pt]{article}), type="document" (printable Markdown/HTML/PDF when requested), markdown, code (Python runs live in Studio; use <foundry_file> for workspace projects).${workspaceTagGuidance}${memoryTagGuidance}
+Types: react (TSX + Tailwind/lucide-react/recharts), html, svg, mermaid, latex (type="latex" language="latex" — compiles to real PDF; \\documentclass[11pt]{article}), type="document", markdown, code (Python runs live in Studio; use ${agentMode && canWriteWorkspace ? 'write_file/' : ''}<foundry_file> for workspace files).${workspaceTagGuidance}${memoryTagGuidance}
 
 Rules:
 - Zero placeholders or "// ... rest of code". Keep prose brief.

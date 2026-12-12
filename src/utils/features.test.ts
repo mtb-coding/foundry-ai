@@ -236,6 +236,19 @@ test('Context budget computes per-category tokens, pagination, smart truncation,
       .valid,
     true
   );
+  assert.equal(
+    validateToolCallArguments(
+      'write_artifact',
+      { title: 'Interactive Chart', type: 'react', content: 'export default function App() { return null; }' },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments('write_artifact', { title: 'Empty' }, undefined, AGENT_TOOL_DEFINITIONS).valid,
+    false
+  );
   // Missing replace/content or empty search/path must still fail
   assert.equal(
     validateToolCallArguments('patch_file', { path: 'a.ts', search: 'x' }, undefined, AGENT_TOOL_DEFINITIONS).valid,

@@ -2512,6 +2512,11 @@ export default function App() {
       patchedContent: string,
       meta?: { title?: string; lineStart?: number; matchType?: string }
     ) => {
+      const preResolved = resolveArtifactVersionEntry(
+        activeSessionRef.current.artifactVersions,
+        artifactId
+      );
+      const targetId = preResolved ? preResolved.id : artifactId;
       updateActiveSession((sess) => {
         const resolved = resolveArtifactVersionEntry(sess.artifactVersions, artifactId);
         if (!resolved) return sess;
@@ -2529,11 +2534,52 @@ export default function App() {
         };
       });
       if (settings.autoOpenArtifact) {
-        setActiveArtifactId(artifactId);
+        setActiveArtifactId(targetId);
         setStudioTab('artifact');
+        setLayoutMode((m) => (m === 'chat' ? 'split' : m));
         setSelectedVersionMap((prev) => {
           const copy = { ...prev };
-          delete copy[artifactId];
+          delete copy[targetId];
+          return copy;
+        });
+      }
+    },
+    [settings.autoOpenArtifact, updateActiveSession]
+  );
+
+  const handleWriteArtifactTool = useCallback(
+    (artifact: ParsedArtifact) => {
+      updateActiveSession((sess) => {
+        const prevList = sess.artifactVersions[artifact.id] || [];
+        const nextVersionNumber = (prevList[prevList.length - 1]?.version ?? prevList.length) + 1;
+        const now = Date.now();
+        const entry: ArtifactVersion = {
+          version: nextVersionNumber,
+          timestamp: now,
+          messageId: `tool-artifact-${artifact.id}-v${nextVersionNumber}-${now}`,
+          label: prevList.length > 0 ? 'Updated via write_artifact' : 'Created via write_artifact',
+          source: 'model',
+          artifact: {
+            ...artifact,
+            isStreaming: false,
+          },
+        };
+        return {
+          ...sess,
+          updatedAt: now,
+          artifactVersions: {
+            ...sess.artifactVersions,
+            [artifact.id]: [...prevList, entry],
+          },
+        };
+      });
+      if (settings.autoOpenArtifact) {
+        setActiveArtifactId(artifact.id);
+        setStudioTab('artifact');
+        setLayoutMode((m) => (m === 'chat' ? 'split' : m));
+        setSelectedVersionMap((prev) => {
+          const copy = { ...prev };
+          delete copy[artifact.id];
           return copy;
         });
       }
@@ -3578,6 +3624,7 @@ export default function App() {
             onUpsertFile: (path, content) => {
               handleUpsertFile(path, content, 'model');
             },
+            onWriteArtifact: handleWriteArtifactTool,
             onPatchArtifact: handlePatchArtifactTool,
             execCommand: async (command, wsFiles, diskRoot, opts) => {
               if (pendingDiskWritesRef.current.size > 0) {

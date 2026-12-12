@@ -41,6 +41,9 @@ import {
   formatSystemPromptDateTime,
   inferLanguageFromPath,
   isPythonLanguage,
+  looksLikePythonCode,
+  normalizeArtifactType,
+  normalizeLanguage,
   parseAssistantResponse,
   type HarnessPromptOptions,
 } from './harnessParser';
@@ -224,14 +227,36 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_file',
-      description: 'Create or overwrite a workspace file.',
+      description: 'Create or overwrite a workspace file (not Studio artifacts).',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative path' },
-          content: { type: 'string', description: 'Full file content' },
+          path: { type: 'string', description: 'Workspace path' },
+          content: { type: 'string', description: 'Full content' },
         },
         required: ['path', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_artifact',
+      description: 'Create/update a live Studio artifact (use instead of write_file for artifacts).',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Title' },
+          type: {
+            type: 'string',
+            enum: ['react', 'html', 'svg', 'mermaid', 'latex', 'document', 'markdown', 'code'],
+            description: 'Artifact type',
+          },
+          content: { type: 'string', description: 'Full content' },
+          id: { type: 'string', description: 'Optional id' },
+          language: { type: 'string', description: 'Language' },
+        },
+        required: ['title', 'content'],
       },
     },
   },
@@ -519,32 +544,25 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_create',
-      description: 'Create a recurring hourly, daily, or weekly Routine.',
+      description: 'Create a recurring Routine.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'Name' },
-          prompt: { type: 'string', description: 'Scheduled prompt' },
-          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Frequency' },
-          hour: { type: 'number', description: '0-23 (default 9)' },
-          minute: { type: 'number', description: '0-59 (default 0)' },
-          day_of_week: { type: 'string', description: '"0"-"6" (Sun-Sat) or weekday' },
-          model: { type: 'string', description: 'Model override' },
-          offline_policy: {
-            type: 'string',
-            enum: ['queue', 'skip'],
-            description: 'Offline: "queue" (default) or "skip"',
-          },
+          prompt: { type: 'string', description: 'Prompt' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Cadence' },
+          hour: { type: 'number', description: '0-23 (def 9)' },
+          minute: { type: 'number', description: '0-59 (def 0)' },
+          day_of_week: { type: 'string', description: '0-6 or weekday' },
+          model: { type: 'string', description: 'Model' },
+          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Offline policy' },
           workspace_scope: {
             type: 'string',
             enum: ['none', 'session', 'all_readonly'],
-            description: '"none" (default), "session", or "all_readonly"',
+            description: 'Workspace scope',
           },
-          workspace_session_id: {
-            type: 'string',
-            description: 'Session ID/title or "current"',
-          },
-          enabled: { type: 'boolean', description: 'Active (default true)' },
+          workspace_session_id: { type: 'string', description: 'Session ID/title' },
+          enabled: { type: 'boolean', description: 'Active' },
         },
         required: ['name', 'prompt', 'cadence'],
       },
@@ -554,30 +572,26 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_update',
-      description: 'Edit or pause/resume an existing Routine.',
+      description: 'Edit or pause/resume a Routine.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Routine ID or name' },
-          name: { type: 'string', description: 'New name' },
-          prompt: { type: 'string', description: 'New prompt' },
-          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Frequency' },
+          target: { type: 'string', description: 'ID or name' },
+          name: { type: 'string', description: 'Name' },
+          prompt: { type: 'string', description: 'Prompt' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Cadence' },
           hour: { type: 'number', description: '0-23' },
           minute: { type: 'number', description: '0-59' },
-          day_of_week: { type: 'string', description: '"0"-"6" or weekday' },
-          model: { type: 'string', description: 'Model override ("" resets)' },
-          offline_policy: {
-            type: 'string',
-            enum: ['queue', 'skip'],
-            description: '"queue" or "skip"',
-          },
+          day_of_week: { type: 'string', description: '0-6 or weekday' },
+          model: { type: 'string', description: 'Model ("" resets)' },
+          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Offline policy' },
           workspace_scope: {
             type: 'string',
             enum: ['none', 'session', 'all_readonly'],
-            description: '"none", "session", or "all_readonly"',
+            description: 'Workspace scope',
           },
-          workspace_session_id: { type: 'string', description: 'Session ID/title or "current"' },
-          enabled: { type: 'boolean', description: 'Pause (false) or resume (true)' },
+          workspace_session_id: { type: 'string', description: 'Session ID/title' },
+          enabled: { type: 'boolean', description: 'Active' },
         },
         required: ['target'],
       },
@@ -591,7 +605,7 @@ export const AGENT_TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Routine ID or name' },
+          target: { type: 'string', description: 'ID or name' },
         },
         required: ['target'],
       },
@@ -601,11 +615,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_skill',
-      description: 'Load full Markdown instructions for an enabled skill (or "*" to list).',
+      description: 'Load skill instructions (or "*" to list).',
       parameters: {
         type: 'object',
         properties: {
-          name: { type: 'string', description: 'Skill slug/name, or "*"' },
+          name: { type: 'string', description: 'Slug/name or "*"' },
         },
       },
     },
@@ -614,20 +628,17 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_skill',
-      description: 'Create a reusable skill or edit an existing one in place.',
+      description: 'Create or edit a reusable skill.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Existing slug/name/ID when editing' },
-          name: { type: 'string', description: 'Skill name (required when creating)' },
+          target: { type: 'string', description: 'Existing slug/name/ID' },
+          name: { type: 'string', description: 'Name' },
           slug: { type: 'string', description: 'Kebab-case /slug' },
-          description: { type: 'string', description: 'When to apply this skill' },
-          instructions: { type: 'string', description: 'Markdown instructions (required when creating)' },
-          always_active: {
-            type: 'boolean',
-            description: 'Always inject (true) or on-demand (false, default)',
-          },
-          enabled: { type: 'boolean', description: 'Enabled (default true)' },
+          description: { type: 'string', description: 'When to apply' },
+          instructions: { type: 'string', description: 'Markdown instructions' },
+          always_active: { type: 'boolean', description: 'Always inject' },
+          enabled: { type: 'boolean', description: 'Enabled' },
         },
         required: [],
       },
@@ -872,6 +883,7 @@ export function filterActiveAgentTools(
         fnName === 'find_definition' ||
         fnName === 'find_references' ||
         fnName === 'write_file' ||
+        fnName === 'write_artifact' ||
         fnName === 'patch_file' ||
         fnName === 'patch_artifact' ||
         fnName === 'delete_file' ||
@@ -889,6 +901,7 @@ export function filterActiveAgentTools(
     if (
       workspaceReadOnly &&
       (fnName === 'write_file' ||
+        fnName === 'write_artifact' ||
         fnName === 'patch_file' ||
         fnName === 'patch_artifact' ||
         fnName === 'delete_file' ||
@@ -1157,7 +1170,10 @@ export function extractStreamingToolSteps(
       ) {
         args = extractPartialXmlToolCallArgs(raw.function.arguments).arguments;
       }
-      if (normalized.name === 'write_file' && typeof args.content === 'string') {
+      if (
+        (normalized.name === 'write_file' || normalized.name === 'write_artifact') &&
+        typeof args.content === 'string'
+      ) {
         const lines = args.content.split('\n').length;
         args._liveProgress = `writing ${lines} ${lines === 1 ? 'line' : 'lines'}...`;
       } else if (normalized.name === 'patch_file' || normalized.name === 'patch_artifact') {
@@ -1200,7 +1216,7 @@ export function extractStreamingToolSteps(
       if (!parsedCall) {
         parsedCall = extractPartialXmlToolCallArgs(body);
       } else if (
-        parsedCall.name === 'write_file' &&
+        (parsedCall.name === 'write_file' || parsedCall.name === 'write_artifact') &&
         typeof parsedCall.arguments.content === 'string'
       ) {
         const lines = parsedCall.arguments.content.split('\n').length;
@@ -1397,6 +1413,7 @@ export interface ToolExecutionContext {
   /** When true, shell commands are disabled (e.g. during background routines). */
   disableRunCommand?: boolean;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onWriteArtifact?: (artifact: ParsedArtifact) => void;
   onPatchArtifact?: (
     artifactId: string,
     patchedContent: string,
@@ -1540,6 +1557,7 @@ export async function executeWorkspaceTool(
     ]);
     const workspaceWriteTools = new Set([
       'write_file',
+      'write_artifact',
       'patch_file',
       'patch_artifact',
       'delete_file',
@@ -1783,6 +1801,128 @@ export async function executeWorkspaceTool(
       return {
         status: 'completed',
         output: `Wrote ${path} (${content.split('\n').length} lines).${diagnostics}`,
+      };
+    }
+
+    if (name === 'write_artifact') {
+      const rawId = typeof args.id === 'string' ? args.id.trim() : '';
+      const rawTitle = typeof args.title === 'string' ? args.title.trim() : '';
+      const rawType = typeof args.type === 'string' ? args.type.trim() : '';
+      const rawLang = typeof args.language === 'string' ? args.language.trim() : '';
+      const content = String(args.content ?? '').replace(/^\n/, '').replace(/\n$/, '');
+
+      if (!content.trim()) {
+        return { status: 'error', output: 'Artifact content cannot be empty.' };
+      }
+
+      const existing = rawId ? resolveArtifactVersionEntry(ctx.artifactVersions, rawId) : null;
+      const title = rawTitle || existing?.latest.artifact.title || rawId || 'Untitled Artifact';
+
+      let artifactId = existing?.id || '';
+      if (!artifactId && rawId) {
+        artifactId =
+          rawId
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 64) || 'artifact';
+      }
+      if (!artifactId) {
+        const baseSlug =
+          title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'artifact';
+        const existingVersions = ctx.artifactVersions || {};
+        const atBase = existingVersions[baseSlug];
+        if (
+          !atBase ||
+          atBase.length === 0 ||
+          atBase[atBase.length - 1].artifact.title.trim().toLowerCase() === title.toLowerCase()
+        ) {
+          artifactId = baseSlug;
+        } else {
+          let suffix = 2;
+          while (existingVersions[`${baseSlug}-${suffix}`]?.length) {
+            suffix += 1;
+          }
+          artifactId = `${baseSlug}-${suffix}`;
+        }
+      }
+
+      const inferredPython =
+        !rawLang &&
+        (!rawType || rawType.toLowerCase() === 'code') &&
+        looksLikePythonCode(content);
+      const inferredMarkupType =
+        !rawType && !rawLang && !inferredPython
+          ? /^\s*(?:<!doctype\s+html|<html\b)/i.test(content)
+            ? 'html'
+            : /^\s*<svg\b/i.test(content)
+            ? 'svg'
+            : /^\s*\\documentclass\b/i.test(content)
+            ? 'latex'
+            : ''
+          : '';
+      const effectiveRawType =
+        rawType || (inferredPython ? 'code' : inferredMarkupType || existing?.latest.artifact.type || '');
+      const effectiveRawLang =
+        rawLang ||
+        (inferredPython
+          ? 'python'
+          : !rawType && existing
+          ? existing.latest.artifact.language
+          : '');
+      const type = normalizeArtifactType(effectiveRawType, effectiveRawLang);
+      const language =
+        type === 'react' && !effectiveRawLang
+          ? 'tsx'
+          : type === 'latex' && !effectiveRawLang
+          ? 'latex'
+          : type === 'html' && !effectiveRawLang
+          ? 'html'
+          : type === 'svg' && !effectiveRawLang
+          ? 'svg'
+          : type === 'mermaid' && !effectiveRawLang
+          ? 'mermaid'
+          : (type === 'markdown' || type === 'document') && !effectiveRawLang
+          ? 'markdown'
+          : normalizeLanguage(
+              effectiveRawLang || (type === 'code' ? 'tsx' : type)
+            ) || 'tsx';
+
+      const artifact: ParsedArtifact = {
+        id: artifactId,
+        title,
+        type,
+        language,
+        content,
+        isStreaming: false,
+      };
+
+      const now = ctx.now ? ctx.now().getTime() : Date.now();
+      const prevList = ctx.artifactVersions?.[artifactId] || [];
+      const nextVersionNumber = (prevList[prevList.length - 1]?.version ?? prevList.length) + 1;
+      const nextEntry: ArtifactVersion = {
+        version: nextVersionNumber,
+        timestamp: now,
+        messageId: `tool-artifact-${artifactId}-v${nextVersionNumber}-${now}`,
+        label: prevList.length > 0 ? 'Updated via write_artifact' : 'Created via write_artifact',
+        source: 'model',
+        artifact,
+      };
+      if (ctx.artifactVersions) {
+        ctx.artifactVersions[artifactId] = [...prevList, nextEntry];
+      }
+      ctx.onWriteArtifact?.(artifact);
+
+      const diagnostics = getImmediateArtifactDiagnostics(artifact);
+      const lineCount = content.split('\n').length;
+      const verb = prevList.length > 0 ? 'Updated' : 'Created';
+      return {
+        status: 'completed',
+        output: `${verb} artifact "${title}" (id: ${artifactId}, type: ${type}, language: ${language}, v${nextVersionNumber}, ${lineCount} lines) in live Studio.${diagnostics}`,
       };
     }
 
@@ -2793,6 +2933,7 @@ export async function runLiveOllamaAgentLoop(params: {
     rounds?: AgentRound[]
   ) => void;
   onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onWriteArtifact?: (artifact: ParsedArtifact) => void;
   onPatchArtifact?: (
     artifactId: string,
     patchedContent: string,
@@ -2847,6 +2988,7 @@ export async function runLiveOllamaAgentLoop(params: {
     signal,
     onUpdate,
     onUpsertFile,
+    onWriteArtifact,
     onPatchArtifact,
     onDeleteFile,
     execCommand,
@@ -3573,6 +3715,10 @@ export async function runLiveOllamaAgentLoop(params: {
               workspaceAccessDisabled,
               disableRunCommand: effectiveDisableRunCommand,
               onUpsertFile,
+              onWriteArtifact: (art) => {
+                mutatedArtifactIds.add(art.id);
+                onWriteArtifact?.(art);
+              },
               onPatchArtifact: (artId, patchedContent, meta) => {
                 mutatedArtifactIds.add(artId);
                 onPatchArtifact?.(artId, patchedContent, meta);
@@ -3928,6 +4074,7 @@ export async function runLiveOllamaAgentLoop(params: {
             }));
           step.subAgents = snapshotSubAgents();
           emitStepUpdate();
+          let subMutatedArtifacts = false;
 
           await Promise.all(
             normalized.tasks.map(async (spec, idx) => {
@@ -4016,7 +4163,26 @@ export async function runLiveOllamaAgentLoop(params: {
                     };
                     onUpsertFile(filePath, content, prev);
                   },
+                  onWriteArtifact: (art) => {
+                    subMutatedArtifacts = true;
+                    mutatedArtifactIds.add(art.id);
+                    const prevList = localArtifacts[art.id] || [];
+                    const nextVer = (prevList[prevList.length - 1]?.version ?? prevList.length) + 1;
+                    localArtifacts[art.id] = [
+                      ...prevList,
+                      {
+                        version: nextVer,
+                        timestamp: Date.now(),
+                        messageId: `sub-artifact-${art.id}-v${nextVer}`,
+                        label: prevList.length > 0 ? 'Updated via write_artifact' : 'Created via write_artifact',
+                        source: 'model',
+                        artifact: art,
+                      },
+                    ];
+                    onWriteArtifact?.(art);
+                  },
                   onPatchArtifact: (artId, patchedContent, meta) => {
+                    subMutatedArtifacts = true;
                     mutatedArtifactIds.add(artId);
                     onPatchArtifact?.(artId, patchedContent, meta);
                   },
@@ -4082,7 +4248,8 @@ export async function runLiveOllamaAgentLoop(params: {
           }
 
           const allErrored = subSummaries.every((s) => s.status === 'error');
-          const subAgentsMutated = subSummaries.some((s) => (s.modifiedFiles?.length || 0) > 0);
+          const subAgentsMutated =
+            subMutatedArtifacts || subSummaries.some((s) => (s.modifiedFiles?.length || 0) > 0);
           step.status = allErrored ? 'error' : 'completed';
           step.output = formatSubAgentBatchReport(subSummaries, normalized.cappedFrom);
           step.durationMs = Math.round(performance.now() - started);
@@ -4132,6 +4299,10 @@ export async function runLiveOllamaAgentLoop(params: {
           workspaceAccessDisabled,
           disableRunCommand: effectiveDisableRunCommand,
           onUpsertFile,
+          onWriteArtifact: (art) => {
+            mutatedArtifactIds.add(art.id);
+            onWriteArtifact?.(art);
+          },
           onPatchArtifact: (artId, patchedContent, meta) => {
             mutatedArtifactIds.add(artId);
             onPatchArtifact?.(artId, patchedContent, meta);
