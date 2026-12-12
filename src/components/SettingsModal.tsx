@@ -1,20 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { playCompletionChime } from '../utils/completionNotify';
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Cpu,
   Database,
   Download,
+  KeyRound,
   Pencil,
   Plus,
   PowerOff,
   RefreshCw,
   Server,
+  Shield,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  CloudProviderId,
+  CloudProviderStatus,
   InferenceSettings,
   McpToolDescriptor,
   MemoryEntry,
@@ -22,20 +28,30 @@ import type {
   OllamaModelInfo,
   OpenAiProviderPreset,
   RunningOllamaModel,
+  SandboxMode,
   WorkspaceFile,
 } from '../types/harness';
+import {
+  fetchSandboxStatus,
+  type SandboxCapabilitiesDto,
+} from '../utils/harnessAdvancedApi';
 import {
   deleteOllamaModel,
   fetchRunningModels,
   pullOllamaModel,
   unloadOllamaModel,
 } from '../utils/ollamaClient';
+import { fetchCloudProviders } from '../utils/cloudClient';
 import {
   isLikelyEmbeddingModel,
   RECOMMENDED_EMBEDDING_MODELS,
   resolveActiveEmbeddingModel,
 } from '../utils/embeddings';
-import { OPENAI_PROVIDER_PRESETS } from '../utils/modelRouting';
+import {
+  CLOUD_PROVIDER_LABELS,
+  LOCAL_OPENAI_PRESET_KEYS,
+  OPENAI_PROVIDER_PRESETS,
+} from '../utils/modelRouting';
 import { buildHarnessSystemPrompt } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 import { McpServersSection } from './McpServersSection';
@@ -103,9 +119,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [profileTemp, setProfileTemp] = useState(0.25);
   const [profileAgent, setProfileAgent] = useState(true);
   const [profileThink, setProfileThink] = useState(true);
+  const [cloudProviders, setCloudProviders] = useState<CloudProviderStatus[]>([]);
+  const [loadingCloudProviders, setLoadingCloudProviders] = useState(false);
+  const [sandboxCaps, setSandboxCaps] = useState<SandboxCapabilitiesDto | null>(null);
+
+  const refreshCloudProviders = useCallback(async () => {
+    setLoadingCloudProviders(true);
+    const list = await fetchCloudProviders();
+    setCloudProviders(list);
+    setLoadingCloudProviders(false);
+  }, []);
 
   const refreshRunning = useCallback(async () => {
-    if (settings.demoMode) {
+    if (settings.demoMode || (settings.provider || 'ollama') !== 'ollama') {
       setRunningModels([]);
       return;
     }
@@ -113,13 +139,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const list = await fetchRunningModels(settings.endpoint, settings.transport);
     setRunningModels(list);
     setLoadingPs(false);
-  }, [settings.demoMode, settings.endpoint, settings.transport]);
+  }, [settings.demoMode, settings.provider, settings.endpoint, settings.transport]);
+
+  const cloudEnabled = Boolean(settings.cloudProvidersEnabled);
 
   useEffect(() => {
-    if (open && !settings.demoMode) {
-      refreshRunning();
+    if (open) {
+      fetchSandboxStatus().then((caps) => {
+        if (caps) setSandboxCaps(caps);
+      });
+      if (cloudEnabled) {
+        refreshCloudProviders();
+      } else {
+        setCloudProviders([]);
+      }
+      if (!settings.demoMode && (settings.provider || 'ollama') === 'ollama') {
+        refreshRunning();
+      }
     }
-  }, [open, settings.demoMode, refreshRunning]);
+  }, [open, cloudEnabled, settings.demoMode, settings.provider, refreshRunning, refreshCloudProviders]);
 
   if (!open) return null;
 
@@ -291,12 +329,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Runtime Provider
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  Connect to local Ollama, any OpenAI-compatible server (LM Studio, llama.cpp, vLLM, MLX, OpenRouter), or Demo Mode.
+                  Connect to local Ollama, local OpenAI-compatible servers (LM Studio, llama.cpp, vLLM, MLX), or Demo Mode{cloudEnabled ? ', or server-authenticated Cloud APIs' : ''}.
                 </p>
               </div>
               <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
                 <button
                   type="button"
+                  data-testid="provider-ollama-btn"
                   onClick={() => onChange({ ...settings, demoMode: false, provider: 'ollama' })}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     !settings.demoMode && (settings.provider || 'ollama') === 'ollama'
@@ -306,6 +345,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Ollama
                 </button>
+                {cloudEnabled && (
+                  <button
+                    type="button"
+                    data-testid="provider-cloud-btn"
+                    onClick={() =>
+                      onChange({
+                        ...settings,
+                        demoMode: false,
+                        provider: 'cloud',
+                        cloudProvider: settings.cloudProvider || 'gemini',
+                      })
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                      !settings.demoMode && settings.provider === 'cloud'
+                        ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    Cloud
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="provider-openai-btn"
@@ -325,10 +386,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
-                  OpenAI-Compatible
+                  Local OpenAI
                 </button>
                 <button
                   type="button"
+                  data-testid="provider-demo-btn"
                   onClick={() => update('demoMode', true)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     settings.demoMode
@@ -341,14 +403,280 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
 
+            {/* Cloud Providers Opt-In Toggle (Off by default) */}
+            <div
+              className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]"
+              data-testid="cloud-opt-in-row"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  <Cloud className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                  <span>
+                    Cloud Providers <span className="font-normal text-zinc-400">(Optional)</span>
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Off by default. Enable to use server-configured cloud APIs (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, Mistral, xAI).
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  data-testid="cloud-providers-toggle"
+                  checked={cloudEnabled}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    if (enabled) {
+                      onChange({
+                        ...settings,
+                        cloudProvidersEnabled: true,
+                        demoMode: false,
+                        provider: 'cloud',
+                        cloudProvider: settings.cloudProvider || 'gemini',
+                      });
+                    } else {
+                      onChange({
+                        ...settings,
+                        cloudProvidersEnabled: false,
+                        ...(settings.provider === 'cloud'
+                          ? { provider: 'ollama', demoMode: true }
+                          : {}),
+                      });
+                    }
+                  }}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+                Enable Cloud
+              </label>
+            </div>
+
+            {cloudEnabled && !settings.demoMode && settings.provider === 'cloud' && (() => {
+              const selectedCloudId: CloudProviderId = settings.cloudProvider || 'gemini';
+              const activeCloudStatus = cloudProviders.find((p) => p.id === selectedCloudId);
+              const fallbackMeta = CLOUD_PROVIDER_LABELS[selectedCloudId];
+              const envVarName = activeCloudStatus?.envVar || fallbackMeta.envVar;
+              const providerLabel = activeCloudStatus?.label || fallbackMeta.label;
+              const isConfigured = Boolean(activeCloudStatus?.configured);
+
+              return (
+                <div className={`${cardClass} space-y-4`} data-testid="cloud-provider-panel">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Cloud Provider
+                      </span>
+                      <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {loadingCloudProviders
+                          ? 'Checking server secrets...'
+                          : `${cloudProviders.filter((p) => p.configured).length} of ${cloudProviders.length || 10} configured on server`}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {(cloudProviders.length > 0
+                        ? cloudProviders
+                        : (Object.keys(CLOUD_PROVIDER_LABELS) as CloudProviderId[]).map((id) => ({
+                            id,
+                            label: CLOUD_PROVIDER_LABELS[id].label,
+                            shortLabel: CLOUD_PROVIDER_LABELS[id].shortLabel,
+                            envVar: CLOUD_PROVIDER_LABELS[id].envVar,
+                            configured: false,
+                            description: '',
+                          }))
+                      ).map((cp) => {
+                        const active = selectedCloudId === cp.id;
+                        return (
+                          <button
+                            key={cp.id}
+                            type="button"
+                            data-testid={`cloud-provider-option-${cp.id}`}
+                            onClick={() =>
+                              onChange({
+                                ...settings,
+                                provider: 'cloud',
+                                demoMode: false,
+                                cloudProvider: cp.id,
+                              })
+                            }
+                            title={cp.description || `${cp.label} (${cp.envVar})`}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left border transition-colors ${
+                              active
+                                ? 'border-blue-500/45 bg-blue-500/10 text-zinc-950 dark:text-white'
+                                : 'border-zinc-200/90 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-white/[0.18]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium truncate">{cp.shortLabel}</div>
+                              <div className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 truncate">
+                                {cp.envVar}
+                              </div>
+                            </div>
+                            <span
+                              aria-label={cp.configured ? `${cp.shortLabel} configured` : `${cp.shortLabel} not configured`}
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                cp.configured
+                                  ? 'bg-emerald-500'
+                                  : 'bg-zinc-300 dark:bg-zinc-700'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Server-side API key guidance (keys never enter browser UI) */}
+                  <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] text-xs">
+                    <KeyRound
+                      className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                        isConfigured ? 'text-emerald-500' : 'text-amber-500'
+                      }`}
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                        {isConfigured
+                          ? `${providerLabel} key is active on the server (${envVarName})`
+                          : `Server secret required: ${envVarName}`}
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                        {isConfigured
+                          ? 'All requests are proxied server-side through /api/cloud so credentials stay off the browser.'
+                          : `Add ${envVarName} in AI Studio Settings > Secrets or your local .env file, then click Refresh Models.`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {selectedCloudId === 'custom_cloud' && (
+                    <div>
+                      <label
+                        htmlFor="cloud-custom-endpoint"
+                        className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                      >
+                        Custom Cloud HTTPS Base URL (or set CUSTOM_CLOUD_BASE_URL on server)
+                      </label>
+                      <input
+                        id="cloud-custom-endpoint"
+                        value={settings.cloudCustomEndpoint || ''}
+                        onChange={(e) => update('cloudCustomEndpoint', e.target.value)}
+                        placeholder={
+                          activeCloudStatus?.defaultBaseUrl || 'https://api.your-provider.com/v1'
+                        }
+                        className={`${inputClass} font-mono`}
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="cloud-custom-model"
+                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
+                    >
+                      Custom Model ID <span className="font-normal text-zinc-400">(Optional)</span>
+                    </label>
+                    <input
+                      id="cloud-custom-model"
+                      value={settings.cloudCustomModel || ''}
+                      onChange={(e) => update('cloudCustomModel', e.target.value)}
+                      placeholder={
+                        selectedCloudId === 'gemini'
+                          ? 'e.g. gemini-4-hydrogen'
+                          : selectedCloudId === 'anthropic'
+                          ? 'e.g. claude-sonnet-4-5'
+                          : 'Pin any exact model slug from this provider'
+                      }
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+
+                  {/* Prompt Caching & Session Spend Limit */}
+                  <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="cloud-caching-toggle"
+                        checked={settings.promptCachingEnabled !== false}
+                        onChange={(e) => update('promptCachingEnabled', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                      />
+                      <div>
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Prompt Caching
+                        </div>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Cache system prompt, tools, and history prefix on supported cloud providers.
+                        </p>
+                      </div>
+                    </label>
+                    <div>
+                      <label
+                        htmlFor="cloud-spend-limit"
+                        className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                      >
+                        Session Spend Cap (USD){' '}
+                        <span className="font-normal text-zinc-400">(0 = off)</span>
+                      </label>
+                      <input
+                        id="cloud-spend-limit"
+                        type="number"
+                        min={0}
+                        step={0.1}
+                        data-testid="cloud-spend-limit-input"
+                        value={settings.cloudSpendLimitUsd ?? 0}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          update(
+                            'cloudSpendLimitUsd',
+                            Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+                          );
+                        }}
+                        className={`${inputClass} font-mono py-1.5`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="text-xs">
+                      {connectionStatus.checking ? (
+                        <span className="text-zinc-500 dark:text-zinc-400">
+                          Checking {providerLabel}...
+                        </span>
+                      ) : connectionStatus.ok ? (
+                        <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                          <Check className="w-3.5 h-3.5" />
+                          Connected · {models.length} model{models.length === 1 ? '' : 's'}
+                        </span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          {connectionStatus.error || `Set ${envVarName} on the server`}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="cloud-refresh-models-btn"
+                      onClick={() => {
+                        refreshCloudProviders();
+                        onTestConnection();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`}
+                      />
+                      Test &amp; Refresh Models
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             {!settings.demoMode && settings.provider === 'openai' && (
               <div className={`${cardClass} space-y-4`} data-testid="openai-provider-panel">
                 <div className="space-y-1.5">
                   <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Server Preset
+                    Local Server Preset
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {(Object.keys(OPENAI_PROVIDER_PRESETS) as OpenAiProviderPreset[]).map((presetKey) => {
+                    {LOCAL_OPENAI_PRESET_KEYS.map((presetKey: OpenAiProviderPreset) => {
                       const preset = OPENAI_PROVIDER_PRESETS[presetKey];
                       const active = (settings.openaiPreset || 'lmstudio') === presetKey;
                       return (
@@ -411,21 +739,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="openai-api-key"
-                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
-                  >
-                    API Key (optional for local servers; required for OpenRouter / cloud endpoints)
-                  </label>
-                  <input
-                    id="openai-api-key"
-                    type="password"
-                    value={settings.openaiApiKey || ''}
-                    onChange={(e) => update('openaiApiKey', e.target.value)}
-                    placeholder="sk-... or leave blank for LM Studio / llama.cpp / vLLM / MLX"
-                    className={`${inputClass} font-mono`}
-                  />
+                <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] rounded-xl px-3 py-2">
+                  Local servers usually need no key. If yours requires bearer auth, set{' '}
+                  <code className="font-mono text-zinc-700 dark:text-zinc-200">
+                    OPENAI_COMPAT_API_KEY
+                  </code>{' '}
+                  in your server <code className="font-mono">.env</code> (for cloud APIs, use the{' '}
+                  <span className="font-medium text-zinc-700 dark:text-zinc-200">Cloud</span> tab).
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -439,7 +759,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </span>
                     ) : (
                       <span className="text-amber-600 dark:text-amber-400">
-                        Unreachable: {connectionStatus.error || 'Verify endpoint & API key'}
+                        Unreachable: {connectionStatus.error || 'Verify local server endpoint'}
                       </span>
                     )}
                   </div>
@@ -863,7 +1183,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </label>
 
-              {!settings.demoMode && connectionStatus.ok && (
+              {!settings.demoMode && (settings.provider || 'ollama') === 'ollama' && connectionStatus.ok && (
                 <div className="pt-2.5 border-t border-zinc-200/80 dark:border-white/[0.07] space-y-2">
                   <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                     {embeddingModels.length === 0
@@ -1059,6 +1379,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
                 />
               </label>
+
+              {/* OS-Level Command Sandbox */}
+              <div className={`mt-3 ${cardClass} space-y-3`} data-testid="sandbox-settings-card">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      <Shield className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                      OS-Level Command Sandbox
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                      Isolate shell commands and persistent terminals with OS sandboxing when available.
+                    </p>
+                  </div>
+                  {sandboxCaps && (
+                    <span
+                      data-testid="sandbox-backend-label"
+                      className="text-[10px] font-mono px-2 py-0.5 rounded-md border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-300 shrink-0"
+                    >
+                      {sandboxCaps.recommendedBackend}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <div>
+                    <label
+                      htmlFor="sandbox-mode-select"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Sandbox Mode
+                    </label>
+                    <select
+                      id="sandbox-mode-select"
+                      data-testid="sandbox-mode-select"
+                      value={settings.sandboxMode || 'off'}
+                      onChange={(e) => update('sandboxMode', e.target.value as SandboxMode)}
+                      className={`${inputClass} py-1.5`}
+                    >
+                      <option value="off">Off (host workspace directory)</option>
+                      <option value="workspace-write">Workspace-Write (isolated outside repo)</option>
+                      <option value="read-only">Read-Only (blocks writes)</option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center gap-2 cursor-pointer pt-4 sm:pt-5">
+                    <input
+                      type="checkbox"
+                      data-testid="sandbox-network-toggle"
+                      disabled={(settings.sandboxMode || 'off') === 'off'}
+                      checked={Boolean(settings.sandboxAllowNetwork)}
+                      onChange={(e) => update('sandboxAllowNetwork', e.target.checked)}
+                      className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded disabled:opacity-40"
+                    />
+                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Allow outbound network in sandbox
+                    </span>
+                  </label>
+                </div>
+
+                {sandboxCaps?.notes && (
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                    {sandboxCaps.notes}
+                  </p>
+                )}
+              </div>
 
               {/* Auto-Verify & Auto-Fix Loop */}
               <div className={`mt-3 ${cardClass} space-y-3`}>
@@ -1577,6 +1962,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
               />
             </label>
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                Show browser tab ready badge when a background turn finishes
+              </span>
+              <input
+                type="checkbox"
+                data-testid="settings-notify-complete-toggle"
+                checked={settings.notifyOnComplete !== false}
+                onChange={(e) => update('notifyOnComplete', e.target.checked)}
+                className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-2 cursor-pointer flex-1">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Play subtle completion chime when tab is hidden
+                </span>
+              </label>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="settings-test-chime-btn"
+                  onClick={() => {
+                    playCompletionChime();
+                  }}
+                  className="px-2 py-0.5 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1A1A20] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                >
+                  Test Sound
+                </button>
+                <input
+                  type="checkbox"
+                  data-testid="settings-notify-sound-toggle"
+                  checked={settings.notifySoundEnabled !== false}
+                  onChange={(e) => update('notifySoundEnabled', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </div>
+            </div>
           </section>
         </div>
 

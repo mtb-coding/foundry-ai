@@ -214,9 +214,16 @@ class StdioMcpConnection {
     this.initialized = false;
     this.initPromise = null;
 
+    const MAX_STDIO_BUFFER_BYTES = 8 * 1024 * 1024;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       this.buffer += chunk;
+      if (this.buffer.length > MAX_STDIO_BUFFER_BYTES) {
+        this.buffer = '';
+        this.rejectAll(new Error('MCP server stdout exceeded 8 MB without a message delimiter.'));
+        this.close();
+        return;
+      }
       let nlIdx: number;
       while ((nlIdx = this.buffer.indexOf('\n')) !== -1) {
         const line = this.buffer.slice(0, nlIdx).trim();
@@ -358,7 +365,13 @@ async function parseHttpMcpResponse(res: Response): Promise<unknown> {
   if (!text.trim()) return {};
 
   // Handle Streamable HTTP SSE responses (`data: {...}\n\n`)
-  if (contentType.includes('text/event-stream') || text.startsWith('event:') || text.startsWith('data:')) {
+  const trimmedStart = text.trimStart();
+  if (
+    contentType.includes('text/event-stream') ||
+    trimmedStart.startsWith('event:') ||
+    trimmedStart.startsWith('data:') ||
+    trimmedStart.startsWith(':')
+  ) {
     const lines = text.split(/\r?\n/);
     let lastParsed: { result?: unknown; error?: { message?: string } } | null = null;
     for (const line of lines) {
@@ -379,7 +392,12 @@ async function parseHttpMcpResponse(res: Response): Promise<unknown> {
     return lastParsed || {};
   }
 
-  const parsed = JSON.parse(text) as { result?: unknown; error?: { message?: string } };
+  let parsed: { result?: unknown; error?: { message?: string } };
+  try {
+    parsed = JSON.parse(text) as { result?: unknown; error?: { message?: string } };
+  } catch {
+    throw new Error(`Invalid JSON response from MCP server: ${text.slice(0, 160)}`);
+  }
   if (parsed.error) {
     throw new Error(parsed.error.message || 'MCP HTTP JSON-RPC error');
   }
@@ -443,7 +461,9 @@ class HttpMcpConnection {
       },
       12_000
     );
-    // Fire best-effort notifications/initialized
+    // Fire best-effort notifications/initialized with bounded timeout
+    const notifController = new AbortController();
+    const notifTimer = setTimeout(() => notifController.abort(), 5_000);
     try {
       const url = String(this.config.url || '').trim();
       const headers: Record<string, string> = {
@@ -455,10 +475,13 @@ class HttpMcpConnection {
         method: 'POST',
         headers,
         body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        signal: notifController.signal,
         redirect: 'error',
       });
     } catch {
       // Optional on stateless servers
+    } finally {
+      clearTimeout(notifTimer);
     }
     this.initialized = true;
   }

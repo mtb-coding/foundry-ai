@@ -227,7 +227,7 @@ export class FoundrySqliteStore {
          VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
       )
-      .run(key, JSON.stringify(value), Date.now());
+      .run(key, JSON.stringify(value === undefined ? null : value), Date.now());
   }
 
   getAllKv(): Record<string, unknown> {
@@ -361,11 +361,12 @@ export class FoundrySqliteStore {
         deleteMsgIdxForSession.run(s.id);
         deleteFtsForSession?.run(s.id);
         if (Array.isArray(s.messages)) {
-          for (const msg of s.messages) {
+          for (let idx = 0; idx < s.messages.length; idx++) {
+            const msg = s.messages[idx];
             if (!msg || typeof msg.content !== 'string' || !msg.content.trim()) continue;
             const msgRec = msg as Record<string, unknown>;
             const ts = Number(msgRec.createdAt || msgRec.timestamp || updatedAt);
-            const msgId = String(msg.id || `${s.id}-${ts}`);
+            const msgId = String(msg.id || `${s.id}-${ts}-${idx}`);
             const role = String(msg.role || 'user');
             insertMsgIdx.run(s.id, msgId, role, title, msg.content, ts);
             insertFts?.run(s.id, msgId, role, String(ts), title, msg.content);

@@ -52,12 +52,50 @@ export const OPENAI_PROVIDER_PRESETS: Record<OpenAiProviderPreset, OpenAiPresetD
   },
   custom: {
     id: 'custom',
-    label: 'Custom OpenAI API',
+    label: 'Custom Local API',
     defaultEndpoint: 'http://127.0.0.1:1234/v1',
     requiresApiKey: false,
-    description: 'Any OpenAI-compatible /v1/chat/completions endpoint',
+    description: 'Any local OpenAI-compatible /v1/chat/completions endpoint',
   },
 };
+
+export const LOCAL_OPENAI_PRESET_KEYS: OpenAiProviderPreset[] = [
+  'lmstudio',
+  'llamacpp',
+  'vllm',
+  'mlx',
+  'custom',
+];
+
+export const CLOUD_PROVIDER_LABELS: Record<
+  import('../types/harness').CloudProviderId,
+  { label: string; shortLabel: string; envVar: string }
+> = {
+  gemini: { label: 'Google Gemini', shortLabel: 'Gemini', envVar: 'GEMINI_API_KEY' },
+  openai: { label: 'OpenAI', shortLabel: 'OpenAI', envVar: 'OPENAI_API_KEY' },
+  anthropic: { label: 'Anthropic Claude', shortLabel: 'Claude', envVar: 'ANTHROPIC_API_KEY' },
+  openrouter: { label: 'OpenRouter', shortLabel: 'OpenRouter', envVar: 'OPENROUTER_API_KEY' },
+  groq: { label: 'Groq', shortLabel: 'Groq', envVar: 'GROQ_API_KEY' },
+  deepseek: { label: 'DeepSeek', shortLabel: 'DeepSeek', envVar: 'DEEPSEEK_API_KEY' },
+  mistral: { label: 'Mistral AI', shortLabel: 'Mistral', envVar: 'MISTRAL_API_KEY' },
+  xai: { label: 'xAI Grok', shortLabel: 'xAI', envVar: 'XAI_API_KEY' },
+  together: { label: 'Together AI', shortLabel: 'Together', envVar: 'TOGETHER_API_KEY' },
+  custom_cloud: { label: 'Custom Cloud API', shortLabel: 'Custom Cloud', envVar: 'CUSTOM_CLOUD_API_KEY' },
+};
+
+/**
+ * Resolves the effective runtime provider while enforcing that cloud providers
+ * remain strictly disabled unless `cloudProvidersEnabled` is explicitly turned on.
+ */
+export function resolveEffectiveProvider(
+  settings: Pick<InferenceSettings, 'provider' | 'cloudProvidersEnabled'>
+): 'ollama' | 'cloud' | 'openai' {
+  if (settings.provider === 'cloud') {
+    return settings.cloudProvidersEnabled === true ? 'cloud' : 'ollama';
+  }
+  if (settings.provider === 'openai') return 'openai';
+  return 'ollama';
+}
 
 export interface ResolveRoutedModelParams {
   task: RoutingTask;

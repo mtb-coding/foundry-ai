@@ -10,6 +10,7 @@ import {
   ChevronUp,
   ClipboardList,
   Command,
+  CornerDownRight,
   FileText,
   FolderUp,
   Gauge,
@@ -84,6 +85,8 @@ interface VibeComposerProps {
   queuedPrompts?: QueuedPrompt[];
   queuePaused?: boolean;
   onQueuePrompt?: () => void;
+  onSteerPrompt?: () => void;
+  onToggleQueuedPromptMode?: (id: string) => void;
   onRemoveQueuedPrompt?: (id: string) => void;
   onEditQueuedPrompt?: (id: string) => void;
   onMoveQueuedPromptUp?: (id: string) => void;
@@ -143,6 +146,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   queuedPrompts = [],
   queuePaused = false,
   onQueuePrompt,
+  onSteerPrompt,
+  onToggleQueuedPromptMode,
   onRemoveQueuedPrompt,
   onEditQueuedPrompt,
   onMoveQueuedPromptUp,
@@ -431,6 +436,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   };
 
   const hasDraftInput = Boolean(prompt.trim() || attachments.length > 0 || quotes.length > 0);
+  const canLiveSteer = !demoMode && agentMode;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -438,7 +444,11 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       if (!hasDraftInput) return;
       if (dictating) stopDictation();
       if (isStreaming) {
-        onQueuePrompt?.();
+        if ((e.metaKey || e.ctrlKey) && canLiveSteer && onSteerPrompt) {
+          onSteerPrompt();
+        } else {
+          onQueuePrompt?.();
+        }
       } else {
         onSubmit();
       }
@@ -472,7 +482,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 {queuePaused
                   ? 'Paused'
                   : isStreaming
-                  ? 'Runs automatically next'
+                  ? canLiveSteer && queuedPrompts.some((q) => q.mode === 'steer')
+                    ? 'Steers next step · queues remaining'
+                    : 'Runs automatically next'
                   : 'Ready to run'}
               </span>
             </div>
@@ -534,10 +546,12 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 (item.quotes.length > 0
                   ? `Quoted excerpt (${item.quotes.length})`
                   : `${item.attachments.length} attachment${item.attachments.length === 1 ? '' : 's'}`);
+              const isSteer = item.mode === 'steer';
               return (
                 <div
                   key={item.id}
                   data-testid="queued-prompt-item"
+                  data-queue-mode={isSteer ? 'steer' : 'queue'}
                   className="px-3.5 py-2 flex items-center gap-2 text-xs hover:bg-zinc-50 dark:hover:bg-white/[0.03] transition-colors"
                 >
                   <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums w-4 shrink-0">
@@ -546,6 +560,36 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   <span className="flex-1 min-w-0 truncate text-zinc-700 dark:text-zinc-200">
                     {label}
                   </span>
+                  {canLiveSteer && onToggleQueuedPromptMode ? (
+                    <button
+                      type="button"
+                      data-testid="queue-toggle-mode-btn"
+                      onClick={() => onToggleQueuedPromptMode(item.id)}
+                      aria-label={
+                        isSteer
+                          ? 'Switch to run after current response'
+                          : 'Switch to steer running agent on next step'
+                      }
+                      title={
+                        isSteer
+                          ? 'Injects on next agent step (click to run after finish instead)'
+                          : 'Runs after finish (click to steer active agent on next step)'
+                      }
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors shrink-0 ${
+                        isSteer
+                          ? 'text-blue-600 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {isSteer && <CornerDownRight className="w-2.5 h-2.5 shrink-0" />}
+                      {isSteer ? 'next step' : 'after run'}
+                    </button>
+                  ) : canLiveSteer && isSteer ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono text-blue-600 dark:text-blue-400 shrink-0">
+                      <CornerDownRight className="w-2.5 h-2.5 shrink-0" />
+                      next step
+                    </span>
+                  ) : null}
                   {(item.attachments.length > 0 || item.quotes.length > 0) && (
                     <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
                       {[
@@ -1317,6 +1361,20 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
 
             {isStreaming ? (
               <div className="flex items-center gap-1.5 shrink-0">
+                {canLiveSteer && onSteerPrompt && (
+                  <button
+                    type="button"
+                    data-testid="composer-steer-btn"
+                    onClick={onSteerPrompt}
+                    disabled={!hasDraftInput}
+                    aria-label="Steer running agent on next step"
+                    title="Inject into active agent on next step (Cmd/Ctrl+Enter)"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <CornerDownRight className="w-3.5 h-3.5" />
+                    Steer
+                  </button>
+                )}
                 {onQueuePrompt && (
                   <button
                     type="button"
@@ -1324,7 +1382,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     onClick={onQueuePrompt}
                     disabled={!hasDraftInput}
                     aria-label="Queue follow-up prompt"
-                    title="Queue follow-up prompt (Enter)"
+                    title="Queue follow-up prompt after run (Enter)"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                   >
                     <ListPlus className="w-3.5 h-3.5" />

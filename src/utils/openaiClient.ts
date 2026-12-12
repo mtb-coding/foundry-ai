@@ -46,21 +46,14 @@ export function mapRawOpenAiModel(raw: Record<string, unknown>): OllamaModelInfo
 }
 
 function buildOpenAiHeaders(
-  settings: Pick<InferenceSettings, 'transport' | 'openaiEndpoint' | 'openaiApiKey'>
+  settings: Pick<InferenceSettings, 'transport' | 'openaiEndpoint'>
 ): { urlBase: string; headers: Record<string, string>; endpoint: string } {
   const cleanEndpoint = normalizeOpenAiEndpoint(settings.openaiEndpoint);
-  const apiKey = (settings.openaiApiKey || '').trim();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (settings.transport === 'proxy') {
     headers['x-openai-url'] = cleanEndpoint;
-    if (apiKey) {
-      headers['x-provider-key'] = apiKey;
-    }
     Object.assign(headers, foundryAuthHeaders());
     return { urlBase: '/api/openai', headers, endpoint: cleanEndpoint };
-  }
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
   }
   return { urlBase: cleanEndpoint, headers, endpoint: cleanEndpoint };
 }
@@ -109,6 +102,7 @@ export function convertWireMessagesToOpenAi(
         return {
           id,
           type: 'function',
+          ...(tc.thoughtSignature ? { thought_signature: tc.thoughtSignature } : {}),
           function: {
             name: tc.function.name,
             arguments: rawArgs,
@@ -150,14 +144,12 @@ export function convertWireMessagesToOpenAi(
 
 export async function checkOpenAiHealth(
   endpoint: string,
-  transport: 'proxy' | 'direct',
-  apiKey?: string
+  transport: 'proxy' | 'direct'
 ): Promise<OllamaHealthResult> {
   const cleanEndpoint = normalizeOpenAiEndpoint(endpoint);
   const { urlBase, headers } = buildOpenAiHeaders({
     transport,
     openaiEndpoint: cleanEndpoint,
-    openaiApiKey: apiKey,
   });
   const url = `${urlBase}/models`;
 
@@ -225,9 +217,14 @@ export async function checkOpenAiHealth(
 export interface OpenAiSseAccumulatedState {
   content: string;
   thinking: string;
-  toolCallBuilders: Map<number, { id?: string; name: string; arguments: string }>;
+  toolCallBuilders: Map<
+    number,
+    { id?: string; thoughtSignature?: string; name: string; arguments: string }
+  >;
   finishReason?: string;
   promptTokens?: number;
+  cachedPromptTokens?: number;
+  cacheWriteTokens?: number;
   completionTokens?: number;
 }
 
@@ -257,6 +254,21 @@ export function applyOpenAiSseChunk(
     if (typeof usage.prompt_tokens === 'number') state.promptTokens = usage.prompt_tokens;
     if (typeof usage.completion_tokens === 'number') {
       state.completionTokens = usage.completion_tokens;
+    }
+    const promptDetails = usage.prompt_tokens_details as Record<string, unknown> | undefined;
+    if (typeof promptDetails?.cached_tokens === 'number' && promptDetails.cached_tokens > 0) {
+      state.cachedPromptTokens = promptDetails.cached_tokens;
+    } else if (
+      typeof usage.cache_read_input_tokens === 'number' &&
+      usage.cache_read_input_tokens > 0
+    ) {
+      state.cachedPromptTokens = usage.cache_read_input_tokens;
+    }
+    if (
+      typeof usage.cache_creation_input_tokens === 'number' &&
+      usage.cache_creation_input_tokens > 0
+    ) {
+      state.cacheWriteTokens = usage.cache_creation_input_tokens;
     }
   }
 
@@ -300,6 +312,9 @@ export function applyOpenAiSseChunk(
       if (typeof tc.id === 'string' && tc.id.trim() && !existing.id) {
         existing.id = tc.id.trim();
       }
+      if (typeof tc.thought_signature === 'string' && tc.thought_signature && !existing.thoughtSignature) {
+        existing.thoughtSignature = tc.thought_signature;
+      }
       if (typeof fn.name === 'string' && fn.name) {
         existing.name += fn.name;
         toolCallsGrew = true;
@@ -324,6 +339,7 @@ export function finalizeOpenAiToolCalls(state: OpenAiSseAccumulatedState): Nativ
     .filter(([, b]) => b.name.trim().length > 0)
     .map(([, b]) => ({
       ...(b.id ? { id: b.id } : {}),
+      ...(b.thoughtSignature ? { thoughtSignature: b.thoughtSignature } : {}),
       function: {
         name: b.name.trim(),
         arguments: b.arguments,
@@ -531,4 +547,39 @@ export async function completeOpenAiChat(params: {
     choices?: Array<{ message?: { content?: string } }>;
   };
   return String(data?.choices?.[0]?.message?.content || '').trim();
+}
+
+export async function generateOpenAiEmbeddings(params: {
+  model: string;
+  inputs: string[];
+  settings: Pick<InferenceSettings, 'transport' | 'openaiEndpoint'>;
+  signal?: AbortSignal;
+}): Promise<number[][]> {
+  const { model, inputs, settings, signal } = params;
+  if (inputs.length === 0) return [];
+  const { urlBase, headers } = buildOpenAiHeaders(settings);
+  const url = `${urlBase}/embeddings`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify(
+      settings.transport === 'proxy' ? { model, inputs } : { model, input: inputs }
+    ),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => `HTTP ${res.status}`);
+    throw new Error(errText || `OpenAI-compatible embeddings failed (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    embeddings?: number[][];
+    data?: Array<{ embedding?: number[] }>;
+  };
+  if (Array.isArray(data.embeddings)) return data.embeddings;
+  if (Array.isArray(data.data)) {
+    return data.data
+      .map((item) => item.embedding)
+      .filter((vec): vec is number[] => Array.isArray(vec));
+  }
+  return [];
 }

@@ -2,6 +2,7 @@ import type {
   ChatMessage,
   GenerationStats,
   InferenceSettings,
+  MemoryEntry,
   OllamaModelInfo,
   RunningOllamaModel,
   StreamInterruption,
@@ -35,11 +36,33 @@ import {
   parseFollowUpSuggestions,
 } from './followUps';
 import {
+  MEMORY_EXTRACTION_SYSTEM_PROMPT,
+  parseImportedMemories,
+  parseModelMemoryExtractionResponse,
+  type ParsedImportedMemory,
+} from './memoryImport';
+import {
+  applyInlineEditReplacement,
+  buildDemoInlineEditReplacement,
+  buildInlineEditSystemPrompt,
+  buildInlineEditUserPrompt,
+  extractInlineEditReplacement,
+  type StudioInlineEditResult,
+  type StudioSelectionRange,
+} from './studioInlineEdit';
+import {
   checkOpenAiHealth,
   completeOpenAiChat,
+  generateOpenAiEmbeddings,
   streamOpenAiWireTurn,
 } from './openaiClient';
-import { resolveRoutedModel } from './modelRouting';
+import {
+  checkCloudHealth,
+  completeCloudChat,
+  generateCloudEmbeddings,
+  streamCloudWireTurn,
+} from './cloudClient';
+import { resolveEffectiveProvider, resolveRoutedModel } from './modelRouting';
 
 export interface OllamaHealthResult {
   ok: boolean;
@@ -51,6 +74,7 @@ export interface OllamaHealthResult {
 
 export interface NativeToolCall {
   id?: string;
+  thoughtSignature?: string;
   function: {
     name: string;
     arguments: Record<string, unknown> | string;
@@ -105,13 +129,15 @@ function getCleanEndpoint(endpoint: string): string {
 export function isVisionModelName(name: string): boolean {
   const lower = name.toLowerCase();
   if (/^gemma3:1b\b/.test(lower)) return false;
-  return /llava|bakllava|vision|[-_]vl\b|\bvl\b|qwen[23](?:\.\d+)?-?vl|gemma[34]|llama4|mistral-small3|pixtral|minicpm-v|moondream|molmo|internvl|cogvlm|kimi-vl/.test(
+  return /llava|bakllava|vision|[-_]vl\b|\bvl\b|qwen[23](?:\.\d+)?-?vl|gemma[34]|llama4|llama-4|mistral-small3|pixtral|minicpm-v|moondream|molmo|internvl|cogvlm|kimi-vl|gemini-[234]|gpt-4o|gpt-4\.1|gpt-5|o4-mini|claude-3|claude-sonnet-4|claude-opus-4/.test(
     lower
   );
 }
 
 export function isReasoningModelName(name: string): boolean {
-  return /r1|qwq|thinking|reason|o1/.test(name.toLowerCase());
+  return /\br1\b|deepseek-r1|deepseek-reasoner|qwq|thinking|reason|\bo1\b|\bo3\b|\bo4\b|o[134]-|gemini-4-|claude-3-7|claude-sonnet-4|claude-opus-4|grok-3-mini/.test(
+    name.toLowerCase()
+  );
 }
 
 export interface ChatDeltaState {
@@ -248,10 +274,10 @@ export async function resolveModelCapabilities(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
-  provider?: 'ollama' | 'openai';
+  provider?: 'ollama' | 'cloud' | 'openai';
 }): Promise<{ thinking: boolean; vision: boolean }> {
   const { model, endpoint, transport, provider = 'ollama' } = params;
-  if (provider === 'openai') {
+  if (provider === 'openai' || provider === 'cloud') {
     return {
       thinking: isReasoningModelName(model),
       vision: isVisionModelName(model),
@@ -306,7 +332,7 @@ export async function resolveModelThinkingSupport(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
-  provider?: 'ollama' | 'openai';
+  provider?: 'ollama' | 'cloud' | 'openai';
 }): Promise<boolean> {
   const caps = await resolveModelCapabilities(params);
   return caps.thinking;
@@ -316,20 +342,33 @@ export async function resolveModelVisionSupport(params: {
   model: string;
   endpoint: string;
   transport: 'proxy' | 'direct';
-  provider?: 'ollama' | 'openai';
+  provider?: 'ollama' | 'cloud' | 'openai';
 }): Promise<boolean> {
   const caps = await resolveModelCapabilities(params);
   return caps.vision;
 }
 
 export async function checkProviderHealth(
-  settings: Pick<InferenceSettings, 'provider' | 'endpoint' | 'transport' | 'openaiEndpoint' | 'openaiApiKey'>
+  settings: Pick<
+    InferenceSettings,
+    | 'provider'
+    | 'cloudProvidersEnabled'
+    | 'endpoint'
+    | 'transport'
+    | 'openaiEndpoint'
+    | 'cloudProvider'
+    | 'cloudCustomEndpoint'
+    | 'cloudCustomModel'
+  >
 ): Promise<OllamaHealthResult> {
-  if (settings.provider === 'openai') {
+  const effective = resolveEffectiveProvider(settings);
+  if (effective === 'cloud') {
+    return checkCloudHealth(settings);
+  }
+  if (effective === 'openai') {
     return checkOpenAiHealth(
       settings.openaiEndpoint || 'http://127.0.0.1:1234/v1',
-      settings.transport,
-      settings.openaiApiKey
+      settings.transport
     );
   }
   return checkOllamaHealth(settings.endpoint, settings.transport);
@@ -483,6 +522,38 @@ export async function deleteOllamaModel(
   } catch {
     return false;
   }
+}
+
+export async function generateProviderEmbeddings(params: {
+  model: string;
+  inputs: string[];
+  settings: Pick<
+    InferenceSettings,
+    | 'provider'
+    | 'cloudProvidersEnabled'
+    | 'endpoint'
+    | 'transport'
+    | 'openaiEndpoint'
+    | 'cloudProvider'
+    | 'cloudCustomEndpoint'
+  >;
+  signal?: AbortSignal;
+}): Promise<number[][]> {
+  const { model, inputs, settings, signal } = params;
+  const effective = resolveEffectiveProvider(settings);
+  if (effective === 'cloud') {
+    return generateCloudEmbeddings({ model, inputs, settings, signal });
+  }
+  if (effective === 'openai') {
+    return generateOpenAiEmbeddings({ model, inputs, settings, signal });
+  }
+  return generateOllamaEmbeddings({
+    model,
+    inputs,
+    endpoint: settings.endpoint,
+    transport: settings.transport,
+    signal,
+  });
 }
 
 export async function generateOllamaEmbeddings(params: {
@@ -670,7 +741,11 @@ export async function streamOllamaWireTurn(params: {
   stats: GenerationStats;
   interruption?: StreamInterruption;
 }> {
-  if (params.settings.provider === 'openai') {
+  const effectiveProvider = resolveEffectiveProvider(params.settings);
+  if (effectiveProvider === 'cloud') {
+    return streamCloudWireTurn(params);
+  }
+  if (effectiveProvider === 'openai') {
     return streamOpenAiWireTurn(params);
   }
   const { model, wireMessages, settings, tools, signal, onChunk } = params;
@@ -1056,9 +1131,11 @@ export async function summarizeCompactionWithOllama(params: {
     settings,
   }).model;
 
-  if (settings.provider === 'openai') {
+  const effectiveCompactionProvider = resolveEffectiveProvider(settings);
+  if (effectiveCompactionProvider === 'cloud' || effectiveCompactionProvider === 'openai') {
     try {
-      const summary = await completeOpenAiChat({
+      const completeFn = effectiveCompactionProvider === 'cloud' ? completeCloudChat : completeOpenAiChat;
+      const summary = await completeFn({
         model: routedModel,
         settings,
         temperature: 0.1,
@@ -1154,9 +1231,11 @@ export async function generateChatTitleWithOllama(params: {
   const onParentAbort = () => timeoutController.abort();
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  if (settings.provider === 'openai') {
+  const effectiveTitleProvider = resolveEffectiveProvider(settings);
+  if (effectiveTitleProvider === 'cloud' || effectiveTitleProvider === 'openai') {
     try {
-      const rawTitle = await completeOpenAiChat({
+      const completeFn = effectiveTitleProvider === 'cloud' ? completeCloudChat : completeOpenAiChat;
+      const rawTitle = await completeFn({
         model: targetModel,
         settings,
         temperature: 0.25,
@@ -1280,9 +1359,11 @@ export async function generateFollowUpsWithOllama(params: {
   const onParentAbort = () => timeoutController.abort();
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
-  if (settings.provider === 'openai') {
+  const effectiveFollowUpProvider = resolveEffectiveProvider(settings);
+  if (effectiveFollowUpProvider === 'cloud' || effectiveFollowUpProvider === 'openai') {
     try {
-      const raw = await completeOpenAiChat({
+      const completeFn = effectiveFollowUpProvider === 'cloud' ? completeCloudChat : completeOpenAiChat;
+      const raw = await completeFn({
         model: targetModel,
         settings,
         temperature: 0.4,
@@ -1372,6 +1453,141 @@ export async function generateFollowUpsWithOllama(params: {
   }
 }
 
+export interface ModelMemoryExtractionResult {
+  items: ParsedImportedMemory[];
+  source: 'model' | 'local_fallback';
+  modelUsed: string;
+  note?: string;
+}
+
+/**
+ * Uses Foundry's active LLM (Ollama, OpenAI-compatible, or Cloud) to read a raw
+ * pasted memory export from another AI and sort it into clean, atomic, single-topic
+ * memory units for optimal embedding search. Falls back cleanly to the local
+ * atomic splitter when Demo Mode is active or the model is unreachable.
+ */
+export async function extractMemoriesWithModel(params: {
+  rawText: string;
+  model: string;
+  settings: InferenceSettings;
+  existingMemories?: MemoryEntry[];
+  signal?: AbortSignal;
+}): Promise<ModelMemoryExtractionResult> {
+  const { rawText, model, settings, existingMemories = [], signal } = params;
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return { items: [], source: 'local_fallback', modelUsed: model || 'Local' };
+  }
+
+  const localFallback = (note?: string): ModelMemoryExtractionResult => ({
+    items: parseImportedMemories(trimmed, existingMemories, { splitUnrelated: true }),
+    source: 'local_fallback',
+    modelUsed: 'Local atomic parser',
+    note,
+  });
+
+  if (settings.demoMode || !model) {
+    return localFallback(
+      settings.demoMode
+        ? 'Demo Mode active — used local atomic splitter. Connect a model to parse with AI.'
+        : 'No active model selected — used local atomic splitter.'
+    );
+  }
+
+  const routed = resolveRoutedModel({
+    task: 'fast',
+    activeModel: model,
+    settings,
+  });
+  const targetModel = routed.model;
+
+  const clippedInput = trimmed.length > 16_000 ? `${trimmed.slice(0, 16_000)}\n[truncated]` : trimmed;
+  const userMessage = `Extract and split the following exported user memories into atomic, single-topic JSON memory units:\n\n${clippedInput}`;
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), 45_000);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  const effectiveProvider = resolveEffectiveProvider(settings);
+  try {
+    let rawOutput = '';
+
+    if (effectiveProvider === 'cloud' || effectiveProvider === 'openai') {
+      const completeFn = effectiveProvider === 'cloud' ? completeCloudChat : completeOpenAiChat;
+      rawOutput = await completeFn({
+        model: targetModel,
+        settings,
+        temperature: 0.2,
+        maxTokens: 2048,
+        signal: timeoutController.signal,
+        messages: [
+          { role: 'system', content: MEMORY_EXTRACTION_SYSTEM_PROMPT },
+          { role: 'user', content: userMessage },
+        ],
+      });
+    } else {
+      const cleanEndpoint = getCleanEndpoint(settings.endpoint);
+      const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (settings.transport === 'proxy') {
+        headers['x-ollama-url'] = cleanEndpoint;
+        Object.assign(headers, foundryAuthHeaders());
+      }
+      const body: Record<string, unknown> = {
+        model: targetModel,
+        stream: false,
+        messages: [
+          { role: 'system', content: MEMORY_EXTRACTION_SYSTEM_PROMPT },
+          { role: 'user', content: userMessage },
+        ],
+        options: {
+          temperature: 0.2,
+          num_ctx: settings.numCtx || 4096,
+          num_predict: 2048,
+        },
+      };
+      if (thinkRequestValue(targetModel, settings) !== undefined) {
+        body.think = false;
+      }
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        signal: timeoutController.signal,
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        return localFallback(`Model request failed (HTTP ${res.status}) — fell back to local atomic splitter.`);
+      }
+      const text = await res.text();
+      const lines = text.trim().split('\n').filter(Boolean);
+      if (lines.length > 0) {
+        const last = JSON.parse(lines[lines.length - 1]);
+        rawOutput = String(last?.message?.content || '').trim();
+      }
+    }
+
+    const parsed = parseModelMemoryExtractionResponse(rawOutput, existingMemories);
+    if (parsed.length > 0) {
+      return {
+        items: parsed,
+        source: 'model',
+        modelUsed: targetModel,
+      };
+    }
+    return localFallback(`Model (${targetModel}) returned no structured memories — fell back to local splitter.`);
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError' && signal?.aborted) {
+      throw err;
+    }
+    return localFallback(`Could not reach ${targetModel} — fell back to local atomic splitter.`);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
 export async function pullOllamaModel(params: {
   modelName: string;
   endpoint: string;
@@ -1427,5 +1643,146 @@ export async function pullOllamaModel(params: {
         throw e;
       }
     }
+  }
+}
+
+/**
+ * Rewrites ONLY the highlighted selection of an artifact in place using Foundry's
+ * active model (Ollama, OpenAI-compatible, or Cloud), or a deterministic Demo Mode
+ * rewrite when Demo Mode is active.
+ */
+export async function runStudioInlineEditWithModel(params: {
+  fullContent: string;
+  selection: StudioSelectionRange;
+  instruction: string;
+  artifactTitle: string;
+  artifactType: string;
+  language: string;
+  model: string;
+  settings: InferenceSettings;
+  signal?: AbortSignal;
+}): Promise<StudioInlineEditResult> {
+  const {
+    fullContent,
+    selection,
+    instruction,
+    artifactTitle,
+    artifactType,
+    language,
+    model,
+    settings,
+    signal,
+  } = params;
+
+  const trimmedInstruction = instruction.trim();
+  if (!trimmedInstruction || !selection.selectedText) {
+    return {
+      replacement: selection.selectedText,
+      updatedContent: fullContent,
+      source: 'demo',
+      modelUsed: model || 'Demo',
+    };
+  }
+
+  if (settings.demoMode || !model) {
+    const replacement = buildDemoInlineEditReplacement({
+      selectedText: selection.selectedText,
+      instruction: trimmedInstruction,
+      artifactType,
+      language,
+    });
+    return {
+      replacement,
+      updatedContent: applyInlineEditReplacement(fullContent, selection, replacement),
+      source: 'demo',
+      modelUsed: settings.demoMode ? 'Demo Mode' : 'Local fallback',
+      note: settings.demoMode
+        ? 'Demo Mode preview rewrite — connect a model for full AI inline edits.'
+        : undefined,
+    };
+  }
+
+  const systemPrompt = buildInlineEditSystemPrompt(artifactType, language);
+  const userPrompt = buildInlineEditUserPrompt({
+    fullContent,
+    selection,
+    instruction: trimmedInstruction,
+    artifactTitle,
+  });
+
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), 60_000);
+  const onParentAbort = () => timeoutController.abort();
+  signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  const effectiveProvider = resolveEffectiveProvider(settings);
+  try {
+    let rawOutput = '';
+
+    if (effectiveProvider === 'cloud' || effectiveProvider === 'openai') {
+      const completeFn = effectiveProvider === 'cloud' ? completeCloudChat : completeOpenAiChat;
+      rawOutput = await completeFn({
+        model,
+        settings,
+        temperature: 0.25,
+        maxTokens: 2048,
+        signal: timeoutController.signal,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      });
+    } else {
+      const cleanEndpoint = getCleanEndpoint(settings.endpoint);
+      const url = settings.transport === 'proxy' ? '/api/ollama/chat' : `${cleanEndpoint}/api/chat`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (settings.transport === 'proxy') {
+        headers['x-ollama-url'] = cleanEndpoint;
+        Object.assign(headers, foundryAuthHeaders());
+      }
+      const body: Record<string, unknown> = {
+        model,
+        stream: false,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        options: {
+          temperature: 0.25,
+          num_ctx: settings.numCtx || 4096,
+          num_predict: 2048,
+        },
+      };
+      if (thinkRequestValue(model, settings) !== undefined) {
+        body.think = false;
+      }
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        signal: timeoutController.signal,
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        throw new Error(`Model request failed (HTTP ${res.status})`);
+      }
+      const text = await res.text();
+      const lines = text.trim().split('\n').filter(Boolean);
+      if (lines.length > 0) {
+        const last = JSON.parse(lines[lines.length - 1]);
+        rawOutput = String(last?.message?.content || '');
+      }
+    }
+
+    const replacement = extractInlineEditReplacement(rawOutput, selection.selectedText);
+    return {
+      replacement,
+      updatedContent: applyInlineEditReplacement(fullContent, selection, replacement),
+      source: 'model',
+      modelUsed: model,
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
   }
 }

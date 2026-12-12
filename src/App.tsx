@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  ArrowDown,
   BookMarked,
   Brain,
   CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  Code2,
   Columns2,
   EyeOff,
   FileCode2,
+  FileText,
   FolderKanban,
   GitBranch,
   HardDriveDownload,
@@ -29,6 +33,7 @@ import {
   Sparkles,
   SquarePen,
   Sun,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -68,10 +73,12 @@ import {
 import { normalizeFilePath } from './utils/workspaceTree';
 import {
   checkProviderHealth,
+  extractMemoriesWithModel,
   generateChatTitleWithOllama,
   generateFollowUpsWithOllama,
-  generateOllamaEmbeddings,
+  generateProviderEmbeddings,
   resolveModelCapabilities,
+  runStudioInlineEditWithModel,
   streamOllamaChat,
   summarizeCompactionWithOllama,
   type OllamaCachePrefix,
@@ -87,7 +94,11 @@ import {
   runLiveOllamaAgentLoop,
 } from './utils/agentRunner';
 import { computeContextBudget } from './utils/contextBudget';
-import { inferTurnRoutingTask, resolveRoutedModel } from './utils/modelRouting';
+import {
+  CLOUD_PROVIDER_LABELS,
+  inferTurnRoutingTask,
+  resolveRoutedModel,
+} from './utils/modelRouting';
 import { discoverMcpTools } from './utils/mcpClient';
 import {
   fetchServerRoutinesState,
@@ -118,8 +129,10 @@ import {
   indexWorkspaceFilesIncremental,
   isLikelyEmbeddingModel,
   isWorkspaceIndexFresh,
+  removeFileFromWorkspaceIndex,
   resolveActiveEmbeddingModel,
   searchVectorIndex,
+  updateWorkspaceIndexForFile,
   type SemanticSearchHit,
   type WorkspaceVectorIndex,
 } from './utils/embeddings';
@@ -194,14 +207,17 @@ import {
 } from './utils/sessionBackup';
 import {
   clearSessionQueue,
+  consumeSteeringPrompts,
   dequeuePrompt,
   enqueuePrompt,
+  formatSteeringPromptText,
   getSessionQueue,
   loadPromptQueues,
   moveQueuedPromptDown,
   moveQueuedPromptUp,
   removeQueuedPrompt,
   savePromptQueues,
+  toggleQueuedPromptMode,
   type SessionPromptQueues,
 } from './utils/promptQueue';
 import {
@@ -231,6 +247,24 @@ import { RoutinesView } from './components/RoutinesView';
 import { DiffViewerModal } from './components/DiffViewerModal';
 import { BackupModal } from './components/BackupModal';
 import { ProjectModal } from './components/ProjectModal';
+import { TerminalPanel } from './components/TerminalPanel';
+import { GitPanel } from './components/GitPanel';
+import { CodeIntelPanel, type CodeIntelSubTab } from './components/CodeIntelPanel';
+import { collectRepoRules } from './utils/repoRules';
+import { fetchDiskRepoRulesApi } from './utils/harnessAdvancedApi';
+import {
+  clearDraftForSession,
+  findInChatMatches,
+  isNearScrollBottom,
+  loadDraftMap,
+  saveDraftForSession,
+} from './utils/chatUX';
+import { playCompletionChime, setTabCompletionBadge } from './utils/completionNotify';
+import {
+  aggregateSessionCost,
+  checkSessionSpendCap,
+  formatCostUsd,
+} from './utils/costAndCaching';
 import {
   createVersionBranch,
   getMessageVersionInfo,
@@ -295,8 +329,15 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   maxThinkingTokens: 1024,
   activeProfileId: 'standard',
   provider: 'ollama',
+  cloudProvidersEnabled: false,
+  cloudProvider: 'gemini',
+  cloudCustomEndpoint: '',
+  cloudCustomModel: '',
+  promptCachingEnabled: true,
+  cloudSpendLimitUsd: 0,
+  sandboxMode: 'off',
+  sandboxAllowNetwork: false,
   openaiEndpoint: 'http://127.0.0.1:1234/v1',
-  openaiApiKey: '',
   openaiPreset: 'lmstudio',
   modelRouting: {
     enabled: false,
@@ -341,11 +382,18 @@ function loadInitialSettings(): InferenceSettings {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      delete parsed.openaiApiKey;
+      const cloudProvidersEnabled = parsed.cloudProvidersEnabled === true;
       const autoApprovePatches =
         typeof parsed.autoApprovePatches === 'boolean' ? parsed.autoApprovePatches : true;
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        cloudProvidersEnabled,
+        provider:
+          parsed.provider === 'cloud' && !cloudProvidersEnabled
+            ? 'ollama'
+            : parsed.provider || 'ollama',
         autoApprovePatches,
         requirePatchApproval: !autoApprovePatches,
         systemPreset: parsed.systemPreset === 'custom' ? 'custom' : 'standard',
@@ -437,13 +485,22 @@ export default function App() {
     () => sessions.find((s) => s.id === activeSessionId) || sessions[0],
     [sessions, activeSessionId]
   );
+  const sessionCostSummary = useMemo(
+    () => aggregateSessionCost(activeSession.messages),
+    [activeSession.messages]
+  );
+  const sessionSpendCap = useMemo(
+    () => checkSessionSpendCap(sessionCostSummary.totalCostUsd, settings.cloudSpendLimitUsd),
+    [sessionCostSummary.totalCostUsd, settings.cloudSpendLimitUsd]
+  );
   const sessionsRef = useRef<StudioSession[]>(sessions);
   sessionsRef.current = sessions;
 
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
-  const [studioTab, setStudioTab] = useState<'artifact' | 'files'>('artifact');
+  const [studioTab, setStudioTab] = useState<'artifact' | 'files' | 'terminal' | 'git' | 'intel'>('artifact');
+  const [intelSubTab, setIntelSubTab] = useState<CodeIntelSubTab>('symbols');
   const [layoutMode, setLayoutMode] = useState<'split' | 'chat' | 'studio'>('chat');
   const [mobileTab, setMobileTab] = useState<'chat' | 'studio'>('chat');
   const [splitPercent, setSplitPercent] = useState(DEFAULT_SPLIT_PERCENT);
@@ -451,6 +508,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryInitialTab, setMemoryInitialTab] = useState<'saved' | 'import'>('saved');
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [diffModalMessageId, setDiffModalMessageId] = useState<string | null>(null);
@@ -534,7 +592,34 @@ export default function App() {
     [settings.activeProfileId, customProfiles]
   );
 
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPrompt] = useState(() => loadDraftMap()[activeSession.id] || '');
+  const draftSessionIdRef = useRef<string>(activeSession.id);
+  const [diskRepoRuleFiles, setDiskRepoRuleFiles] = useState<Record<string, string>>({});
+  const activeRepoRules = useMemo(
+    () =>
+      collectRepoRules(
+        activeSession.files,
+        Object.entries(diskRepoRuleFiles).map(([path, content]) => ({ path, content }))
+      ),
+    [activeSession.files, diskRepoRuleFiles]
+  );
+  const activeRepoRulesRef = useRef(activeRepoRules);
+  activeRepoRulesRef.current = activeRepoRules;
+
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [inChatSearchIdx, setInChatSearchIdx] = useState(0);
+  const inChatSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const inChatMatches = useMemo(
+    () => findInChatMatches(activeSession.messages, inChatSearchQuery),
+    [activeSession.messages, inChatSearchQuery]
+  );
+
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const [userScrolledUp, setUserScrolledUp] = useState(false);
+  const userScrolledUpRef = useRef(false);
+  userScrolledUpRef.current = userScrolledUp;
+
   const [promptQueues, setPromptQueues] = useState<SessionPromptQueues>(() => loadPromptQueues());
   const promptQueuesRef = useRef<SessionPromptQueues>(promptQueues);
   promptQueuesRef.current = promptQueues;
@@ -605,17 +690,78 @@ export default function App() {
     }
   }, [theme]);
 
-  // Global Ctrl+K / Cmd+K command palette shortcut
+  // Global Ctrl+K / Cmd+K command palette + Cmd/Ctrl+Shift+F in-chat search shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setActiveView('chat');
+        setInChatSearchOpen(true);
+        window.setTimeout(() => inChatSearchInputRef.current?.focus(), 20);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Auto-save per-session composer drafts across session switches & reloads
+  useEffect(() => {
+    if (draftSessionIdRef.current !== activeSession.id) {
+      draftSessionIdRef.current = activeSession.id;
+      const saved = loadDraftMap()[activeSession.id] || '';
+      setPrompt(saved);
+      setInChatSearchOpen(false);
+      setInChatSearchQuery('');
+      setInChatSearchIdx(0);
+      setUserScrolledUp(false);
+      return;
+    }
+    saveDraftForSession(activeSession.id, prompt);
+  }, [activeSession.id, prompt]);
+
+  // Auto-load repo instruction files (FOUNDRY.md, AGENTS.md, CLAUDE.md, .cursorrules) from linked diskRoot
+  useEffect(() => {
+    const root = activeSession.diskRoot;
+    if (!root) {
+      setDiskRepoRuleFiles({});
+      return;
+    }
+    let cancelled = false;
+    void fetchDiskRepoRulesApi(root).then((res) => {
+      if (!cancelled && res.ok && res.files) {
+        setDiskRepoRuleFiles(res.files);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession.diskRoot]);
+
+  // Clear browser tab ready badge when user returns to Foundry
+  useEffect(() => {
+    const clearBadge = () => {
+      if (!document.hidden) {
+        setTabCompletionBadge(false);
+      }
+    };
+    document.addEventListener('visibilitychange', clearBadge);
+    window.addEventListener('focus', clearBadge);
+    return () => {
+      document.removeEventListener('visibilitychange', clearBadge);
+      window.removeEventListener('focus', clearBadge);
+    };
+  }, []);
+
+  // Smart auto-scroll during streaming: follow only if the user hasn't scrolled up
+  const lastMsgLen = activeSession.messages[activeSession.messages.length - 1]?.content?.length || 0;
+  useEffect(() => {
+    if (isStreaming && !userScrolledUpRef.current && chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [isStreaming, lastMsgLen]);
 
   // Hydrate persisted state from SQLite (or IndexedDB fallback) on mount with automatic localStorage migration
   useEffect(() => {
@@ -630,10 +776,17 @@ export default function App() {
         }
       }
       if (hydrated.settings) {
+        const cleanHydrated = { ...hydrated.settings } as Record<string, unknown>;
+        delete cleanHydrated.openaiApiKey;
+        const hydratedCloudEnabled = cleanHydrated.cloudProvidersEnabled === true;
+        if (cleanHydrated.provider === 'cloud' && !hydratedCloudEnabled) {
+          cleanHydrated.provider = 'ollama';
+        }
         setSettings((prev) => ({
           ...DEFAULT_SETTINGS,
           ...prev,
-          ...hydrated.settings,
+          ...(cleanHydrated as Partial<InferenceSettings>),
+          cloudProvidersEnabled: hydratedCloudEnabled,
         }));
       }
       if (hydrated.memories) setMemories(hydrated.memories);
@@ -872,7 +1025,7 @@ export default function App() {
     saveRoutineNotificationsEnabled(routineNotificationsEnabled);
   }, [routineNotificationsEnabled]);
 
-  // Check active LLM provider health (Ollama or OpenAI-compatible)
+  // Check active LLM provider health (Ollama, Cloud, or Local OpenAI-compatible)
   const testOllamaConnection = useCallback(
     async (autoSwitchToLive = false) => {
       setConnectionStatus((prev) => ({ ...prev, checking: true }));
@@ -888,14 +1041,19 @@ export default function App() {
         if (autoSwitchToLive) {
           setSettings((prev) => ({ ...prev, demoMode: false }));
         }
+      } else if (!autoSwitchToLive) {
+        setLiveModels([]);
       }
     },
     [
       settings.provider,
+      settings.cloudProvidersEnabled,
       settings.endpoint,
       settings.transport,
       settings.openaiEndpoint,
-      settings.openaiApiKey,
+      settings.cloudProvider,
+      settings.cloudCustomEndpoint,
+      settings.cloudCustomModel,
     ]
   );
 
@@ -905,13 +1063,13 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-test provider whenever user switches provider, endpoint, or leaves Demo Mode
+  // Re-test provider whenever user switches provider, cloud provider, or leaves Demo Mode
   useEffect(() => {
     if (!settings.demoMode) {
       testOllamaConnection(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.demoMode, settings.provider]);
+  }, [settings.demoMode, settings.provider, settings.cloudProvidersEnabled, settings.cloudProvider]);
 
   useEffect(() => {
     const onResize = () => {
@@ -1016,6 +1174,7 @@ export default function App() {
       model: activeModel,
       endpoint: settings.endpoint,
       transport: settings.transport,
+      provider: settings.provider,
     }).then((caps) => {
       if (!cancelled) {
         setThinkingSupported(caps.thinking);
@@ -1030,6 +1189,7 @@ export default function App() {
     settings.demoMode,
     settings.endpoint,
     settings.transport,
+    settings.provider,
   ]);
 
   const currentVectorIndex = vectorIndexMap[activeSession.id] || null;
@@ -1050,16 +1210,173 @@ export default function App() {
       if (!activeEmbeddingModel) {
         throw new Error('No embedding model selected.');
       }
-      return generateOllamaEmbeddings({
+      return generateProviderEmbeddings({
         model: activeEmbeddingModel,
         inputs,
-        endpoint: settings.endpoint,
-        transport: settings.transport,
+        settings,
         signal,
       });
     },
-    [activeEmbeddingModel, settings.demoMode, settings.endpoint, settings.transport]
+    [
+      activeEmbeddingModel,
+      settings.demoMode,
+      settings.provider,
+      settings.cloudProvidersEnabled,
+      settings.endpoint,
+      settings.transport,
+      settings.openaiEndpoint,
+      settings.cloudProvider,
+      settings.cloudCustomEndpoint,
+    ]
   );
+
+  const reindexTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingReindexFilesRef = useRef<
+    Map<string, { sessionId: string; path: string; content: string }>
+  >(new Map());
+  const inflightReindexRef = useRef<Map<string, Promise<void>>>(new Map());
+  const reindexSeqRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const timers = reindexTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const runSingleFileReindex = useCallback(
+    (sessionId: string, path: string, content: string): Promise<void> => {
+      if (!activeEmbeddingModel) return Promise.resolve();
+      const key = `${sessionId}::${path}`;
+      const seq = (reindexSeqRef.current.get(key) || 0) + 1;
+      reindexSeqRef.current.set(key, seq);
+
+      const task = (async () => {
+        try {
+          const baseIndex = vectorIndexMapRef.current[sessionId] || null;
+          const result = await updateWorkspaceIndexForFile({
+            existingIndex: baseIndex,
+            path,
+            content,
+            embeddingModel: activeEmbeddingModel,
+            embedBatch: (batch) => embedTexts(batch),
+          });
+          if (reindexSeqRef.current.get(key) !== seq) return;
+          if (result.index === baseIndex) return;
+
+          const latest = vectorIndexMapRef.current[sessionId] || null;
+          const nextFileEntries = result.index.entries.filter((e) => e.path === path);
+          const mergedEntries =
+            latest && latest.model === activeEmbeddingModel
+              ? [...latest.entries.filter((e) => e.path !== path), ...nextFileEntries]
+              : result.index.entries;
+          const nextIndex: WorkspaceVectorIndex = {
+            model: activeEmbeddingModel,
+            dimensions:
+              nextFileEntries[0]?.vector.length ||
+              latest?.dimensions ||
+              result.index.dimensions,
+            updatedAt: Date.now(),
+            entries: mergedEntries,
+          };
+          vectorIndexMapRef.current = {
+            ...vectorIndexMapRef.current,
+            [sessionId]: nextIndex,
+          };
+          setVectorIndexMap((prev) => ({ ...prev, [sessionId]: nextIndex }));
+        } catch {
+          // Background re-index errors are non-fatal; ensureWorkspaceIndex will retry on demand
+        }
+      })().finally(() => {
+        if (inflightReindexRef.current.get(key) === task) {
+          inflightReindexRef.current.delete(key);
+        }
+      });
+
+      inflightReindexRef.current.set(key, task);
+      return task;
+    },
+    [activeEmbeddingModel, embedTexts]
+  );
+
+  const scheduleIncrementalFileReindex = useCallback(
+    (sessionId: string, path: string, content: string, immediate = false) => {
+      if (!activeEmbeddingModel) return;
+      const hasExistingIndex = Boolean(vectorIndexMapRef.current[sessionId]);
+      if (!hasExistingIndex && !settings.ragEnabled) return;
+
+      const key = `${sessionId}::${path}`;
+      pendingReindexFilesRef.current.set(key, { sessionId, path, content });
+      const prevTimer = reindexTimersRef.current.get(key);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      }
+      const delayMs = immediate ? 25 : 250;
+      const timerId = window.setTimeout(() => {
+        reindexTimersRef.current.delete(key);
+        const pending = pendingReindexFilesRef.current.get(key);
+        if (!pending) return;
+        pendingReindexFilesRef.current.delete(key);
+        void runSingleFileReindex(pending.sessionId, pending.path, pending.content);
+      }, delayMs);
+      reindexTimersRef.current.set(key, timerId);
+    },
+    [activeEmbeddingModel, runSingleFileReindex, settings.ragEnabled]
+  );
+
+  const flushPendingFileReindexes = useCallback(
+    async (sessionId: string): Promise<void> => {
+      const prefix = `${sessionId}::`;
+      const pendingKeys: string[] = [];
+      for (const key of pendingReindexFilesRef.current.keys()) {
+        if (key.startsWith(prefix)) pendingKeys.push(key);
+      }
+      for (const key of pendingKeys) {
+        const timerId = reindexTimersRef.current.get(key);
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+          reindexTimersRef.current.delete(key);
+        }
+        const pending = pendingReindexFilesRef.current.get(key);
+        pendingReindexFilesRef.current.delete(key);
+        if (pending) {
+          void runSingleFileReindex(pending.sessionId, pending.path, pending.content);
+        }
+      }
+      const inflight: Promise<void>[] = [];
+      for (const [key, promise] of inflightReindexRef.current.entries()) {
+        if (key.startsWith(prefix)) inflight.push(promise);
+      }
+      if (inflight.length > 0) {
+        await Promise.allSettled(inflight);
+      }
+    },
+    [runSingleFileReindex]
+  );
+
+  const removeDeletedFileFromIndex = useCallback((sessionId: string, path: string) => {
+    const key = `${sessionId}::${path}`;
+    const timerId = reindexTimersRef.current.get(key);
+    if (timerId !== undefined) {
+      window.clearTimeout(timerId);
+      reindexTimersRef.current.delete(key);
+    }
+    pendingReindexFilesRef.current.delete(key);
+    reindexSeqRef.current.set(key, (reindexSeqRef.current.get(key) || 0) + 1);
+
+    const existing = vectorIndexMapRef.current[sessionId] || null;
+    if (!existing) return;
+    const pruned = removeFileFromWorkspaceIndex(existing, path);
+    if (!pruned || pruned === existing) return;
+    vectorIndexMapRef.current = {
+      ...vectorIndexMapRef.current,
+      [sessionId]: pruned,
+    };
+    setVectorIndexMap((prev) => ({ ...prev, [sessionId]: pruned }));
+  }, []);
 
   const ensureWorkspaceIndex = useCallback(
     async (
@@ -1070,6 +1387,7 @@ export default function App() {
       if (!activeEmbeddingModel || Object.keys(filesSnapshot).length === 0) {
         return null;
       }
+      await flushPendingFileReindexes(sessionId);
       const existing = vectorIndexMapRef.current[sessionId] || null;
       if (isWorkspaceIndexFresh(existing, filesSnapshot, activeEmbeddingModel)) {
         return existing;
@@ -1100,7 +1418,7 @@ export default function App() {
         setIndexProgress(null);
       }
     },
-    [activeEmbeddingModel, embedTexts]
+    [activeEmbeddingModel, embedTexts, flushPendingFileReindexes]
   );
 
   const runSemanticQuery = useCallback(
@@ -2042,6 +2360,7 @@ export default function App() {
     (rawPath: string, content: string, createdBy: WorkspaceFile['createdBy'] = 'user') => {
       const path = normalizeFilePath(rawPath);
       if (!path) return;
+      const targetSessionId = activeSessionRef.current.id;
       updateActiveSession((sess) => {
         const prev = sess.files[path];
         const nextFile: WorkspaceFile = {
@@ -2069,30 +2388,39 @@ export default function App() {
           files: { ...sess.files, [path]: nextFile },
         };
       });
+      scheduleIncrementalFileReindex(targetSessionId, path, content, createdBy === 'model');
     },
-    [updateActiveSession]
+    [scheduleIncrementalFileReindex, updateActiveSession]
   );
 
   const handleDeleteFile = useCallback(
     (path: string) => {
+      const targetSessionId = activeSessionRef.current.id;
+      const cleanPath = normalizeFilePath(path) || path;
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
         delete nextFiles[path];
+        if (cleanPath !== path) {
+          delete nextFiles[cleanPath];
+        }
         if (sess.diskRoot) {
           deleteDiskFile(sess.diskRoot, path).catch(() => {});
         }
         return { ...sess, updatedAt: Date.now(), files: nextFiles };
       });
+      removeDeletedFileFromIndex(targetSessionId, cleanPath);
       if (selectedFilePath === path) {
         setSelectedFilePath(null);
       }
     },
-    [updateActiveSession, selectedFilePath]
+    [removeDeletedFileFromIndex, updateActiveSession, selectedFilePath]
   );
 
   const handleRevertFile = useCallback(
     (path: string) => {
       const clean = normalizeFilePath(path);
+      const targetSessionId = activeSessionRef.current.id;
+      const revertedSnapshot = activeSessionRef.current.files[clean]?.previousContent;
       updateActiveSession((sess) => {
         const existing = sess.files[clean];
         if (!existing || existing.previousContent === undefined) return sess;
@@ -2114,8 +2442,11 @@ export default function App() {
           },
         };
       });
+      if (revertedSnapshot !== undefined) {
+        scheduleIncrementalFileReindex(targetSessionId, clean, revertedSnapshot, true);
+      }
     },
-    [updateActiveSession]
+    [scheduleIncrementalFileReindex, updateActiveSession]
   );
 
   const handlePatchArtifactTool = useCallback(
@@ -2282,6 +2613,8 @@ export default function App() {
           createdBy: 'disk',
         };
       }
+      const targetSessionId = activeSessionRef.current.id;
+      const prevFiles = activeSessionRef.current.files;
       const keys = Object.keys(syncedFiles).sort();
       updateActiveSession((sess) => ({
         ...sess,
@@ -2289,12 +2622,22 @@ export default function App() {
         updatedAt: Date.now(),
         files: syncedFiles,
       }));
+      for (const oldPath of Object.keys(prevFiles)) {
+        if (!syncedFiles[oldPath]) {
+          removeDeletedFileFromIndex(targetSessionId, normalizeFilePath(oldPath) || oldPath);
+        }
+      }
+      for (const [newPath, file] of Object.entries(syncedFiles)) {
+        if (prevFiles[newPath] && prevFiles[newPath].content !== file.content) {
+          removeDeletedFileFromIndex(targetSessionId, newPath);
+        }
+      }
       if (keys.length > 0) {
         setSelectedFilePath(keys[0]);
       }
       return { ok: true, count: keys.length };
     },
-    [updateActiveSession]
+    [removeDeletedFileFromIndex, updateActiveSession]
   );
 
   const handleUnbindDisk = useCallback(() => {
@@ -2625,6 +2968,28 @@ export default function App() {
         });
       }
 
+      const targetSessionId = activeSessionRef.current.id;
+      const prevSessionFiles = activeSessionRef.current.files;
+      const filesToReindex = new Map<string, string>();
+
+      if (mutationPolicy.allowFileWrites) {
+        for (const f of parsed.files) {
+          if (!f.isStreaming || isFinal) {
+            const p = normalizeFilePath(f.path);
+            if (!p) continue;
+            const existing = prevSessionFiles[p];
+            if (!existing || existing.content !== f.content) {
+              filesToReindex.set(p, f.content);
+            }
+          }
+        }
+      }
+      if (mutationPolicy.allowPatches) {
+        for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
+          filesToReindex.set(p, patchedFile.content);
+        }
+      }
+
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
 
@@ -2709,6 +3074,10 @@ export default function App() {
         };
       });
 
+      for (const [p, content] of filesToReindex.entries()) {
+        scheduleIncrementalFileReindex(targetSessionId, p, content, true);
+      }
+
       if (
         isFinal &&
         settings.memoryEnabled &&
@@ -2768,6 +3137,7 @@ export default function App() {
     },
     [
       memoryActions,
+      scheduleIncrementalFileReindex,
       settings.autoApplyFiles,
       settings.autoOpenArtifact,
       settings.memoryEnabled,
@@ -2787,6 +3157,28 @@ export default function App() {
       planModeOverride?: boolean
     ) => {
       const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
+
+      if (!settings.demoMode && settings.provider === 'cloud' && settings.cloudProvidersEnabled) {
+        const currentSpend = aggregateSessionCost(activeSessionRef.current.messages).totalCostUsd;
+        const capStatus = checkSessionSpendCap(currentSpend, settings.cloudSpendLimitUsd);
+        if (capStatus.exceeded) {
+          updateActiveSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: `Session spend cap reached (${formatCostUsd(currentSpend)} / ${formatCostUsd(
+                      settings.cloudSpendLimitUsd || 0
+                    )}). Raise or clear the Session Spend Cap in Settings, or switch to a local model to continue.`,
+                  }
+                : m
+            ),
+          }));
+          return;
+        }
+      }
+
       const latestUserMsg = [...historyForModel].reverse().find((m) => m.role === 'user');
       const latestUserHasImages = Boolean(
         latestUserMsg?.attachments?.some((a) => a.kind === 'image')
@@ -2822,7 +3214,11 @@ export default function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+      setTimeout(() => {
+        if (!userScrolledUpRef.current) {
+          chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }
+      }, 40);
 
       let effectiveCompactedSummary = activeSessionRef.current.compactedSummary;
       let effectiveCompactedCount = activeSessionRef.current.compactedMessageCount || 0;
@@ -2979,6 +3375,7 @@ export default function App() {
         planMode: effectivePlanMode,
         workspaceReadOnly: effectivePlanMode,
         runCommandEnabled: !effectivePlanMode,
+        repoRules: activeRepoRulesRef.current,
       };
 
       const turnSessionId = activeSessionRef.current.id;
@@ -3035,6 +3432,7 @@ export default function App() {
             transport: settings.transport,
             provider: settings.provider,
           });
+          const runSessionId = activeSessionRef.current.id;
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
             messages: historyForModel,
@@ -3053,6 +3451,16 @@ export default function App() {
             skills: skillsRef.current,
             skillActions,
             visionSupported: turnCaps.vision,
+            consumeSteeringNotes: () => {
+              const { queues: nextQueues, items } = consumeSteeringPrompts(
+                promptQueuesRef.current,
+                runSessionId
+              );
+              if (items.length === 0) return [];
+              promptQueuesRef.current = nextQueues;
+              setPromptQueues(nextQueues);
+              return items.map(formatSteeringPromptText).filter(Boolean);
+            },
             signal: controller.signal,
             onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?, rounds?: AgentRound[]) => {
               updateActiveSession((sess) => ({
@@ -3085,6 +3493,8 @@ export default function App() {
                 timeoutSec: opts?.timeoutSec,
                 onChunk: opts?.onChunk,
                 signal: opts?.signal ?? controller.signal,
+                sandboxMode: settings.sandboxMode || 'off',
+                sandboxAllowNetwork: Boolean(settings.sandboxAllowNetwork),
               });
             },
             requestPatchApproval: (_targetLabel, stepId) =>
@@ -3415,6 +3825,14 @@ export default function App() {
           };
         });
         const wasUserStopped = userStoppedRef.current;
+        if (turnSucceeded && !wasUserStopped && typeof document !== 'undefined' && document.hidden) {
+          if (settings.notifyOnComplete !== false) {
+            setTabCompletionBadge(true);
+          }
+          if (settings.notifySoundEnabled !== false) {
+            playCompletionChime();
+          }
+        }
         if (
           turnSucceeded &&
           !wasUserStopped &&
@@ -3449,6 +3867,7 @@ export default function App() {
     (messageId: string) => {
       const targetMsg = activeSessionRef.current.messages.find((m) => m.id === messageId);
       if (!targetMsg?.workspaceBefore) return;
+      const targetSessionId = activeSessionRef.current.id;
       const restoredFiles = cloneWorkspaceSnapshot(targetMsg.workspaceBefore);
       const currentFiles = activeSessionRef.current.files;
       const diskRoot = activeSessionRef.current.diskRoot;
@@ -3463,20 +3882,29 @@ export default function App() {
         prev && restoredFiles[prev] ? prev : Object.keys(restoredFiles)[0] || null
       );
 
-      if (diskRoot) {
-        for (const path of Object.keys(currentFiles)) {
-          if (!restoredFiles[path]) {
+      for (const path of Object.keys(currentFiles)) {
+        if (!restoredFiles[path]) {
+          removeDeletedFileFromIndex(targetSessionId, normalizeFilePath(path) || path);
+          if (diskRoot) {
             void deleteDiskFile(diskRoot, path).catch(() => {});
           }
         }
-        for (const [path, file] of Object.entries(restoredFiles)) {
-          if (!currentFiles[path] || currentFiles[path].content !== file.content) {
+      }
+      for (const [path, file] of Object.entries(restoredFiles)) {
+        if (!currentFiles[path] || currentFiles[path].content !== file.content) {
+          scheduleIncrementalFileReindex(
+            targetSessionId,
+            normalizeFilePath(path) || path,
+            file.content,
+            true
+          );
+          if (diskRoot) {
             void writeDiskFile(diskRoot, path, file.content).catch(() => {});
           }
         }
       }
     },
-    [updateActiveSession]
+    [removeDeletedFileFromIndex, scheduleIncrementalFileReindex, updateActiveSession]
   );
 
   const activeDiffModalMessage = useMemo(
@@ -3579,6 +4007,7 @@ export default function App() {
 
       if (isFromComposer) {
         setPrompt('');
+        clearDraftForSession(currentSess.id);
         setQuotes([]);
         setAttachments([]);
       }
@@ -3749,6 +4178,7 @@ export default function App() {
       text: prompt,
       attachments,
       quotes,
+      mode: 'queue',
     });
     if (!item) return;
     promptQueuesRef.current = nextQueues;
@@ -3761,6 +4191,29 @@ export default function App() {
     setAttachments([]);
     setQuotes([]);
   }, [prompt, attachments, quotes]);
+
+  const handleSteerPrompt = useCallback(() => {
+    const sid = activeSessionRef.current.id;
+    const { queues: nextQueues, item } = enqueuePrompt(promptQueuesRef.current, sid, {
+      text: prompt,
+      attachments,
+      quotes,
+      mode: 'steer',
+    });
+    if (!item) return;
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+    setPrompt('');
+    setAttachments([]);
+    setQuotes([]);
+  }, [prompt, attachments, quotes]);
+
+  const handleToggleQueuedPromptMode = useCallback((itemId: string) => {
+    const sid = activeSessionRef.current.id;
+    const nextQueues = toggleQueuedPromptMode(promptQueuesRef.current, sid, itemId);
+    promptQueuesRef.current = nextQueues;
+    setPromptQueues(nextQueues);
+  }, []);
 
   const handleRemoveQueuedPrompt = useCallback((itemId: string) => {
     const sid = activeSessionRef.current.id;
@@ -4923,9 +5376,13 @@ export default function App() {
                       : 'bg-zinc-500'
                   }`}
                 />
-                <span className="truncate">
+                <span className="truncate" data-testid="sidebar-provider-status">
                   {settings.demoMode
                     ? 'Demo Mode'
+                    : settings.provider === 'cloud' && settings.cloudProvidersEnabled
+                    ? `${CLOUD_PROVIDER_LABELS[settings.cloudProvider || 'gemini'].shortLabel} ${
+                        connectionStatus.ok ? 'Online' : 'Offline'
+                      }`
                     : settings.provider === 'openai'
                     ? connectionStatus.ok
                       ? 'OpenAI Online'
@@ -5207,8 +5664,58 @@ export default function App() {
             <div />
           )}
 
-          {/* Right: Turn Jump List & Engine Settings */}
+          {/* Right: Repo Rules Badge, In-Chat Search, Turn Jump List & Engine Settings */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {activeView === 'chat' && activeRepoRules.length > 0 && (
+              <button
+                type="button"
+                data-testid="repo-rules-badge"
+                onClick={() => {
+                  const first = activeRepoRules[0];
+                  if (first && activeSession.files[first.path]) {
+                    setSelectedFilePath(first.path);
+                  }
+                  setStudioTab('files');
+                  if (layoutMode === 'chat') setLayoutMode('split');
+                  setMobileTab('studio');
+                }}
+                title={`Auto-loaded repo instructions: ${activeRepoRules.map((r) => r.path).join(', ')}`}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 hover:bg-emerald-500/15 transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileText className="w-3 h-3 shrink-0" />
+                <span>
+                  {activeRepoRules.length === 1
+                    ? activeRepoRules[0].path
+                    : `${activeRepoRules.length} repo rules`}
+                </span>
+              </button>
+            )}
+
+            {activeView === 'chat' && activeSession.messages.length > 0 && (
+              <button
+                type="button"
+                data-testid="in-chat-search-btn"
+                onClick={() => {
+                  setInChatSearchOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      window.setTimeout(() => inChatSearchInputRef.current?.focus(), 20);
+                    }
+                    return next;
+                  });
+                }}
+                aria-label="Search messages in this chat"
+                title="Search in chat (Cmd+Shift+F)"
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  inChatSearchOpen
+                    ? 'bg-zinc-200/80 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
+                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             {activeView === 'chat' && userTurns.length > 0 && (
               <div ref={turnJumpRef} className="relative">
                 <button
@@ -5356,11 +5863,114 @@ export default function App() {
                 ? ({ '--split-pct': `${splitPercent}%` } as React.CSSProperties)
                 : undefined
             }
-            className={`h-full flex-col min-w-0 ${
+            className={`relative h-full flex-col min-w-0 ${
               getWorkspacePaneClasses(layoutMode, mobileTab).chatClass
             } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
-            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+            {/* Floating In-Chat Search Bar */}
+            {inChatSearchOpen && (
+              <div
+                data-testid="in-chat-search-bar"
+                className="shrink-0 px-4 sm:px-8 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white/95 dark:bg-[#141418]/95 backdrop-blur-sm z-20"
+              >
+                <div className="max-w-[780px] mx-auto flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  <input
+                    ref={inChatSearchInputRef}
+                    type="text"
+                    data-testid="in-chat-search-input"
+                    value={inChatSearchQuery}
+                    onChange={(e) => {
+                      const nextQ = e.target.value;
+                      setInChatSearchQuery(nextQ);
+                      setInChatSearchIdx(0);
+                      const hits = findInChatMatches(activeSession.messages, nextQ);
+                      if (hits.length > 0) {
+                        handleJumpToTurn(hits[0].messageId);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setInChatSearchOpen(false);
+                      } else if (e.key === 'Enter' && inChatMatches.length > 0) {
+                        e.preventDefault();
+                        const delta = e.shiftKey ? -1 : 1;
+                        const nextIdx =
+                          (inChatSearchIdx + delta + inChatMatches.length) % inChatMatches.length;
+                        setInChatSearchIdx(nextIdx);
+                        handleJumpToTurn(inChatMatches[nextIdx].messageId);
+                      }
+                    }}
+                    placeholder="Find in this conversation..."
+                    aria-label="Find in this conversation"
+                    className="flex-1 min-w-0 bg-transparent text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                  />
+                  <span
+                    data-testid="in-chat-search-count"
+                    className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0"
+                  >
+                    {inChatSearchQuery.trim()
+                      ? inChatMatches.length > 0
+                        ? `${Math.min(inChatSearchIdx + 1, inChatMatches.length)} / ${inChatMatches.length}`
+                        : '0 / 0'
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="in-chat-search-prev"
+                    disabled={inChatMatches.length === 0}
+                    onClick={() => {
+                      if (inChatMatches.length === 0) return;
+                      const nextIdx =
+                        (inChatSearchIdx - 1 + inChatMatches.length) % inChatMatches.length;
+                      setInChatSearchIdx(nextIdx);
+                      handleJumpToTurn(inChatMatches[nextIdx].messageId);
+                    }}
+                    aria-label="Previous match"
+                    className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-30"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="in-chat-search-next"
+                    disabled={inChatMatches.length === 0}
+                    onClick={() => {
+                      if (inChatMatches.length === 0) return;
+                      const nextIdx = (inChatSearchIdx + 1) % inChatMatches.length;
+                      setInChatSearchIdx(nextIdx);
+                      handleJumpToTurn(inChatMatches[nextIdx].messageId);
+                    }}
+                    aria-label="Next match"
+                    className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-30"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInChatSearchOpen(false)}
+                    aria-label="Close search"
+                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div
+              ref={chatScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const nearBottom = isNearScrollBottom(
+                  el.scrollTop,
+                  el.clientHeight,
+                  el.scrollHeight
+                );
+                setUserScrolledUp(!nearBottom);
+              }}
+              className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
+            >
               {activeSession.messages.length === 0 ? (
                 <div className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-8 py-8">
                   <div className="space-y-2.5 text-center sm:text-left">
@@ -5523,6 +6133,21 @@ export default function App() {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-0 bottom-full h-8 bg-gradient-to-t from-[#FAFAFA] dark:from-[#111113] to-transparent"
               />
+              {userScrolledUp && activeSession.messages.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="scroll-to-bottom-btn"
+                  onClick={() => {
+                    setUserScrolledUp(false);
+                    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  aria-label="Jump to latest message"
+                  className="absolute left-1/2 -translate-x-1/2 -top-11 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#1E1E24] border border-zinc-200 dark:border-white/[0.14] text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg hover:bg-zinc-50 dark:hover:bg-[#27272f] transition-all"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                  <span>Jump to latest</span>
+                </button>
+              )}
               <div className="max-w-[780px] mx-auto space-y-2">
                 <VibeComposer
                   prompt={prompt}
@@ -5586,6 +6211,8 @@ export default function App() {
                   queuedPrompts={activeQueuedPrompts}
                   queuePaused={Boolean(queuePausedSessions[activeSession.id])}
                   onQueuePrompt={handleQueuePrompt}
+                  onSteerPrompt={handleSteerPrompt}
+                  onToggleQueuedPromptMode={handleToggleQueuedPromptMode}
                   onRemoveQueuedPrompt={handleRemoveQueuedPrompt}
                   onEditQueuedPrompt={handleEditQueuedPrompt}
                   onMoveQueuedPromptUp={handleMoveQueuedPromptUp}
@@ -5646,6 +6273,33 @@ export default function App() {
                             </button>
                           </>
                         )}
+                      {(sessionCostSummary.totalCostUsd > 0 ||
+                        sessionCostSummary.totalCachedTokens > 0) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            data-testid="session-cost-summary"
+                            className={`font-mono tabular-nums ${
+                              sessionSpendCap.exceeded
+                                ? 'text-red-500 font-medium'
+                                : sessionSpendCap.nearLimit
+                                ? 'text-amber-500'
+                                : ''
+                            }`}
+                          >
+                            {sessionCostSummary.totalCostUsd > 0 &&
+                              formatCostUsd(sessionCostSummary.totalCostUsd)}
+                            {sessionSpendCap.enabled &&
+                              ` / ${formatCostUsd(settings.cloudSpendLimitUsd || 0)}`}
+                            {sessionCostSummary.totalCachedTokens > 0 &&
+                              `${sessionCostSummary.totalCostUsd > 0 ? ' · ' : ''}${
+                                sessionCostSummary.totalCachedTokens >= 1000
+                                  ? `${(sessionCostSummary.totalCachedTokens / 1000).toFixed(1)}K`
+                                  : sessionCostSummary.totalCachedTokens
+                              } cached`}
+                          </span>
+                        </>
+                      )}
                     </>
                   )}
                   {!settings.demoMode && activeSession.messages.length === 0 && (
@@ -5705,23 +6359,25 @@ export default function App() {
           >
             {/* Studio Tab Switcher */}
             <div className="shrink-0 h-12 px-4 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[#FAFAFA] dark:bg-[#0E0E11] flex items-center justify-between gap-2">
-              <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.06]">
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.06] overflow-x-auto max-w-full">
                 <button
                   type="button"
+                  data-testid="studio-tab-artifact"
                   onClick={() => setStudioTab('artifact')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'artifact'
                       ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  Artifact Studio
+                  Artifact
                 </button>
                 <button
                   type="button"
+                  data-testid="studio-tab-files"
                   onClick={() => setStudioTab('files')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'files'
                       ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
@@ -5729,6 +6385,45 @@ export default function App() {
                 >
                   <FileCode2 className="w-3.5 h-3.5" />
                   Files ({workspaceFileCount})
+                </button>
+                <button
+                  type="button"
+                  data-testid="studio-tab-terminal"
+                  onClick={() => setStudioTab('terminal')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+                    studioTab === 'terminal'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  Terminal
+                </button>
+                <button
+                  type="button"
+                  data-testid="studio-tab-git"
+                  onClick={() => setStudioTab('git')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+                    studioTab === 'git'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  Git
+                </button>
+                <button
+                  type="button"
+                  data-testid="studio-tab-intel"
+                  onClick={() => setStudioTab('intel')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
+                    studioTab === 'intel'
+                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  Intel
                 </button>
               </div>
 
@@ -5767,6 +6462,19 @@ export default function App() {
                   }}
                   onRestoreVersion={handleRestoreArtifactVersion}
                   onSaveArtifactEdit={handleSaveArtifactEdit}
+                  onRunInlineEdit={({ fullContent, selection, instruction, artifact: art, signal }) =>
+                    runStudioInlineEditWithModel({
+                      fullContent,
+                      selection,
+                      instruction,
+                      artifactTitle: art.title,
+                      artifactType: art.type,
+                      language: art.language,
+                      model: activeModel,
+                      settings,
+                      signal,
+                    })
+                  }
                   allArtifacts={allArtifacts}
                   onSelectArtifact={(id) => setActiveArtifactId(id)}
                   onSaveToWorkspace={handleSaveArtifactToWorkspace}
@@ -5776,7 +6484,7 @@ export default function App() {
                   theme={theme}
                   isStreamActive={isStreaming}
                 />
-              ) : (
+              ) : studioTab === 'files' ? (
                 <WorkspaceExplorer
                   files={activeSession.files}
                   selectedPath={
@@ -5809,6 +6517,36 @@ export default function App() {
                     runSemanticQuery(query, activeSession.files, activeSession.id, topK)
                   }
                 />
+              ) : studioTab === 'terminal' ? (
+                <TerminalPanel
+                  workspaceFiles={activeSession.files}
+                  diskRoot={activeSession.diskRoot}
+                  sandboxMode={settings.sandboxMode || 'off'}
+                  sandboxAllowNetwork={Boolean(settings.sandboxAllowNetwork)}
+                  onOpenSandboxSettings={() => setSettingsOpen(true)}
+                />
+              ) : studioTab === 'git' ? (
+                <GitPanel
+                  diskRoot={activeSession.diskRoot}
+                  onRequestBindDisk={() => setStudioTab('files')}
+                  onSyncFromDisk={() => {
+                    if (activeSession.diskRoot) {
+                      void handleBindDiskDirectory(activeSession.diskRoot);
+                    }
+                  }}
+                />
+              ) : (
+                <CodeIntelPanel
+                  workspaceFiles={activeSession.files}
+                  diskRoot={activeSession.diskRoot}
+                  initialSubTab={intelSubTab}
+                  onOpenFilePath={(filePath) => {
+                    setSelectedFilePath(filePath);
+                    setStudioTab('files');
+                  }}
+                  onOpenFilesTab={() => setStudioTab('files')}
+                  onFixDiagnosticsInChat={(summary) => handleSubmit(summary)}
+                />
               )}
             </div>
           </section>
@@ -5839,7 +6577,10 @@ export default function App() {
 
       <MemoryModal
         open={memoryOpen}
-        onClose={() => setMemoryOpen(false)}
+        onClose={() => {
+          setMemoryOpen(false);
+          setMemoryInitialTab('saved');
+        }}
         memories={memories}
         activeSessionId={activeSession.id}
         activeSessionTitle={activeSession.title}
@@ -5849,6 +6590,18 @@ export default function App() {
         }
         onSaveMemory={handleSaveMemoryFromModal}
         onDeleteMemory={handleDeleteMemoryById}
+        initialTab={memoryInitialTab}
+        activeModel={activeModel}
+        demoMode={settings.demoMode}
+        onExtractMemoriesWithModel={(rawText, existingMemories, signal) =>
+          extractMemoriesWithModel({
+            rawText,
+            model: activeModel,
+            settings,
+            existingMemories,
+            signal,
+          })
+        }
       />
 
       <SkillsModal
@@ -5891,11 +6644,40 @@ export default function App() {
         }
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenMemory={() => setMemoryOpen(true)}
+        onOpenMemory={() => {
+          setMemoryInitialTab('saved');
+          setMemoryOpen(true);
+        }}
+        onImportMemory={() => {
+          setMemoryInitialTab('import');
+          setMemoryOpen(true);
+        }}
         onOpenSkills={() => setSkillsOpen(true)}
         onCompactContext={
           contextPlan.messagesToCompact.length > 0 ? handleCompactContext : undefined
         }
+        onOpenTerminal={() => {
+          setStudioTab('terminal');
+          if (layoutMode === 'chat') setLayoutMode('split');
+          setMobileTab('studio');
+        }}
+        onOpenGit={() => {
+          setStudioTab('git');
+          if (layoutMode === 'chat') setLayoutMode('split');
+          setMobileTab('studio');
+        }}
+        onOpenCodeIntel={() => {
+          setIntelSubTab('diagnostics');
+          setStudioTab('intel');
+          if (layoutMode === 'chat') setLayoutMode('split');
+          setMobileTab('studio');
+        }}
+        onOpenBrowserInspector={() => {
+          setIntelSubTab('inspect');
+          setStudioTab('intel');
+          if (layoutMode === 'chat') setLayoutMode('split');
+          setMobileTab('studio');
+        }}
       />
 
       <DiffViewerModal

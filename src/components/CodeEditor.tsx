@@ -92,6 +92,14 @@ const obsidianDarkTheme = EditorView.theme(
   { dark: true }
 );
 
+export interface CodeEditorSelection {
+  from: number;
+  to: number;
+  startLine: number;
+  endLine: number;
+  text: string;
+}
+
 interface CodeEditorProps {
   value: string;
   language?: string;
@@ -99,6 +107,8 @@ interface CodeEditorProps {
   theme?: 'dark' | 'light';
   readOnly?: boolean;
   onChange?: (nextValue: string) => void;
+  onSelectionChange?: (selection: CodeEditorSelection | null) => void;
+  onQuickEditShortcut?: () => void;
   ariaLabel?: string;
 }
 
@@ -141,12 +151,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   theme = 'dark',
   readOnly = false,
   onChange,
+  onSelectionChange,
+  onQuickEditShortcut,
   ariaLabel,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  const onQuickEditShortcutRef = useRef(onQuickEditShortcut);
+  onQuickEditShortcutRef.current = onQuickEditShortcut;
 
   const latestValueRef = useRef(value);
   latestValueRef.current = value;
@@ -184,6 +200,44 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         if (update.docChanged && onChangeRef.current) {
           onChangeRef.current(update.state.doc.toString());
         }
+        if ((update.selectionSet || update.docChanged) && onSelectionChangeRef.current) {
+          const range = update.state.selection.main;
+          if (range.empty) {
+            onSelectionChangeRef.current(null);
+          } else {
+            const text = update.state.doc.sliceString(range.from, range.to);
+            if (text.trim().length < 2) {
+              onSelectionChangeRef.current(null);
+            } else {
+              const startLine = update.state.doc.lineAt(range.from).number;
+              const endOffset = range.to > range.from ? range.to - 1 : range.to;
+              const endLine = update.state.doc.lineAt(endOffset).number;
+              onSelectionChangeRef.current({
+                from: range.from,
+                to: range.to,
+                startLine,
+                endLine,
+                text,
+              });
+            }
+          }
+        }
+      }),
+      EditorView.domEventHandlers({
+        keydown: (event, view) => {
+          if (
+            (event.metaKey || event.ctrlKey) &&
+            event.key.toLowerCase() === 'k' &&
+            !view.state.selection.main.empty &&
+            onQuickEditShortcutRef.current
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onQuickEditShortcutRef.current();
+            return true;
+          }
+          return false;
+        },
       }),
     ];
 

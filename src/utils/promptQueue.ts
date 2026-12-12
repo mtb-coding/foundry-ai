@@ -1,11 +1,14 @@
 import type { QuotedExcerpt, UploadedAttachment } from '../types/harness';
 
+export type QueuedPromptMode = 'queue' | 'steer';
+
 export interface QueuedPrompt {
   id: string;
   text: string;
   attachments: UploadedAttachment[];
   quotes: QuotedExcerpt[];
   createdAt: number;
+  mode?: QueuedPromptMode;
 }
 
 export type SessionPromptQueues = Record<string, QueuedPrompt[]>;
@@ -26,6 +29,7 @@ export function enqueuePrompt(
     quotes?: QuotedExcerpt[];
     id?: string;
     createdAt?: number;
+    mode?: QueuedPromptMode;
   }
 ): { queues: SessionPromptQueues; item: QueuedPrompt | null } {
   const trimmed = input.text.trim();
@@ -40,6 +44,7 @@ export function enqueuePrompt(
     attachments,
     quotes,
     createdAt: input.createdAt ?? Date.now(),
+    mode: input.mode === 'steer' ? 'steer' : 'queue',
   };
   const prev = queues[sessionId] || [];
   return {
@@ -49,6 +54,80 @@ export function enqueuePrompt(
     },
     item,
   };
+}
+
+export function toggleQueuedPromptMode(
+  queues: SessionPromptQueues,
+  sessionId: string,
+  itemId: string
+): SessionPromptQueues {
+  const list = queues[sessionId];
+  if (!list || list.length === 0) return queues;
+  let changed = false;
+  const nextList = list.map((item) => {
+    if (item.id !== itemId) return item;
+    changed = true;
+    return {
+      ...item,
+      mode: item.mode === 'steer' ? ('queue' as const) : ('steer' as const),
+    };
+  });
+  if (!changed) return queues;
+  return {
+    ...queues,
+    [sessionId]: nextList,
+  };
+}
+
+export function consumeSteeringPrompts(
+  queues: SessionPromptQueues,
+  sessionId: string
+): { queues: SessionPromptQueues; items: QueuedPrompt[] } {
+  const list = queues[sessionId];
+  if (!list || list.length === 0) {
+    return { queues, items: [] };
+  }
+  const steerItems: QueuedPrompt[] = [];
+  const remaining: QueuedPrompt[] = [];
+  for (const item of list) {
+    if (item.mode === 'steer') {
+      steerItems.push(item);
+    } else {
+      remaining.push(item);
+    }
+  }
+  if (steerItems.length === 0) {
+    return { queues, items: [] };
+  }
+  const nextQueues = { ...queues };
+  if (remaining.length > 0) {
+    nextQueues[sessionId] = remaining;
+  } else {
+    delete nextQueues[sessionId];
+  }
+  return { queues: nextQueues, items: steerItems };
+}
+
+export function formatSteeringPromptText(item: QueuedPrompt): string {
+  const parts: string[] = [];
+  if (item.text.trim()) {
+    parts.push(item.text.trim());
+  }
+  if (item.quotes.length > 0) {
+    for (const q of item.quotes) {
+      const snippet = q.text.trim();
+      if (snippet) {
+        parts.push(`> ${snippet}`);
+      }
+    }
+  }
+  if (item.attachments.length > 0) {
+    const names = item.attachments.map((a) => a.name).filter(Boolean);
+    if (names.length > 0) {
+      parts.push(`[Attached files: ${names.join(', ')}]`);
+    }
+  }
+  return parts.join('\n').trim();
 }
 
 export function dequeuePrompt(
@@ -147,17 +226,22 @@ export function loadPromptQueues(storage?: Pick<Storage, 'getItem'>): SessionPro
     const result: SessionPromptQueues = {};
     for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
       if (!Array.isArray(list)) continue;
-      const validItems = list.filter(
-        (item): item is QueuedPrompt =>
-          Boolean(
-            item &&
-              typeof item === 'object' &&
-              typeof (item as QueuedPrompt).id === 'string' &&
-              typeof (item as QueuedPrompt).text === 'string' &&
-              Array.isArray((item as QueuedPrompt).attachments) &&
-              Array.isArray((item as QueuedPrompt).quotes)
-          )
-      );
+      const validItems = list
+        .filter(
+          (item): item is QueuedPrompt =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as QueuedPrompt).id === 'string' &&
+                typeof (item as QueuedPrompt).text === 'string' &&
+                Array.isArray((item as QueuedPrompt).attachments) &&
+                Array.isArray((item as QueuedPrompt).quotes)
+            )
+        )
+        .map((item) => ({
+          ...item,
+          mode: item.mode === 'steer' ? ('steer' as const) : ('queue' as const),
+        }));
       if (validItems.length > 0) {
         result[sid] = validItems;
       }

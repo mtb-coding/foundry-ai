@@ -177,3 +177,19 @@ test('buildPrintableHtmlDocument sanitizes HTML scripts and injects script-block
   assert.match(html, /color:#111/);
 });
 
+test('parseMarkdownToBlocks preserves content immediately following a Markdown table without blank lines', () => {
+  const md = [
+    '| Key | Value |',
+    '| --- | --- |',
+    '| Alpha | 1 |',
+    '## Immediately Following Heading',
+    'Line right after heading.',
+  ].join('\n');
+  const blocks = parseMarkdownToBlocks(md);
+  assert.equal(blocks[0]?.kind, 'table');
+  assert.equal(blocks[1]?.kind, 'heading');
+  assert.equal(blocks[1]?.kind === 'heading' ? blocks[1].text : '', 'Immediately Following Heading');
+  assert.equal(blocks[2]?.kind, 'paragraph');
+  assert.equal(blocks[2]?.kind === 'paragraph' ? blocks[2].text : '', 'Line right after heading.');
+});
+

@@ -28,6 +28,11 @@ test('isBlockedIpAddress blocks loopback, RFC1918, metadata, ULA, and IPv4-mappe
   assert.equal(isBlockedIpAddress('fe80::1'), true);
   assert.equal(isBlockedIpAddress('::ffff:127.0.0.1'), true);
   assert.equal(isBlockedIpAddress('::ffff:7f00:1'), true);
+  assert.equal(isBlockedIpAddress('::127.0.0.1'), true);
+  assert.equal(isBlockedIpAddress('::7f00:1'), true);
+  assert.equal(isBlockedIpAddress('::ffff:0:169.254.169.254'), true);
+  assert.equal(isBlockedIpAddress('64:ff9b::127.0.0.1'), true);
+  assert.equal(isBlockedIpAddress('100::1'), true);
 
   assert.equal(isBlockedIpAddress('93.184.216.34'), false);
   assert.equal(isBlockedIpAddress('1.1.1.1'), false);

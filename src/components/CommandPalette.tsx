@@ -51,6 +51,11 @@ interface CommandPaletteProps {
   onOpenMemory?: () => void;
   onOpenSkills?: () => void;
   onCompactContext?: () => void;
+  onOpenTerminal?: () => void;
+  onOpenGit?: () => void;
+  onOpenCodeIntel?: () => void;
+  onOpenBrowserInspector?: () => void;
+  onImportMemory?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -75,6 +80,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenMemory,
   onOpenSkills,
   onCompactContext,
+  onOpenTerminal,
+  onOpenGit,
+  onOpenCodeIntel,
+  onOpenBrowserInspector,
+  onImportMemory,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -113,6 +123,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           ]
         : []),
+      ...(onImportMemory
+        ? [
+            {
+              id: 'act-import-memory',
+              category: 'Actions' as const,
+              label: 'Import Memory from Another AI',
+              hint: 'ChatGPT · Claude · Gemini',
+              onSelect: onImportMemory,
+            },
+          ]
+        : []),
       ...(onOpenSkills
         ? [
             {
@@ -135,11 +156,55 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           ]
         : []),
+      ...(onOpenTerminal
+        ? [
+            {
+              id: 'act-terminal',
+              category: 'Actions' as const,
+              label: 'Open Persistent Terminal (PTY)',
+              hint: 'Studio · Shell & background servers',
+              onSelect: onOpenTerminal,
+            },
+          ]
+        : []),
+      ...(onOpenGit
+        ? [
+            {
+              id: 'act-git',
+              category: 'Actions' as const,
+              label: 'Open Git Panel & Diffs',
+              hint: 'Status · Stage · Commit · Branches',
+              onSelect: onOpenGit,
+            },
+          ]
+        : []),
+      ...(onOpenCodeIntel
+        ? [
+            {
+              id: 'act-code-intel',
+              category: 'Actions' as const,
+              label: 'Open Code Intel & Diagnostics',
+              hint: 'Symbols · References · esbuild + tsc',
+              onSelect: onOpenCodeIntel,
+            },
+          ]
+        : []),
+      ...(onOpenBrowserInspector
+        ? [
+            {
+              id: 'act-browser-inspector',
+              category: 'Actions' as const,
+              label: 'Open Headless Browser Inspector',
+              hint: 'Inspect localhost or HTTPS URLs',
+              onSelect: onOpenBrowserInspector,
+            },
+          ]
+        : []),
       {
         id: 'act-settings',
         category: 'Actions',
         label: 'Open Engine & Agent Settings',
-        hint: 'Ollama · VRAM · Prompts',
+        hint: 'Ollama · Sandbox · Cloud',
         onSelect: onOpenSettings,
       },
       {
@@ -204,8 +269,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onNewSession,
     onToggleAgentMode,
     onOpenMemory,
+    onImportMemory,
     onOpenSkills,
     onCompactContext,
+    onOpenTerminal,
+    onOpenGit,
+    onOpenCodeIntel,
+    onOpenBrowserInspector,
     onOpenSettings,
     onToggleTheme,
     onSelectModel,

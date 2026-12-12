@@ -275,6 +275,39 @@ test('Context budget computes per-category tokens, pagination, smart truncation,
     ).valid,
     false
   );
+  assert.equal(
+    validateToolCallArguments(
+      'code_intel',
+      { action: 'repo_map', path_filter: 'src/', max_files: 50, run_tsc: false, max_results: 20 },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments(
+      'terminal',
+      { action: 'read', id: 'term-1', name: 'dev', since_offset: 128, tail_lines: 60 },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
+  assert.equal(
+    validateToolCallArguments(
+      'inspect_browser',
+      {
+        url: 'http://localhost:3000',
+        width: 1440,
+        height: 900,
+        wait_ms: 500,
+        actions: [{ type: 'click', selector: 'button#start' }, { type: 'wait', ms: 250 }],
+      },
+      undefined,
+      AGENT_TOOL_DEFINITIONS
+    ).valid,
+    true
+  );
 
   // Every tool parameter across AGENT_TOOL_DEFINITIONS has a description, and every array schema defines items
   for (const tool of AGENT_TOOL_DEFINITIONS) {
@@ -597,6 +630,17 @@ test('Startup context budget stays lean (<15% of 32K) while keeping static promp
   assert.equal(planNames.includes('run_command'), false);
   assert.equal(planNames.includes('read_file'), true);
   assert.equal(planNames.includes('spawn_subagents'), true);
+
+  const disabledWorkspaceTools = filterActiveAgentTools({
+    workspaceAccessDisabled: true,
+    webToolsEnabled: true,
+    memoryEnabled: true,
+  });
+  const disabledNames = disabledWorkspaceTools.map((t) => t.function.name);
+  assert.equal(disabledNames.includes('inspect_browser'), false);
+  assert.equal(disabledNames.includes('terminal'), false);
+  assert.equal(disabledNames.includes('code_intel'), false);
+  assert.equal(disabledNames.includes('web_search'), true);
 
   const staticSys = buildHarnessSystemPrompt('standard', '', {}, true, {
     skills: BUILT_IN_SKILLS,

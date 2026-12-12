@@ -58,10 +58,18 @@ export async function execWorkspaceCommand(
   diskRoot?: string,
   options?: {
     timeoutSec?: number;
+    sandboxMode?: 'off' | 'workspace-write' | 'read-only';
+    sandboxAllowNetwork?: boolean;
     onChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
     signal?: AbortSignal;
   }
-): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut?: boolean }> {
+): Promise<{
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  sandboxBackend?: string;
+}> {
   const flatFiles: Record<string, string> = {};
   if (!diskRoot) {
     for (const [k, v] of Object.entries(workspaceFiles)) {
@@ -73,6 +81,8 @@ export async function execWorkspaceCommand(
     directory: diskRoot || '',
     files: flatFiles,
     timeoutSec: options?.timeoutSec,
+    sandboxMode: options?.sandboxMode || 'off',
+    sandboxAllowNetwork: Boolean(options?.sandboxAllowNetwork),
   });
 
   if (options?.onChunk) {

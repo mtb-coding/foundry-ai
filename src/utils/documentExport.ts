@@ -206,7 +206,7 @@ export function parseMarkdownToBlocks(markdown: string): DocumentBlock[] {
         alignments: table.alignments,
         rows: table.rows,
       });
-      i = table.endIndex + 1;
+      i = table.endIndex;
       continue;
     }
 

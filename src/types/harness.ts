@@ -98,6 +98,9 @@ export interface UploadedAttachment {
 export interface GenerationStats {
   evalCount?: number;
   promptEvalCount?: number;
+  cachedPromptTokens?: number;
+  cacheWriteTokens?: number;
+  estimatedCostUsd?: number;
   tokPerSec?: number;
   ttftMs?: number;
   durationMs?: number;
@@ -300,7 +303,40 @@ export interface RunningOllamaModel {
 
 export type SystemPreset = 'standard' | 'custom' | 'vibe_coder' | 'architect' | 'ui_designer' | 'reviewer';
 
-export type LlmProviderKind = 'ollama' | 'openai';
+export type LlmProviderKind = 'ollama' | 'cloud' | 'openai';
+
+export type CloudProviderId =
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'openrouter'
+  | 'groq'
+  | 'deepseek'
+  | 'mistral'
+  | 'xai'
+  | 'together'
+  | 'custom_cloud';
+
+export interface CloudProviderStatus {
+  id: CloudProviderId;
+  label: string;
+  shortLabel: string;
+  protocol: 'gemini' | 'anthropic' | 'openai';
+  envVar: string;
+  configured: boolean;
+  defaultBaseUrl: string;
+  description: string;
+  supportsEmbeddings: boolean;
+  curatedModels: Array<{
+    id: string;
+    parameterSize: string;
+    family: string;
+    isVision?: boolean;
+    isReasoning?: boolean;
+    isEmbedding?: boolean;
+    contextLength?: number;
+  }>;
+}
 
 export type OpenAiProviderPreset =
   | 'lmstudio'
@@ -395,16 +431,32 @@ export interface McpToolDescriptor {
   autoApprove?: boolean;
 }
 
+export type SandboxMode = 'off' | 'workspace-write' | 'read-only';
+
 export interface InferenceSettings {
   endpoint: string;
   transport: 'proxy' | 'direct';
-  /** Active LLM backend provider ('ollama' default, or 'openai' for LM Studio, llama.cpp, vLLM, MLX, OpenRouter, etc.). */
+  /** Active LLM backend provider ('ollama' default, 'cloud' for server-configured cloud APIs, or 'openai' for local OpenAI-compatible servers). */
   provider?: LlmProviderKind;
-  /** OpenAI-compatible base URL (e.g. http://127.0.0.1:1234/v1 or https://openrouter.ai/api/v1). */
+  /** Opt-in toggle for cloud providers (off by default so Foundry stays strictly local-first). */
+  cloudProvidersEnabled?: boolean;
+  /** Selected cloud provider when provider === 'cloud'. */
+  cloudProvider?: CloudProviderId;
+  /** Optional HTTPS base URL when cloudProvider === 'custom_cloud'. */
+  cloudCustomEndpoint?: string;
+  /** Optional custom model ID override appended to the active cloud provider's model list. */
+  cloudCustomModel?: string;
+  /** Enables provider prompt caching breakpoints (e.g. Anthropic cache_control) when using cloud models. */
+  promptCachingEnabled?: boolean;
+  /** Optional per-session cloud spend cap in USD (0 or undefined = unlimited). */
+  cloudSpendLimitUsd?: number;
+  /** OS-level command sandbox mode for shell commands and persistent terminals. */
+  sandboxMode?: SandboxMode;
+  /** Allow outbound network access inside sandboxed commands (default false when sandbox is active). */
+  sandboxAllowNetwork?: boolean;
+  /** Local OpenAI-compatible base URL (e.g. http://127.0.0.1:1234/v1). */
   openaiEndpoint?: string;
-  /** Optional API key for OpenAI-compatible providers (e.g. OpenRouter). */
-  openaiApiKey?: string;
-  /** Quick preset label for OpenAI-compatible server defaults. */
+  /** Quick preset label for local OpenAI-compatible server defaults. */
   openaiPreset?: OpenAiProviderPreset;
   /** Optional task-based model overrides (fast, coding, vision). */
   modelRouting?: ModelRoutingConfig;
@@ -440,6 +492,10 @@ export interface InferenceSettings {
   webToolsEnabled: boolean;
   thinkEnabled: boolean;
   maxThinkingTokens: number;
+  /** Show a browser tab ready badge when an agent turn completes while the tab is hidden. */
+  notifyOnComplete?: boolean;
+  /** Play a gentle chime when a long turn completes while the tab is hidden. */
+  notifySoundEnabled?: boolean;
 }
 
 export interface StudioSession {

@@ -348,3 +348,120 @@ export async function indexWorkspaceFilesIncremental(params: {
     entries: finalEntries,
   };
 }
+
+/**
+ * Removes all indexed vector entries belonging to a deleted file path in O(N)
+ * without re-chunking or re-embedding any other files.
+ */
+export function removeFileFromWorkspaceIndex(
+  existingIndex: WorkspaceVectorIndex | null,
+  path: string
+): WorkspaceVectorIndex | null {
+  if (!existingIndex) return null;
+  const filtered = existingIndex.entries.filter((entry) => entry.path !== path);
+  if (filtered.length === existingIndex.entries.length) {
+    return existingIndex;
+  }
+  return {
+    ...existingIndex,
+    updatedAt: Date.now(),
+    entries: filtered,
+  };
+}
+
+/**
+ * Incrementally re-indexes a single modified or newly created workspace file,
+ * reusing unchanged chunk vectors for that file and leaving every other file's
+ * entries completely untouched.
+ */
+export async function updateWorkspaceIndexForFile(params: {
+  existingIndex: WorkspaceVectorIndex | null;
+  path: string;
+  content: string;
+  embeddingModel: string;
+  embedBatch: (inputs: string[]) => Promise<number[][]>;
+}): Promise<{
+  index: WorkspaceVectorIndex;
+  embeddedCount: number;
+  reusedCount: number;
+}> {
+  const { existingIndex, path, content, embeddingModel, embedBatch } = params;
+  const sameModel = Boolean(existingIndex && existingIndex.model === embeddingModel);
+  const existingEntries = sameModel && existingIndex ? existingIndex.entries : [];
+
+  const otherEntries: VectorIndexEntry[] = [];
+  const reusableForFile = new Map<string, VectorIndexEntry>();
+  let existingFileEntryCount = 0;
+
+  for (const entry of existingEntries) {
+    if (entry.path === path) {
+      existingFileEntryCount += 1;
+      reusableForFile.set(`${entry.id}:${entry.hash}`, entry);
+    } else {
+      otherEntries.push(entry);
+    }
+  }
+
+  const nextChunks = content.trim() ? chunkWorkspaceFile(path, content) : [];
+  const nextFileEntries: VectorIndexEntry[] = [];
+  const missingChunks: CodeChunk[] = [];
+  let reusedCount = 0;
+
+  for (const chunk of nextChunks) {
+    const cached = reusableForFile.get(`${chunk.id}:${chunk.hash}`);
+    if (cached && cached.vector.length > 0) {
+      nextFileEntries.push(cached);
+      reusedCount += 1;
+    } else {
+      missingChunks.push(chunk);
+    }
+  }
+
+  // Fast path: file chunks are completely unchanged in an existing same-model index
+  if (
+    sameModel &&
+    existingIndex &&
+    missingChunks.length === 0 &&
+    nextFileEntries.length === existingFileEntryCount
+  ) {
+    return {
+      index: existingIndex,
+      embeddedCount: 0,
+      reusedCount,
+    };
+  }
+
+  const batchSize = 16;
+  let embeddedCount = 0;
+  for (let i = 0; i < missingChunks.length; i += batchSize) {
+    const slice = missingChunks.slice(i, i + batchSize);
+    const texts = slice.map(
+      (c) => `File: ${c.path} (lines ${c.startLine}-${c.endLine})\n${c.text}`
+    );
+    const vectors = await embedBatch(texts);
+    slice.forEach((chunk, idx) => {
+      const vec = vectors[idx] || [];
+      if (vec.length > 0) {
+        nextFileEntries.push({ ...chunk, vector: vec });
+        embeddedCount += 1;
+      }
+    });
+  }
+
+  const combinedEntries = [...otherEntries, ...nextFileEntries];
+  const dimensions =
+    nextFileEntries[0]?.vector.length ||
+    otherEntries[0]?.vector.length ||
+    (sameModel ? existingIndex?.dimensions || 0 : 0);
+
+  return {
+    index: {
+      model: embeddingModel,
+      dimensions,
+      updatedAt: Date.now(),
+      entries: combinedEntries,
+    },
+    embeddedCount,
+    reusedCount,
+  };
+}

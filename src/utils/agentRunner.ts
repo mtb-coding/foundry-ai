@@ -13,11 +13,27 @@ import type {
   MemoryEntry,
   ParsedArtifact,
   Routine,
+  SandboxMode,
   SkillEntry,
   StreamInterruption,
   SubAgentRunSummary,
   WorkspaceFile,
 } from '../types/harness';
+import {
+  cleanupGitWorktreeApi,
+  closeTerminalApi,
+  createGitWorktreeApi,
+  fetchRepoMapApi,
+  findDefinitionApi,
+  findReferencesApi,
+  inspectBrowserApi,
+  listTerminalsApi,
+  readTerminalApi,
+  runDiagnosticsApi,
+  signalTerminalApi,
+  startTerminalApi,
+  writeTerminalApi,
+} from './harnessAdvancedApi';
 import {
   formatSystemPromptDateTime,
   inferLanguageFromPath,
@@ -93,6 +109,7 @@ import {
 } from './subAgents';
 import { resolveRoutedModel } from './modelRouting';
 import { invokeMcpTool, mcpToolToSchemaDefinition } from './mcpClient';
+import { sanitizeShellOutputForModel } from './ansiFormat';
 import {
   partitionToolCallBatches,
   runWithConcurrencyLimit,
@@ -225,7 +242,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         properties: {
           path: { type: 'string', description: 'Workspace-relative path' },
           search: { type: 'string', description: 'Exact lines to match' },
-          replace: { type: 'string', description: 'Replacement lines (empty string deletes matched lines)' },
+          replace: { type: 'string', description: 'Replacement lines ("" deletes)' },
         },
         required: ['path', 'search', 'replace'],
       },
@@ -235,13 +252,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'patch_artifact',
-      description: 'Surgically replace an exact snippet in a session artifact (creates new version).',
+      description: 'Replace an exact snippet in a session artifact (new version).',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Artifact id or title' },
           search: { type: 'string', description: 'Exact lines to match' },
-          replace: { type: 'string', description: 'Replacement lines (empty string deletes matched lines)' },
+          replace: { type: 'string', description: 'Replacement lines ("" deletes)' },
           title: { type: 'string', description: 'Optional new title' },
         },
         required: ['id', 'search', 'replace'],
@@ -280,12 +297,92 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
-      name: 'memory_read',
-      description: 'Read persistent memories, optionally filtered by keyword.',
+      name: 'code_intel',
+      description: 'Repo map, diagnostics, definition, or references.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Optional keyword filter' },
+          action: {
+            type: 'string',
+            enum: ['repo_map', 'diagnostics', 'definition', 'references'],
+            description: 'Op',
+          },
+          symbol: { type: 'string', description: 'Symbol' },
+          path_filter: { type: 'string', description: 'Path filter' },
+          max_files: { type: 'number', description: 'repo_map limit (1-200)' },
+          run_tsc: { type: 'boolean', description: 'diagnostics tsc (default true)' },
+          max_results: { type: 'number', description: 'references limit (1-120)' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal',
+      description: 'Persistent PTY terminal.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['start', 'list', 'read', 'write', 'signal', 'close'],
+            description: 'Op',
+          },
+          id: { type: 'string', description: 'ID' },
+          command: { type: 'string', description: 'Start cmd' },
+          name: { type: 'string', description: 'Label' },
+          input: { type: 'string', description: 'Stdin' },
+          since_offset: { type: 'number', description: 'Read offset' },
+          tail_lines: { type: 'number', description: 'Tail lines (1-400)' },
+          signal: { type: 'string', enum: ['SIGINT', 'SIGTERM', 'SIGKILL'], description: 'Sig' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'inspect_browser',
+      description: 'Inspect URL in headless Chromium.',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'URL' },
+          width: { type: 'number', description: 'W (320-2560)' },
+          height: { type: 'number', description: 'H (480-1800)' },
+          wait_ms: { type: 'number', description: 'Wait ms (0-8000)' },
+          actions: {
+            type: 'array',
+            description: 'UI steps',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string', enum: ['click', 'fill', 'press', 'wait'] },
+                selector: { type: 'string' },
+                value: { type: 'string' },
+                key: { type: 'string' },
+                ms: { type: 'number' },
+              },
+              required: ['type'],
+            },
+          },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'memory_read',
+      description: 'Read persistent memories, optionally filtered.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Keyword filter' },
         },
       },
     },
@@ -294,16 +391,16 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_write',
-      description: 'Proactively save or update a durable user preference, convention, or project fact.',
+      description: 'Proactively save an atomic durable preference or fact.',
       parameters: {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short title' },
-          content: { type: 'string', description: 'Fact or rule to remember' },
+          content: { type: 'string', description: 'Single-topic fact' },
           scope: {
             type: 'string',
             enum: ['global', 'session'],
-            description: 'Cross-project (global) or current session',
+            description: '"global" or "session"',
           },
         },
         required: ['title', 'content'],
@@ -328,16 +425,16 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'web_search',
-      description: 'Search the public web or live news (titles, URLs, snippets, dates).',
+      description: 'Search the public web or news.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Search query' },
+          query: { type: 'string', description: 'Query' },
           max_results: { type: 'number', description: '1-10 (default 6)' },
           topic: {
             type: 'string',
             enum: ['general', 'news'],
-            description: 'Use "news" for current events',
+            description: '"general" or "news"',
           },
           recency: {
             type: 'string',
@@ -353,11 +450,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'fetch_url',
-      description: 'Fetch a public http(s) URL as clean Markdown and extract key image URLs.',
+      description: 'Fetch a public http(s) URL as Markdown + image URLs.',
       parameters: {
         type: 'object',
         properties: {
-          url: { type: 'string', description: 'Public http(s) URL' },
+          url: { type: 'string', description: 'http(s) URL' },
           max_chars: { type: 'number', description: 'Max chars (default 12000, max 30000)' },
         },
         required: ['url'],
@@ -368,11 +465,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'search_images',
-      description: 'Search public web images; returns verified URLs, dimensions, and attribution.',
+      description: 'Search public web images (URLs, sizes, attribution).',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Image search query' },
+          query: { type: 'string', description: 'Image query' },
           max_results: { type: 'number', description: '1-10 (default 6)' },
         },
         required: ['query'],
@@ -383,11 +480,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_image',
-      description: 'Visually inspect a public image URL or earlier upload ("attachment:1", or "*" to list).',
+      description: 'Visually inspect an image URL or upload ("attachment:1" or "*").',
       parameters: {
         type: 'object',
         properties: {
-          source: { type: 'string', description: 'Image URL, filename, "attachment:N", or "*"' },
+          source: { type: 'string', description: 'URL, filename, "attachment:N", or "*"' },
         },
         required: ['source'],
       },
@@ -397,11 +494,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'compact_context',
-      description: 'Summarize older turns to free context window space.',
+      description: 'Summarize older turns to free context space.',
       parameters: {
         type: 'object',
         properties: {
-          keep_recent: { type: 'number', description: 'Recent messages to keep verbatim, 2-12 (default 4)' },
+          keep_recent: { type: 'number', description: 'Recent msgs to keep, 2-12 (default 4)' },
           focus: { type: 'string', description: 'Details to preserve' },
         },
       },
@@ -423,28 +520,28 @@ export const AGENT_TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          name: { type: 'string', description: 'Routine name' },
-          prompt: { type: 'string', description: 'Prompt executed on schedule' },
-          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Schedule frequency' },
-          hour: { type: 'number', description: 'Hour 0-23 (default 9)' },
-          minute: { type: 'number', description: 'Minute 0-59 (default 0)' },
-          day_of_week: { type: 'string', description: 'Weekly day: "0"-"6" (Sun-Sat) or weekday name' },
-          model: { type: 'string', description: 'Optional model override' },
+          name: { type: 'string', description: 'Name' },
+          prompt: { type: 'string', description: 'Scheduled prompt' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Frequency' },
+          hour: { type: 'number', description: '0-23 (default 9)' },
+          minute: { type: 'number', description: '0-59 (default 0)' },
+          day_of_week: { type: 'string', description: '"0"-"6" (Sun-Sat) or weekday' },
+          model: { type: 'string', description: 'Model override' },
           offline_policy: {
             type: 'string',
             enum: ['queue', 'skip'],
-            description: 'If offline: "queue" runs on reconnect (default), "skip" drops missed run',
+            description: 'Offline: "queue" (default) or "skip"',
           },
           workspace_scope: {
             type: 'string',
             enum: ['none', 'session', 'all_readonly'],
-            description: 'Workspace access: "none" (default), "session" (one workspace), or "all_readonly"',
+            description: '"none" (default), "session", or "all_readonly"',
           },
           workspace_session_id: {
             type: 'string',
-            description: 'Session ID/title or "current" (used with workspace_scope="session")',
+            description: 'Session ID/title or "current"',
           },
-          enabled: { type: 'boolean', description: 'Whether routine is active (default true)' },
+          enabled: { type: 'boolean', description: 'Active (default true)' },
         },
         required: ['name', 'prompt', 'cadence'],
       },
@@ -454,30 +551,30 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_update',
-      description: 'Edit or pause/resume an existing Routine by ID or name.',
+      description: 'Edit or pause/resume an existing Routine.',
       parameters: {
         type: 'object',
         properties: {
           target: { type: 'string', description: 'Routine ID or name' },
-          name: { type: 'string', description: 'New routine name' },
-          prompt: { type: 'string', description: 'New prompt executed on schedule' },
-          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Schedule frequency' },
-          hour: { type: 'number', description: 'Hour 0-23' },
-          minute: { type: 'number', description: 'Minute 0-59' },
-          day_of_week: { type: 'string', description: 'Weekly day: "0"-"6" (Sun-Sat) or weekday name' },
-          model: { type: 'string', description: 'Model override (empty string resets to active model)' },
+          name: { type: 'string', description: 'New name' },
+          prompt: { type: 'string', description: 'New prompt' },
+          cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Frequency' },
+          hour: { type: 'number', description: '0-23' },
+          minute: { type: 'number', description: '0-59' },
+          day_of_week: { type: 'string', description: '"0"-"6" or weekday' },
+          model: { type: 'string', description: 'Model override ("" resets)' },
           offline_policy: {
             type: 'string',
             enum: ['queue', 'skip'],
-            description: '"queue" runs on reconnect, "skip" drops missed run',
+            description: '"queue" or "skip"',
           },
           workspace_scope: {
             type: 'string',
             enum: ['none', 'session', 'all_readonly'],
-            description: '"none", "session" (one workspace), or "all_readonly"',
+            description: '"none", "session", or "all_readonly"',
           },
           workspace_session_id: { type: 'string', description: 'Session ID/title or "current"' },
-          enabled: { type: 'boolean', description: 'Set false to pause or true to resume' },
+          enabled: { type: 'boolean', description: 'Pause (false) or resume (true)' },
         },
         required: ['target'],
       },
@@ -525,9 +622,9 @@ export const AGENT_TOOL_DEFINITIONS = [
           instructions: { type: 'string', description: 'Markdown instructions (required when creating)' },
           always_active: {
             type: 'boolean',
-            description: 'Inject into every turn if true; on-demand via read_skill or /slug if false (default)',
+            description: 'Always inject (true) or on-demand (false, default)',
           },
-          enabled: { type: 'boolean', description: 'Whether skill is enabled (default true)' },
+          enabled: { type: 'boolean', description: 'Enabled (default true)' },
         },
         required: [],
       },
@@ -551,32 +648,32 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'spawn_subagents',
-      description: 'Run 1-3 parallel isolated sub-agents in separate contexts and return concise reports.',
+      description: 'Run 1-3 parallel isolated sub-agents and return concise reports.',
       parameters: {
         type: 'object',
         properties: {
           tasks: {
             type: 'array',
-            description: '1-3 parallel subtasks (preferred over top-level role/task shorthand)',
+            description: '1-3 parallel subtasks',
             items: {
               type: 'object',
               properties: {
-                role: { type: 'string', description: 'Short label for this sub-agent' },
-                task: { type: 'string', description: 'Self-contained subtask instructions' },
+                role: { type: 'string', description: 'Short label' },
+                task: { type: 'string', description: 'Subtask instructions' },
                 mode: {
                   type: 'string',
                   enum: ['readonly', 'edit'],
-                  description: 'Default "readonly"; "edit" allows workspace edits',
+                  description: '"readonly" (default) or "edit"',
                 },
-                model: { type: 'string', description: 'Optional model override' },
+                model: { type: 'string', description: 'Model override' },
               },
               required: ['task'],
             },
           },
-          role: { type: 'string', description: 'Single-subagent shorthand role' },
-          task: { type: 'string', description: 'Single-subagent shorthand task' },
+          role: { type: 'string', description: 'Single-task role' },
+          task: { type: 'string', description: 'Single-task prompt' },
           mode: { type: 'string', enum: ['readonly', 'edit'], description: 'Default "readonly"' },
-          model: { type: 'string', description: 'Optional model override' },
+          model: { type: 'string', description: 'Model override' },
         },
         required: [],
       },
@@ -586,26 +683,26 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'ask_user',
-      description: 'Pause and ask the user 1-3 brief clarifying questions (multiple-choice or short text) before proceeding when requirements are ambiguous.',
+      description: 'Ask the user 1-3 brief clarifying questions when requirements are ambiguous.',
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Optional short heading' },
+          title: { type: 'string', description: 'Optional heading' },
           questions: {
             type: 'array',
-            description: '1-3 concise clarifying questions',
+            description: '1-3 clarifying questions',
             items: {
               type: 'object',
               properties: {
-                question: { type: 'string', description: 'Clarifying question text' },
+                question: { type: 'string', description: 'Question text' },
                 options: {
                   type: 'array',
-                  description: 'Optional 2-5 short choice labels',
+                  description: '2-5 choice labels',
                   items: { type: 'string' },
                 },
                 multi_select: {
                   type: 'boolean',
-                  description: 'Allow choosing multiple options (default false)',
+                  description: 'Multi-select (default false)',
                 },
               },
               required: ['question'],
@@ -766,11 +863,23 @@ export function filterActiveAgentTools(
         fnName === 'read_artifact' ||
         fnName === 'search_code' ||
         fnName === 'semantic_search' ||
+        fnName === 'code_intel' ||
+        fnName === 'repo_map' ||
+        fnName === 'get_diagnostics' ||
+        fnName === 'find_definition' ||
+        fnName === 'find_references' ||
         fnName === 'write_file' ||
         fnName === 'patch_file' ||
         fnName === 'patch_artifact' ||
         fnName === 'delete_file' ||
-        fnName === 'run_command')
+        fnName === 'run_command' ||
+        fnName === 'terminal' ||
+        fnName === 'start_terminal' ||
+        fnName === 'list_terminals' ||
+        fnName === 'read_terminal' ||
+        fnName === 'write_terminal' ||
+        fnName === 'stop_terminal' ||
+        fnName === 'inspect_browser')
     ) {
       return false;
     }
@@ -780,11 +889,28 @@ export function filterActiveAgentTools(
         fnName === 'patch_file' ||
         fnName === 'patch_artifact' ||
         fnName === 'delete_file' ||
-        fnName === 'run_command')
+        fnName === 'run_command' ||
+        fnName === 'terminal' ||
+        fnName === 'start_terminal' ||
+        fnName === 'write_terminal' ||
+        fnName === 'stop_terminal' ||
+        fnName === 'inspect_browser')
     ) {
       return false;
     }
-    if (disableRunCommand && fnName === 'run_command') return false;
+    if (
+      disableRunCommand &&
+      (fnName === 'run_command' ||
+        fnName === 'terminal' ||
+        fnName === 'start_terminal' ||
+        fnName === 'list_terminals' ||
+        fnName === 'read_terminal' ||
+        fnName === 'write_terminal' ||
+        fnName === 'stop_terminal' ||
+        fnName === 'inspect_browser')
+    ) {
+      return false;
+    }
     if (!enableFindFiles && fnName === 'find_files') return false;
     if (!semanticSearchEnabled && fnName === 'semantic_search') return false;
     if (!webToolsEnabled && (fnName === 'web_search' || fnName === 'fetch_url' || fnName === 'search_images')) {
@@ -1331,6 +1457,8 @@ export interface ToolExecutionContext {
     write: (input: UpsertSkillInput) => { saved: SkillEntry; updatedExisting?: boolean };
     remove: (target: string) => { deleted: SkillEntry | null };
   };
+  sandboxMode?: SandboxMode;
+  sandboxAllowNetwork?: boolean;
   /** Optional clock provider for deterministic testing of `get_current_time`. */
   now?: () => Date;
 }
@@ -1399,12 +1527,34 @@ export async function executeWorkspaceTool(
       'read_artifact',
       'search_code',
       'semantic_search',
+      'code_intel',
+      'repo_map',
+      'get_diagnostics',
+      'find_definition',
+      'find_references',
+      'list_terminals',
+      'read_terminal',
     ]);
     const workspaceWriteTools = new Set([
       'write_file',
       'patch_file',
       'patch_artifact',
       'delete_file',
+      'terminal',
+      'start_terminal',
+      'write_terminal',
+      'stop_terminal',
+      'inspect_browser',
+    ]);
+    const commandLikeTools = new Set([
+      'run_command',
+      'terminal',
+      'start_terminal',
+      'list_terminals',
+      'read_terminal',
+      'write_terminal',
+      'stop_terminal',
+      'inspect_browser',
     ]);
 
     if (
@@ -1424,10 +1574,10 @@ export async function executeWorkspaceTool(
       };
     }
 
-    if (ctx.disableRunCommand && name === 'run_command') {
+    if (ctx.disableRunCommand && commandLikeTools.has(name)) {
       return {
         status: 'error',
-        output: 'Shell commands are disabled during background routines.',
+        output: 'Shell commands, terminals, and browser inspection are disabled in this context.',
       };
     }
 
@@ -1785,10 +1935,12 @@ export async function executeWorkspaceTool(
         onChunk: ctx.onCommandChunk,
         signal: ctx.signal,
       });
+      const cleanStdout = res.stdout ? sanitizeShellOutputForModel(res.stdout) : '';
+      const cleanStderr = res.stderr ? sanitizeShellOutputForModel(res.stderr) : '';
       const combined = [
         `Exit code: ${res.exitCode}`,
-        res.stdout ? `STDOUT:\n${res.stdout}` : '',
-        res.stderr ? `STDERR:\n${res.stderr}` : '',
+        cleanStdout ? `STDOUT:\n${cleanStdout}` : '',
+        cleanStderr ? `STDERR:\n${cleanStderr}` : '',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -1799,6 +1951,337 @@ export async function executeWorkspaceTool(
           headRatio: 0.45,
           hint: 'Filter command output (e.g. head/tail/grep) if you need specific lines.',
         }),
+      };
+    }
+
+    if (name === 'code_intel') {
+      const action = String(args.action || '').trim();
+      if (action === 'repo_map') {
+        return executeWorkspaceTool('repo_map', args, ctx);
+      }
+      if (action === 'diagnostics') {
+        return executeWorkspaceTool('get_diagnostics', args, ctx);
+      }
+      if (action === 'definition') {
+        return executeWorkspaceTool(
+          'find_definition',
+          { symbol: args.symbol, path_hint: args.path_filter ?? args.path_hint },
+          ctx
+        );
+      }
+      if (action === 'references') {
+        return executeWorkspaceTool('find_references', args, ctx);
+      }
+      return {
+        status: 'error',
+        output: `Unknown code_intel action "${action}". Expected repo_map, diagnostics, definition, or references.`,
+      };
+    }
+
+    if (name === 'terminal') {
+      const action = String(args.action || '').trim();
+      if (action === 'start') return executeWorkspaceTool('start_terminal', args, ctx);
+      if (action === 'list') return executeWorkspaceTool('list_terminals', args, ctx);
+      if (action === 'read') return executeWorkspaceTool('read_terminal', args, ctx);
+      if (action === 'write') return executeWorkspaceTool('write_terminal', args, ctx);
+      if (action === 'signal') return executeWorkspaceTool('stop_terminal', args, ctx);
+      if (action === 'close') {
+        return executeWorkspaceTool('stop_terminal', { ...args, signal: 'close' }, ctx);
+      }
+      return {
+        status: 'error',
+        output: `Unknown terminal action "${action}". Expected start, list, read, write, signal, or close.`,
+      };
+    }
+
+    if (name === 'repo_map') {
+      const pathFilter = typeof args.path_filter === 'string' ? args.path_filter.trim() : undefined;
+      const maxFiles =
+        args.max_files !== undefined && Number.isFinite(Number(args.max_files))
+          ? Math.max(1, Math.min(200, Math.round(Number(args.max_files))))
+          : 80;
+      const res = await fetchRepoMapApi({
+        workspaceFiles: ctx.files,
+        pathFilter,
+        maxFiles,
+      });
+      if (!res.ok) {
+        return { status: 'error', output: res.error || 'Failed to generate repository symbol map.' };
+      }
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(
+          res.text || `Indexed ${res.fileCount} files (${res.symbolCount} symbols).`,
+          { maxChars: 12_000, hint: 'Pass path_filter to narrow the repository symbol map.' }
+        ),
+      };
+    }
+
+    if (name === 'get_diagnostics') {
+      const runTsc = args.run_tsc !== false;
+      const res = await runDiagnosticsApi({
+        workspaceFiles: ctx.files,
+        diskRoot: ctx.diskRoot,
+        runTsc,
+      });
+      if (!res.ok) {
+        return { status: 'error', output: res.error || 'Diagnostics check failed.' };
+      }
+      if (res.diagnostics.length === 0) {
+        return {
+          status: 'completed',
+          output: `No diagnostics errors or warnings (${res.engines.join(' + ')}, ${res.durationMs}ms).`,
+        };
+      }
+      const formatted = res.diagnostics
+        .map(
+          (d) =>
+            `[${d.severity.toUpperCase()}] ${d.path}:${d.line}:${d.column} (${d.source}${
+              d.code ? ` ${d.code}` : ''
+            }): ${d.message}`
+        )
+        .join('\n');
+      return {
+        status: res.errorCount > 0 ? 'error' : 'completed',
+        output: truncateToolOutputSmart(
+          `Found ${res.errorCount} error(s) and ${res.warningCount} warning(s) via ${res.engines.join(' + ')} (${res.durationMs}ms):\n${formatted}`,
+          { maxChars: 12_000 }
+        ),
+      };
+    }
+
+    if (name === 'find_definition') {
+      const symbol = String(args.symbol || '').trim();
+      if (!symbol) return { status: 'error', output: 'Missing symbol name.' };
+      const pathHint = typeof args.path_hint === 'string' ? args.path_hint.trim() : undefined;
+      const res = await findDefinitionApi({
+        workspaceFiles: ctx.files,
+        symbol,
+        pathHint,
+      });
+      if (!res.ok) {
+        return { status: 'error', output: res.error || 'Definition lookup failed.' };
+      }
+      if (res.matches.length === 0) {
+        return { status: 'completed', output: `No definition found for symbol "${symbol}".` };
+      }
+      const out = res.matches
+        .map(
+          (m) =>
+            `${m.path}:${m.line} [${m.kind}${m.exported ? ' exported' : ''}] ${m.signature}\n${m.preview}`
+        )
+        .join('\n\n---\n\n');
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(out, { maxChars: 10_000 }),
+      };
+    }
+
+    if (name === 'find_references') {
+      const symbol = String(args.symbol || '').trim();
+      if (!symbol) return { status: 'error', output: 'Missing symbol name.' };
+      const maxResults =
+        args.max_results !== undefined && Number.isFinite(Number(args.max_results))
+          ? Math.max(1, Math.min(120, Math.round(Number(args.max_results))))
+          : 40;
+      const res = await findReferencesApi({
+        workspaceFiles: ctx.files,
+        symbol,
+        maxResults,
+      });
+      if (!res.ok) {
+        return { status: 'error', output: res.error || 'Reference lookup failed.' };
+      }
+      if (res.matches.length === 0) {
+        return { status: 'completed', output: `No references found for "${symbol}".` };
+      }
+      const out = res.matches
+        .map(
+          (m) =>
+            `${m.path}:${m.line}:${m.column}${m.isDefinition ? ' [def]' : ''}: ${m.snippet}`
+        )
+        .join('\n');
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(out, { maxChars: 10_000 }),
+      };
+    }
+
+    if (name === 'list_terminals') {
+      const sessions = await listTerminalsApi();
+      if (sessions.length === 0) {
+        return { status: 'completed', output: 'No active or exited persistent terminal sessions.' };
+      }
+      const lines = sessions.map(
+        (s) =>
+          `${s.id} | ${s.status}${s.exitCode !== null ? ` (exit ${s.exitCode})` : ''} | ${s.pty ? 'PTY' : 'pipe'} | sandbox=${s.sandboxMode} | ${s.command}`
+      );
+      return { status: 'completed', output: lines.join('\n') };
+    }
+
+    if (name === 'start_terminal') {
+      const command = typeof args.command === 'string' ? args.command.trim() : '';
+      const label = typeof args.name === 'string' ? args.name.trim() : '';
+      if (ctx.requestCommandApproval) {
+        const approved = await ctx.requestCommandApproval(
+          command ? `[terminal] ${command}` : '[terminal] interactive shell'
+        );
+        if (!approved) {
+          return { status: 'rejected', output: 'Terminal launch rejected by user.' };
+        }
+      }
+      const res = await startTerminalApi({
+        command: command || undefined,
+        name: label || undefined,
+        workspaceFiles: ctx.files,
+        diskRoot: ctx.diskRoot,
+        sandboxMode: ctx.sandboxMode || 'off',
+        sandboxAllowNetwork: Boolean(ctx.sandboxAllowNetwork),
+        usePty: true,
+      });
+      if (!res.ok || !res.session) {
+        return { status: 'error', output: res.error || 'Failed to start terminal session.' };
+      }
+      const s = res.session;
+      return {
+        status: 'completed',
+        output: `Started terminal ${s.id} (${s.pty ? 'PTY' : 'pipe'}, sandbox=${s.sandboxMode}, backend=${s.sandboxBackend}, command="${s.command}"). Use terminal(action="read", id="${s.id}") to inspect output or terminal(action="write", id="${s.id}", input="...\\n") to interact.`,
+      };
+    }
+
+    if (name === 'read_terminal') {
+      const id = String(args.id || '').trim();
+      if (!id) return { status: 'error', output: 'Missing terminal session id.' };
+      const sinceOffset =
+        args.since_offset !== undefined && Number.isFinite(Number(args.since_offset))
+          ? Math.max(0, Math.round(Number(args.since_offset)))
+          : undefined;
+      const tailLines =
+        args.tail_lines !== undefined && Number.isFinite(Number(args.tail_lines))
+          ? Math.max(1, Math.min(400, Math.round(Number(args.tail_lines))))
+          : sinceOffset === undefined
+          ? 120
+          : undefined;
+      const res = await readTerminalApi(id, { sinceOffset, tailLines });
+      if (!res.ok) {
+        return { status: 'error', output: res.error || `Failed to read terminal "${id}".` };
+      }
+      const header = res.session
+        ? `Terminal ${res.session.id} (${res.session.status}${
+            res.session.exitCode !== null ? `, exit=${res.session.exitCode}` : ''
+          }, nextOffset=${res.nextOffset ?? 0}):`
+        : `Terminal ${id} (nextOffset=${res.nextOffset ?? 0}):`;
+      const cleanTermOutput = res.output ? sanitizeShellOutputForModel(res.output) : '';
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(`${header}\n${cleanTermOutput || '(no new output)'}`, {
+          maxChars: 12_000,
+        }),
+      };
+    }
+
+    if (name === 'write_terminal') {
+      const id = String(args.id || '').trim();
+      const input = String(args.input ?? '');
+      if (!id) return { status: 'error', output: 'Missing terminal session id.' };
+      const res = await writeTerminalApi(id, input);
+      if (!res.ok) {
+        return { status: 'error', output: res.error || `Failed to write to terminal "${id}".` };
+      }
+      return {
+        status: 'completed',
+        output: `Sent ${input.length} byte(s) to terminal ${id}.`,
+      };
+    }
+
+    if (name === 'stop_terminal') {
+      const id = String(args.id || '').trim();
+      if (!id) return { status: 'error', output: 'Missing terminal session id.' };
+      const sig = String(args.signal || 'SIGTERM').trim();
+      if (sig === 'close') {
+        const res = await closeTerminalApi(id);
+        if (!res.ok) {
+          return { status: 'error', output: res.error || `Failed to close terminal "${id}".` };
+        }
+        return { status: 'completed', output: `Closed and removed terminal ${id}.` };
+      }
+      const safeSig: 'SIGINT' | 'SIGTERM' | 'SIGKILL' =
+        sig === 'SIGINT' || sig === 'SIGKILL' ? sig : 'SIGTERM';
+      const res = await signalTerminalApi(id, safeSig);
+      if (!res.ok) {
+        return { status: 'error', output: res.error || `Failed to signal terminal "${id}".` };
+      }
+      return { status: 'completed', output: `Sent ${safeSig} to terminal ${id}.` };
+    }
+
+    if (name === 'inspect_browser') {
+      const url = String(args.url || '').trim();
+      if (!url) return { status: 'error', output: 'Missing url for inspect_browser.' };
+      if (ctx.requestCommandApproval) {
+        const approved = await ctx.requestCommandApproval(`[browser] inspect ${url}`);
+        if (!approved) {
+          return { status: 'rejected', output: 'Browser inspection rejected by user.' };
+        }
+      }
+      const width =
+        args.width !== undefined && Number.isFinite(Number(args.width))
+          ? Math.max(320, Math.min(2560, Math.round(Number(args.width))))
+          : 1280;
+      const height =
+        args.height !== undefined && Number.isFinite(Number(args.height))
+          ? Math.max(320, Math.min(1800, Math.round(Number(args.height))))
+          : 800;
+      const waitMs =
+        args.wait_ms !== undefined && Number.isFinite(Number(args.wait_ms))
+          ? Math.max(0, Math.min(8000, Math.round(Number(args.wait_ms))))
+          : 600;
+      const actions = Array.isArray(args.actions)
+        ? (args.actions as Array<{
+            type: 'click' | 'fill' | 'press' | 'wait';
+            selector?: string;
+            value?: string;
+            key?: string;
+            ms?: number;
+          }>)
+        : undefined;
+      const res = await inspectBrowserApi({
+        url,
+        viewport: { width, height },
+        waitMs,
+        actions,
+        captureScreenshot: Boolean(ctx.visionSupported),
+        signal: ctx.signal,
+      });
+      if (!res.ok) {
+        return { status: 'error', output: res.error || `Browser inspection failed for ${url}.` };
+      }
+      const sections: string[] = [
+        `URL: ${res.url}`,
+        res.title ? `Title: ${res.title}` : '',
+        `Viewport: ${res.viewport.width}x${res.viewport.height} (${res.durationMs}ms)`,
+        `Console errors (${res.consoleErrors.length}): ${
+          res.consoleErrors.length > 0 ? '\n' + res.consoleErrors.join('\n') : 'none'
+        }`,
+        `Failed network requests (${res.failedRequests.length}): ${
+          res.failedRequests.length > 0 ? '\n' + res.failedRequests.join('\n') : 'none'
+        }`,
+        res.domSummary ? `DOM Summary:\n${res.domSummary}` : '',
+      ].filter(Boolean);
+      const images: InspectedImagePayload[] | undefined =
+        res.screenshotBase64 && ctx.visionSupported
+          ? [
+              {
+                source: res.url,
+                label: res.title || res.url,
+                mimeType: 'image/png',
+                base64: res.screenshotBase64,
+              },
+            ]
+          : undefined;
+      return {
+        status: 'completed',
+        output: truncateToolOutputSmart(sections.join('\n\n'), { maxChars: 10_000 }),
+        ...(images ? { images } : {}),
       };
     }
 
@@ -1879,7 +2362,7 @@ export async function executeWorkspaceTool(
         .join('\n\n');
       return {
         status: 'completed',
-        output: `Web search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}\n\nNext step: You may call fetch_url(url) on any promising link above to read the full page content and code examples as Markdown.`,
+        output: `Web search results for "${query}"${res.provider ? ` (${res.provider})` : ''}:\n\n${formatted}\n\nUse fetch_url(url) to read a full page.`,
       };
     }
 
@@ -2327,6 +2810,7 @@ export async function runLiveOllamaAgentLoop(params: {
   routineActions?: ToolExecutionContext['routineActions'];
   skills?: SkillEntry[];
   skillActions?: ToolExecutionContext['skillActions'];
+  consumeSteeringNotes?: () => string[];
   streamTurn?: typeof streamOllamaWireTurn;
 }): Promise<{
     text: string;
@@ -2373,6 +2857,7 @@ export async function runLiveOllamaAgentLoop(params: {
     routineActions,
     skills,
     skillActions,
+    consumeSteeringNotes,
     streamTurn = streamOllamaWireTurn,
   } = params;
 
@@ -2455,6 +2940,49 @@ export async function runLiveOllamaAgentLoop(params: {
   let lastVerifyStepIndex = 0;
   let verifyAttempts = 0;
   const loopGuard = new ToolLoopGuard();
+
+  const drainSteeringNotes = (
+    targetRound: AgentRound | null,
+    latestVisibleText: string,
+    onBeforePushSteering?: () => void
+  ): boolean => {
+    if (!consumeSteeringNotes || signal.aborted) return false;
+    const rawNotes = consumeSteeringNotes()
+      .map((n) => n.trim())
+      .filter(Boolean);
+    if (rawNotes.length === 0) return false;
+    onBeforePushSteering?.();
+    const combinedNote =
+      rawNotes.length === 1
+        ? rawNotes[0]
+        : rawNotes.map((n, idx) => `${idx + 1}. ${n}`).join('\n');
+    const steerStep: AgentToolStep = {
+      id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: 'user_steering',
+      arguments: { note: combinedNote },
+      status: 'completed',
+      output: combinedNote,
+    };
+    steps.push(steerStep);
+    if (targetRound) {
+      targetRound.stepIds.push(steerStep.id);
+    }
+    wireMessages.push({
+      role: 'user',
+      content: `[Live steering note from user — incorporate this immediately on your next step without restarting completed work:]\n${combinedNote}`,
+    });
+    onUpdate(
+      latestVisibleText,
+      steps.map((s) => ({ ...s })),
+      lastStats,
+      {
+        thinking: lastThinking || undefined,
+        isThinking: false,
+      },
+      [...rounds]
+    );
+    return true;
+  };
 
   for (let turn = 0; turn < maxSteps; turn++) {
     if (signal.aborted) {
@@ -2831,6 +3359,35 @@ export async function runLiveOllamaAgentLoop(params: {
         }
       }
 
+      if (!turnResult.interruption && turn + 1 < maxSteps) {
+        const steeringRound: AgentRound = {
+          thinking: turnResult.thinking || undefined,
+          text: turnResult.text,
+          stepIds: [],
+        };
+        const steered = drainSteeringNotes(steeringRound, turnResult.text, () => {
+          wireMessages.push({
+            role: 'assistant',
+            content: turnResult.text || '(Completed response.)',
+            ...(turnResult.thinking ? { thinking: turnResult.thinking } : {}),
+          });
+        });
+        if (steered) {
+          rounds.push(steeringRound);
+          onUpdate(
+            turnResult.text,
+            steps.map((s) => ({ ...s })),
+            lastStats,
+            {
+              thinking: lastThinking || undefined,
+              isThinking: false,
+            },
+            [...rounds]
+          );
+          continue;
+        }
+      }
+
       finalText = turnResult.text;
       lastThinking = turnResult.thinking;
       interruption = turnResult.interruption;
@@ -2991,6 +3548,8 @@ export async function runLiveOllamaAgentLoop(params: {
               routineActions,
               skills,
               skillActions,
+              sandboxMode: settings.sandboxMode || 'off',
+              sandboxAllowNetwork: Boolean(settings.sandboxAllowNetwork),
             });
 
             const outcome = loopGuard.recordResult(
@@ -3037,7 +3596,12 @@ export async function runLiveOllamaAgentLoop(params: {
           name: call.name,
           arguments: call.arguments,
           status:
-            (call.name === 'run_command' && settings.requireCommandApproval && Boolean(requestCommandApproval)) ||
+            ((call.name === 'run_command' ||
+              call.name === 'start_terminal' ||
+              (call.name === 'terminal' && String(call.arguments?.action || '') === 'start') ||
+              call.name === 'inspect_browser') &&
+              settings.requireCommandApproval &&
+              Boolean(requestCommandApproval)) ||
             (call.name === 'delete_file' && settings.requireDeleteApproval && Boolean(requestDeleteApproval)) ||
             ((call.name === 'patch_file' || call.name === 'patch_artifact') &&
               settings.requirePatchApproval &&
@@ -3311,6 +3875,23 @@ export async function runLiveOllamaAgentLoop(params: {
                 content: spec.task,
                 createdAt: Date.now(),
               };
+              let isolatedWorktree: { worktreePath: string; branchName?: string } | null = null;
+              let effectiveSubDiskRoot = diskRoot;
+              if (!subReadOnly && diskRoot && normalized.tasks.length > 1) {
+                try {
+                  const wt = await createGitWorktreeApi(diskRoot, spec.role || spec.id);
+                  if (wt.ok && wt.worktreePath) {
+                    isolatedWorktree = {
+                      worktreePath: wt.worktreePath,
+                      branchName: wt.branchName,
+                    };
+                    effectiveSubDiskRoot = wt.worktreePath;
+                  }
+                } catch {
+                  // Gracefully fall back to shared diskRoot if not a Git repository
+                }
+              }
+
               try {
                 const subResult = await runLiveOllamaAgentLoop({
                   model: subModel,
@@ -3318,7 +3899,7 @@ export async function runLiveOllamaAgentLoop(params: {
                   settings: subSettings,
                   workspaceFiles: localFiles,
                   artifactVersions: localArtifacts,
-                  diskRoot,
+                  diskRoot: effectiveSubDiskRoot,
                   workspaceReadOnly: subReadOnly,
                   workspaceAccessDisabled,
                   enableFindFiles: true,
@@ -3326,7 +3907,9 @@ export async function runLiveOllamaAgentLoop(params: {
                   allowSubAgents: false,
                   promptOptions: {
                     ...(promptOptions || {}),
-                    turnDirective: buildSubAgentDirective(spec),
+                    turnDirective: isolatedWorktree
+                      ? `${buildSubAgentDirective(spec)}\nRunning inside isolated Git worktree branch "${isolatedWorktree.branchName || 'sandbox'}".`
+                      : buildSubAgentDirective(spec),
                     planMode: false,
                     subAgentsEnabled: false,
                     workspaceReadOnly: subReadOnly,
@@ -3403,6 +3986,14 @@ export async function runLiveOllamaAgentLoop(params: {
                 subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
                 subSummaries[idx].summary =
                   err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
+              } finally {
+                if (isolatedWorktree && diskRoot) {
+                  await cleanupGitWorktreeApi(
+                    diskRoot,
+                    isolatedWorktree.worktreePath,
+                    isolatedWorktree.branchName
+                  ).catch(() => {});
+                }
               }
               step.subAgents = snapshotSubAgents();
               emitStepUpdate();
@@ -3496,7 +4087,12 @@ export async function runLiveOllamaAgentLoop(params: {
               ? wrapApproval((targetLabel) => requestPatchApproval(targetLabel, stepId))
               : undefined,
           requestCommandApproval:
-            call.name === 'run_command' && settings.requireCommandApproval && requestCommandApproval
+            (call.name === 'run_command' ||
+              call.name === 'start_terminal' ||
+              (call.name === 'terminal' && String(resolvedArgs?.action || '') === 'start') ||
+              call.name === 'inspect_browser') &&
+            settings.requireCommandApproval &&
+            requestCommandApproval
               ? wrapApproval((cmd) => requestCommandApproval(cmd, stepId))
               : undefined,
           requestDeleteApproval:
@@ -3513,6 +4109,8 @@ export async function runLiveOllamaAgentLoop(params: {
           routineActions,
           skills,
           skillActions,
+          sandboxMode: settings.sandboxMode || 'off',
+          sandboxAllowNetwork: Boolean(settings.sandboxAllowNetwork),
         });
 
         let finalToolOutput = result.output;
@@ -3596,6 +4194,13 @@ export async function runLiveOllamaAgentLoop(params: {
       if (visualMsg) {
         wireMessages.push(visualMsg);
       }
+    }
+
+    if (
+      turn + 1 < maxSteps &&
+      !(turnResult.interruption && turnResult.interruption.kind !== 'length')
+    ) {
+      drainSteeringNotes(round, visibleTurnText);
     }
 
     rounds.push(round);

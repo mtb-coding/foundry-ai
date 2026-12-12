@@ -55,13 +55,19 @@ import {
   type LatexInlineNode,
 } from '../utils/latexDocument';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { CodeEditor } from './CodeEditor';
+import { CodeEditor, type CodeEditorSelection } from './CodeEditor';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import {
   PaginatedDocumentView,
   type DocumentZoomMode,
   type PaginatedBlockItem,
 } from './PaginatedDocumentView';
+import { StudioInlineEditBar } from './StudioInlineEditBar';
+import {
+  resolvePreviewSelectionToSource,
+  type StudioInlineEditResult,
+  type StudioSelectionRange,
+} from '../utils/studioInlineEdit';
 
 interface ArtifactStudioProps {
   artifact: ParsedArtifact | null;
@@ -70,6 +76,13 @@ interface ArtifactStudioProps {
   onSelectVersion: (index: number) => void;
   onRestoreVersion?: (index: number) => void;
   onSaveArtifactEdit?: (nextContent: string) => void;
+  onRunInlineEdit?: (params: {
+    fullContent: string;
+    selection: StudioSelectionRange;
+    instruction: string;
+    artifact: ParsedArtifact;
+    signal?: AbortSignal;
+  }) => Promise<StudioInlineEditResult>;
   allArtifacts: ParsedArtifact[];
   onSelectArtifact: (artifactId: string) => void;
   onSaveToWorkspace: (artifact: ParsedArtifact) => void;
@@ -746,6 +759,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   onSelectVersion,
   onRestoreVersion,
   onSaveArtifactEdit,
+  onRunInlineEdit,
   allArtifacts,
   onSelectArtifact,
   onSaveToWorkspace,
@@ -781,15 +795,28 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [renderedMermaidSvg, setRenderedMermaidSvg] = useState<string | null>(null);
+  const [inlineSelection, setInlineSelection] = useState<StudioSelectionRange | null>(null);
+  const [inlineInstruction, setInlineInstruction] = useState('');
+  const [inlineApplying, setInlineApplying] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [inlineProposal, setInlineProposal] = useState<StudioInlineEditResult | null>(null);
+  const [inlineFocusNonce, setInlineFocusNonce] = useState(0);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const historyMenuRef = useRef<HTMLDivElement | null>(null);
+  const inlineAbortRef = useRef<AbortController | null>(null);
 
-  // Reset edit draft & compile error when switching artifact or version
+  // Reset edit draft, inline edit state, & compile error when switching artifact or version
   useEffect(() => {
+    inlineAbortRef.current?.abort();
     setEditDraft(null);
     setLatexCompileError(null);
     setDismissedLatexError(false);
+    setInlineSelection(null);
+    setInlineInstruction('');
+    setInlineApplying(false);
+    setInlineError(null);
+    setInlineProposal(null);
   }, [artifact?.id, selectedVersionIndex, versions.length]);
 
   // Keep Diff base/target indices in bounds and sensible when version changes
@@ -1043,6 +1070,89 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     if (!hasUnsavedEdit || !onSaveArtifactEdit) return;
     onSaveArtifactEdit(effectiveContent);
     setEditDraft(null);
+  };
+
+  const handleCodeSelectionChange = (sel: CodeEditorSelection | null) => {
+    if (artifact.isStreaming || !onSaveArtifactEdit || !onRunInlineEdit) return;
+    if (inlineApplying || inlineProposal) return;
+    if (!sel) {
+      if (!inlineInstruction.trim()) {
+        setInlineSelection(null);
+        setInlineError(null);
+      }
+      return;
+    }
+    setInlineSelection({
+      from: sel.from,
+      to: sel.to,
+      startLine: sel.startLine,
+      endLine: sel.endLine,
+      selectedText: sel.text,
+      source: 'code',
+    });
+    setInlineError(null);
+  };
+
+  const handlePreviewSelectionMouseUp = () => {
+    if (artifact.isStreaming || !onSaveArtifactEdit || !onRunInlineEdit) return;
+    if (inlineApplying || inlineProposal) return;
+    const rawText = window.getSelection()?.toString() || '';
+    if (rawText.trim().length < 2) return;
+    const mapped = resolvePreviewSelectionToSource(effectiveContent, rawText);
+    if (mapped) {
+      setInlineSelection(mapped);
+      setInlineError(null);
+    }
+  };
+
+  const handleDismissInlineEdit = () => {
+    inlineAbortRef.current?.abort();
+    setInlineApplying(false);
+    setInlineSelection(null);
+    setInlineInstruction('');
+    setInlineError(null);
+    setInlineProposal(null);
+  };
+
+  const handleSubmitInlineEdit = async (instructionOverride?: string) => {
+    if (!inlineSelection || !onRunInlineEdit || inlineApplying) return;
+    const prompt = (instructionOverride ?? inlineInstruction).trim();
+    if (!prompt) return;
+
+    inlineAbortRef.current?.abort();
+    const controller = new AbortController();
+    inlineAbortRef.current = controller;
+
+    setInlineApplying(true);
+    setInlineError(null);
+    setInlineProposal(null);
+    try {
+      const result = await onRunInlineEdit({
+        fullContent: effectiveContent,
+        selection: inlineSelection,
+        instruction: prompt,
+        artifact: effectiveArtifact,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setInlineProposal(result);
+      }
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError' && !controller.signal.aborted) {
+        setInlineError(err instanceof Error ? err.message : 'Inline edit failed.');
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setInlineApplying(false);
+      }
+    }
+  };
+
+  const handleAcceptInlineEdit = () => {
+    if (!inlineProposal || !onSaveArtifactEdit) return;
+    onSaveArtifactEdit(inlineProposal.updatedContent);
+    setEditDraft(null);
+    handleDismissInlineEdit();
   };
 
   const handleReload = () => {
@@ -1731,8 +1841,14 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
             {(artifact.type === 'latex' ||
               artifact.type === 'markdown' ||
-              (artifact.type === 'document' && !(isHtmlDocArtifact && artifact.isStreaming))) &&
-              renderPaginatedDocPreview()}
+              (artifact.type === 'document' && !(isHtmlDocArtifact && artifact.isStreaming))) && (
+              <div
+                className="w-full h-full flex flex-col min-h-0"
+                onMouseUp={handlePreviewSelectionMouseUp}
+              >
+                {renderPaginatedDocPreview()}
+              </div>
+            )}
 
             {artifact.type === 'code' && artifact.language.toLowerCase() === 'csv' && (
               <div className="w-full h-full overflow-hidden">
@@ -1753,6 +1869,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   theme={theme}
                   readOnly={artifact.isStreaming || !onSaveArtifactEdit}
                   onChange={(val) => setEditDraft(val)}
+                  onSelectionChange={handleCodeSelectionChange}
+                  onQuickEditShortcut={() => setInlineFocusNonce((n) => n + 1)}
                   ariaLabel={`${artifact.title} source`}
                 />
               </div>
@@ -1782,11 +1900,16 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   theme={theme}
                   readOnly={!onSaveArtifactEdit}
                   onChange={(val) => setEditDraft(val)}
+                  onSelectionChange={handleCodeSelectionChange}
+                  onQuickEditShortcut={() => setInlineFocusNonce((n) => n + 1)}
                   ariaLabel={`${artifact.title} live source editor`}
                 />
               </div>
             </div>
-            <div className="min-h-0 overflow-hidden flex flex-col">
+            <div
+              className="min-h-0 overflow-hidden flex flex-col"
+              onMouseUp={handlePreviewSelectionMouseUp}
+            >
               {renderPaginatedDocPreview()}
             </div>
           </div>
@@ -1800,6 +1923,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               theme={theme}
               readOnly={artifact.isStreaming || !onSaveArtifactEdit}
               onChange={(val) => setEditDraft(val)}
+              onSelectionChange={handleCodeSelectionChange}
+              onQuickEditShortcut={() => setInlineFocusNonce((n) => n + 1)}
               ariaLabel={`${artifact.title} code`}
             />
           </div>
@@ -1962,6 +2087,37 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
           </div>
         )}
+
+        {/* Studio "Highlight to Edit" Inline Canvas Bar */}
+        {inlineSelection &&
+          !artifact.isStreaming &&
+          onSaveArtifactEdit &&
+          onRunInlineEdit &&
+          viewTab !== 'diff' && (
+            <StudioInlineEditBar
+              selection={inlineSelection}
+              artifactType={artifact.type}
+              language={artifact.language}
+              modelShortName={modelShortName}
+              instruction={inlineInstruction}
+              onInstructionChange={setInlineInstruction}
+              isApplying={inlineApplying}
+              error={inlineError}
+              proposal={inlineProposal}
+              focusNonce={inlineFocusNonce}
+              onSubmit={(override) => void handleSubmitInlineEdit(override)}
+              onCancel={() => {
+                inlineAbortRef.current?.abort();
+                setInlineApplying(false);
+              }}
+              onAccept={handleAcceptInlineEdit}
+              onRetry={() => {
+                setInlineProposal(null);
+                setInlineFocusNonce((n) => n + 1);
+              }}
+              onDismiss={handleDismissInlineEdit}
+            />
+          )}
 
         {/* LaTeX Syntax & Compiler Diagnostics Bar with One-Click Auto-Fix */}
         {latexDiagnosticMessage && !dismissedLatexError && (viewTab === 'preview' || viewTab === 'split' || viewTab === 'code') && (

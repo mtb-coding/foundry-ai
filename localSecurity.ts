@@ -164,6 +164,72 @@ export function normalizeSafeOpenAiBase(
   }
 }
 
+function isPrivateOrLoopbackHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host || isBlockedOllamaHost(host)) return true;
+  if (
+    LOOPBACK_HOSTS.has(host) ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^0\./.test(host)) {
+    return true;
+  }
+  const m100 = host.match(/^100\.(\d+)\./);
+  if (m100) {
+    const oct = Number(m100[1]);
+    if (oct >= 64 && oct <= 127) return true;
+  }
+  const m172 = host.match(/^172\.(\d+)\./);
+  if (m172) {
+    const oct = Number(m172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  const m198 = host.match(/^198\.(\d+)\./);
+  if (m198 && (Number(m198[1]) === 18 || Number(m198[1]) === 19)) {
+    return true;
+  }
+  const firstOctet = host.match(/^(\d+)\.\d+\.\d+\.\d+$/);
+  if (firstOctet && Number(firstOctet[1]) >= 224) {
+    return true;
+  }
+  if (/^f[cd][0-9a-f]{2}:/.test(host) || /^ff[0-9a-f]{2}:/.test(host)) return true;
+  const v4Mapped = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4Mapped) {
+    return isPrivateOrLoopbackHost(v4Mapped[1]);
+  }
+  const v4MappedHex = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (v4MappedHex) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    const lo = parseInt(v4MappedHex[2], 16);
+    const dotted = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+    return isPrivateOrLoopbackHost(dotted);
+  }
+  return false;
+}
+
+/**
+ * Validates a custom cloud API base URL, requiring HTTPS and rejecting loopback,
+ * link-local, metadata, and RFC1918 private network destinations to prevent SSRF.
+ */
+export function normalizeSafeCloudBase(rawUrl: string | undefined): string | null {
+  const candidate = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!candidate) return null;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (isPrivateOrLoopbackHost(parsed.hostname)) return null;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
 export function parseHostHeader(
   hostHeader: string | undefined
 ): { hostname: string; port: string | null } | null {
@@ -243,8 +309,16 @@ const SENSITIVE_ENV_PREFIXES = [
   'AWS_SESSION_TOKEN',
   'AWS_ACCESS_KEY',
   'OPENAI_',
+  'OPENAI_COMPAT_',
   'ANTHROPIC_',
   'GEMINI_',
+  'OPENROUTER_',
+  'GROQ_',
+  'DEEPSEEK_',
+  'MISTRAL_',
+  'XAI_',
+  'TOGETHER_',
+  'CUSTOM_CLOUD_',
   'GOOGLE_API_KEY',
   'GOOGLE_APPLICATION_CREDENTIALS',
   'STRIPE_',

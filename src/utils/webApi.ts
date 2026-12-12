@@ -157,6 +157,35 @@ export function clearProxiedWebImageCache(): void {
   proxiedImageInFlight.clear();
 }
 
+function raceWithCallerAbort(
+  promise: Promise<ProxiedWebImageResult>,
+  signal?: AbortSignal
+): Promise<ProxiedWebImageResult> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.resolve({ ok: false, error: 'Image load aborted.' });
+  }
+  return new Promise<ProxiedWebImageResult>((resolve) => {
+    const onAbort = () => {
+      resolve({ ok: false, error: 'Image load aborted.' });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(result);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to load image',
+        });
+      }
+    );
+  });
+}
+
 export async function fetchProxiedWebImage(
   rawUrl: string,
   signal?: AbortSignal
@@ -164,6 +193,9 @@ export async function fetchProxiedWebImage(
   const url = rawUrl.trim();
   if (!/^https?:\/\//i.test(url)) {
     return { ok: false, error: 'Only public http(s) image URLs are supported.' };
+  }
+  if (signal?.aborted) {
+    return { ok: false, error: 'Image load aborted.' };
   }
 
   const cached = proxiedImageCache.get(url);
@@ -176,10 +208,12 @@ export async function fetchProxiedWebImage(
 
   const existingPromise = proxiedImageInFlight.get(url);
   if (existingPromise) {
-    return existingPromise;
+    return raceWithCallerAbort(existingPromise, signal);
   }
 
   const loadPromise: Promise<ProxiedWebImageResult> = (async () => {
+    const sharedController = new AbortController();
+    const timeoutId = setTimeout(() => sharedController.abort(), 25_000);
     try {
       const res = await fetch('/api/web/image', {
         method: 'POST',
@@ -188,7 +222,7 @@ export async function fetchProxiedWebImage(
           ...foundryAuthHeaders(),
         },
         body: JSON.stringify({ url }),
-        signal,
+        signal: sharedController.signal,
       });
       if (!res.ok) {
         let message = `Image fetch failed (HTTP ${res.status})`;
@@ -234,12 +268,13 @@ export async function fetchProxiedWebImage(
         error: err instanceof Error ? err.message : 'Failed to load image',
       };
     } finally {
+      clearTimeout(timeoutId);
       proxiedImageInFlight.delete(url);
     }
   })();
 
   proxiedImageInFlight.set(url, loadPromise);
-  return loadPromise;
+  return raceWithCallerAbort(loadPromise, signal);
 }
 
 export type ProxiedWebImageModelResult =

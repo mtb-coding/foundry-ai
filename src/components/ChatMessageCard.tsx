@@ -13,6 +13,7 @@ import {
   ClipboardList,
   Code2,
   Copy,
+  CornerDownRight,
   Database,
   ExternalLink,
   Eye,
@@ -52,6 +53,7 @@ import type {
   ParsedPlan,
   SubAgentRunSummary,
 } from '../types/harness';
+import { formatCostUsd } from '../utils/costAndCaching';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { normalizeQuotedText } from '../utils/messageQuotes';
 import {
@@ -137,6 +139,9 @@ function summarizeStepArgs(step: AgentToolStep): string {
   const args = step.arguments || {};
   if (step.name === 'preparing_tool_call') {
     return '';
+  }
+  if (step.name === 'user_steering' && typeof args.note === 'string') {
+    return args.note.replace(/\s+/g, ' ').trim().slice(0, 120);
   }
   if (step.name === 'spawn_subagents') {
     if (step.subAgents && step.subAgents.length > 0) {
@@ -361,6 +366,7 @@ const ToolStepsPanel: React.FC<{
   const renderStepCard = (step: AgentToolStep) => {
     const summary = summarizeStepArgs(step);
     const isAutoVerify = step.name === 'auto_verify';
+    const isUserSteering = step.name === 'user_steering';
     const isSkillTool =
       step.name === 'read_skill' ||
       step.name === 'write_skill' ||
@@ -370,8 +376,14 @@ const ToolStepsPanel: React.FC<{
       isRunning && typeof step.arguments?._liveProgress === 'string'
         ? step.arguments._liveProgress
         : '';
+    const isDuplicateSingleLineSteering =
+      isUserSteering &&
+      Boolean(step.output) &&
+      step.output!.trim() === summary &&
+      !step.output!.includes('\n');
     const hasRegularOutput =
       Boolean(step.output) &&
+      !isDuplicateSingleLineSteering &&
       !(step.subAgents && step.subAgents.length > 0) &&
       !(step.name === 'ask_user' && step.askUserQuestions?.length);
 
@@ -381,6 +393,8 @@ const ToolStepsPanel: React.FC<{
         data-testid={
           isAutoVerify
             ? 'agent-step-auto-verify'
+            : isUserSteering
+            ? 'agent-step-user-steering'
             : isRunning
             ? 'agent-step-running'
             : undefined
@@ -392,6 +406,8 @@ const ToolStepsPanel: React.FC<{
               : step.status === 'error'
               ? 'border-red-500/30 bg-red-500/5 dark:bg-red-500/8'
               : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
+            : isUserSteering
+            ? 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/8'
             : isRunning
             ? 'border-blue-500/35 bg-blue-500/5 dark:bg-blue-500/8'
             : 'border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20]'
@@ -411,6 +427,8 @@ const ToolStepsPanel: React.FC<{
                     : 'text-blue-500'
                 }`}
               />
+            ) : isUserSteering ? (
+              <CornerDownRight className="w-3.5 h-3.5 text-blue-500 shrink-0" />
             ) : isSkillTool ? (
               <BookMarked className="w-3.5 h-3.5 text-blue-500 shrink-0" />
             ) : step.name === 'spawn_subagents' ? (
@@ -423,6 +441,8 @@ const ToolStepsPanel: React.FC<{
             <span className="font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">
               {isAutoVerify
                 ? 'Auto-Verify'
+                : isUserSteering
+                ? 'Live Steering'
                 : step.name === 'preparing_tool_call'
                 ? 'Preparing tool call'
                 : step.name === 'spawn_subagents'
@@ -446,7 +466,9 @@ const ToolStepsPanel: React.FC<{
             ) : null}
             <span
               className={
-                step.status === 'completed'
+                isUserSteering
+                  ? 'text-blue-600 dark:text-blue-400'
+                  : step.status === 'completed'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : step.status === 'error' || step.status === 'rejected'
                   ? 'text-red-500'
@@ -461,6 +483,8 @@ const ToolStepsPanel: React.FC<{
                   : 'Confirm'
                 : liveProgress
                 ? liveProgress
+                : isUserSteering
+                ? 'injected'
                 : isAutoVerify && step.status === 'completed'
                 ? 'passed'
                 : isAutoVerify && step.status === 'error'
@@ -1292,6 +1316,35 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             <span className="font-mono tabular-nums">{message.stats.ttftMs}ms TTFT</span>
           </>
         )}
+        {!isStreaming &&
+          typeof message.stats?.cachedPromptTokens === 'number' &&
+          message.stats.cachedPromptTokens > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400"
+                title="Prompt tokens served from provider cache"
+              >
+                {message.stats.cachedPromptTokens >= 1000
+                  ? `${(message.stats.cachedPromptTokens / 1000).toFixed(1)}K`
+                  : message.stats.cachedPromptTokens}{' '}
+                cached
+              </span>
+            </>
+          )}
+        {!isStreaming &&
+          typeof message.stats?.estimatedCostUsd === 'number' &&
+          message.stats.estimatedCostUsd > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                className="font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
+                title="Estimated turn cost based on provider pricing table"
+              >
+                {formatCostUsd(message.stats.estimatedCostUsd)}
+              </span>
+            </>
+          )}
       </div>
 
       {/* Semantic RAG Context Disclosure */}

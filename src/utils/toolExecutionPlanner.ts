@@ -14,6 +14,13 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'read_artifact',
   'search_code',
   'semantic_search',
+  'code_intel',
+  'repo_map',
+  'get_diagnostics',
+  'find_definition',
+  'find_references',
+  'list_terminals',
+  'read_terminal',
   'web_search',
   'fetch_url',
   'search_images',
@@ -28,6 +35,11 @@ export const STATE_MUTATING_TOOLS: ReadonlySet<string> = new Set([
   'patch_artifact',
   'delete_file',
   'run_command',
+  'terminal',
+  'start_terminal',
+  'write_terminal',
+  'stop_terminal',
+  'inspect_browser',
   'memory_write',
   'memory_delete',
   'routine_create',
@@ -42,6 +54,9 @@ export const STATE_MUTATING_TOOLS: ReadonlySet<string> = new Set([
 const NEVER_BLOCK_REPEAT_TOOLS: ReadonlySet<string> = new Set([
   'get_current_time',
   'ask_user',
+  'terminal',
+  'list_terminals',
+  'read_terminal',
 ]);
 
 export function isParallelReadOnlyTool(name: string): boolean {

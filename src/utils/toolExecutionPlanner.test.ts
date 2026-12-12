@@ -342,3 +342,98 @@ test('extractSubAgentTrace reports concurrent running tool count and preserves p
   assert.equal(trace.steps[1].parallelBatchId, 'pb1');
 });
 
+test('runLiveOllamaAgentLoop injects mid-run steering notes on the next turn and records user_steering step', async () => {
+  const files: Record<string, WorkspaceFile> = {
+    'app.ts': { path: 'app.ts', content: 'export const x = 1;\n', language: 'typescript', updatedAt: 1, createdBy: 'user' },
+  };
+  let pendingNotes: string[] = [];
+  let turn = 0;
+  let capturedTurn2Messages: Array<{ role: string; content: string }> = [];
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:7b',
+    messages: [{ id: 'u1', role: 'user', content: 'Inspect app.ts and explain it', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    consumeSteeringNotes: () => {
+      const drained = pendingNotes;
+      pendingNotes = [];
+      return drained;
+    },
+    streamTurn: async ({ wireMessages }) => {
+      turn += 1;
+      if (turn === 1) {
+        // User queues a live steering note while turn 1 is executing
+        pendingNotes.push('Also mention TypeScript strict mode');
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            { id: 'r1', function: { name: 'read_file', arguments: { path: 'app.ts' } } },
+          ],
+          stats: {},
+        };
+      }
+      capturedTurn2Messages = wireMessages.map((m) => ({ role: m.role, content: m.content }));
+      return {
+        text: 'Done with TypeScript strict mode noted.',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+
+  assert.equal(turn, 2);
+  assert.equal(result.text, 'Done with TypeScript strict mode noted.');
+  const steerStep = result.steps.find((s) => s.name === 'user_steering');
+  assert.ok(steerStep, 'Expected a user_steering step in result.steps');
+  assert.equal(steerStep?.status, 'completed');
+  assert.equal(steerStep?.output, 'Also mention TypeScript strict mode');
+  const injectedWireMsg = capturedTurn2Messages.find(
+    (m) => m.role === 'user' && m.content.includes('Live steering note from user')
+  );
+  assert.ok(injectedWireMsg, 'Expected live steering user wire message on turn 2');
+  assert.match(injectedWireMsg!.content, /Also mention TypeScript strict mode/);
+});
+
+test('runLiveOllamaAgentLoop continues for one more turn if a steering note arrives during a text-only turn', async () => {
+  let pendingNotes: string[] = [];
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'qwen2.5:7b',
+    messages: [{ id: 'u1', role: 'user', content: 'Draft a short greeting', createdAt: 1 }],
+    settings: BASE_SETTINGS,
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    consumeSteeringNotes: () => {
+      const drained = pendingNotes;
+      pendingNotes = [];
+      return drained;
+    },
+    streamTurn: async ({ wireMessages }) => {
+      turn += 1;
+      if (turn === 1) {
+        pendingNotes.push('Make it rhyme');
+        return { text: 'Hello there!', thinking: '', toolCalls: [], stats: {} };
+      }
+      assert.ok(
+        wireMessages.some((m) => m.role === 'user' && m.content.includes('Make it rhyme'))
+      );
+      return { text: 'Hello friend, joy without end!', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.equal(turn, 2);
+  assert.equal(result.text, 'Hello friend, joy without end!');
+  assert.equal(result.steps.filter((s) => s.name === 'user_steering').length, 1);
+});
+

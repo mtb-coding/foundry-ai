@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Check, Code2, Copy, Download, Eye, ListOrdered, WrapText } from 'lucide-react';
 import { getRenderableKindFromLanguage, looksLikeCompleteSvg } from '../utils/renderableTypes';
-import { getCodeBlockFilename, splitCodeLines } from '../utils/codeBlockUtils';
+import { getCodeBlockFilename } from '../utils/codeBlockUtils';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import {
   tableToCsv,
@@ -18,7 +18,19 @@ import {
   parseStandaloneMarkdownImages,
   type ParsedMarkdownImage,
 } from '../utils/markdownImages';
-import { isMarkdownHorizontalRule, parseMarkdownHeading } from '../utils/markdownBlocks';
+import {
+  isMarkdownHorizontalRule,
+  parseMarkdownBlockquote,
+  parseMarkdownHeading,
+  parseMarkdownListBlock,
+  tokenizeInlineMarkdown,
+  type MarkdownListNode,
+} from '../utils/markdownBlocks';
+import {
+  highlightCodeLines,
+  SYNTAX_TOKEN_CLASS,
+  type SyntaxToken,
+} from '../utils/syntaxHighlight';
 import { ProxiedWebImage } from './ProxiedWebImage';
 
 interface MarkdownRendererProps {
@@ -88,47 +100,122 @@ function renderRichSegments(text: string, keyPrefix: string): React.ReactNode[] 
   });
 }
 
-function renderInline(text: string): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
+function renderInline(text: string, depth = 0, keyPrefix = 'in'): React.ReactNode[] {
+  const tokens = tokenizeInlineMarkdown(text);
+  const renderNested = (inner: string, childPrefix: string): React.ReactNode[] =>
+    depth < 3 ? renderInline(inner, depth + 1, childPrefix) : renderRichSegments(inner, childPrefix);
 
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > last) {
-      parts.push(...renderRichSegments(text.slice(last, match.index), `t${key}`));
-    }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      parts.push(
+  return tokens.map((tok, i) => {
+    const k = `${keyPrefix}-${i}`;
+    if (tok.kind === 'code') {
+      return (
         <code
-          key={key++}
+          key={k}
           className="px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 font-mono text-[13px]"
         >
-          {token.slice(1, -1)}
+          {tok.text}
         </code>
       );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      parts.push(
-        <strong key={key++} className="font-semibold text-zinc-900 dark:text-zinc-50">
-          {renderRichSegments(token.slice(2, -2), `b${key}`)}
+    }
+    if (tok.kind === 'bold_italic') {
+      return (
+        <strong key={k} className="font-semibold italic text-zinc-900 dark:text-zinc-50">
+          {renderNested(tok.text, `${k}-bi`)}
         </strong>
       );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      parts.push(
-        <em key={key++} className="italic">
-          {renderRichSegments(token.slice(1, -1), `i${key}`)}
+    }
+    if (tok.kind === 'bold') {
+      return (
+        <strong key={k} className="font-semibold text-zinc-900 dark:text-zinc-50">
+          {renderNested(tok.text, `${k}-b`)}
+        </strong>
+      );
+    }
+    if (tok.kind === 'italic') {
+      return (
+        <em key={k} className="italic">
+          {renderNested(tok.text, `${k}-i`)}
         </em>
       );
     }
-    last = match.index + token.length;
-  }
+    if (tok.kind === 'strike') {
+      return (
+        <del key={k} className="line-through text-zinc-400 dark:text-zinc-500">
+          {renderNested(tok.text, `${k}-s`)}
+        </del>
+      );
+    }
+    return <React.Fragment key={k}>{renderRichSegments(tok.text, `${k}-t`)}</React.Fragment>;
+  });
+}
 
-  if (last < text.length) {
-    parts.push(...renderRichSegments(text.slice(last), `t${key}`));
-  }
-  return parts;
+function renderMarkdownListTree(node: MarkdownListNode, keyPrefix: string, depth = 0): React.ReactNode {
+  const allTasks = node.items.length > 0 && node.items.every((item) => item.checked !== undefined);
+  const ListTag = node.kind === 'ol' ? 'ol' : 'ul';
+  const listClass =
+    node.kind === 'ol'
+      ? `list-decimal pl-5 space-y-1 ${depth > 0 ? 'mt-1' : ''}`
+      : allTasks
+      ? `list-none ${depth > 0 ? 'pl-5 mt-1' : 'pl-1'} space-y-1.5`
+      : `list-disc pl-5 space-y-1 ${depth > 0 ? 'mt-1' : ''}`;
+
+  return (
+    <ListTag
+      key={keyPrefix}
+      start={node.kind === 'ol' && node.start && node.start !== 1 ? node.start : undefined}
+      className={listClass}
+    >
+      {node.items.map((item, idx) => (
+        <li
+          key={idx}
+          className={
+            item.checked !== undefined ? (allTasks ? 'list-none' : 'list-none -ml-4') : undefined
+          }
+        >
+          {item.checked !== undefined ? (
+            <div className="flex items-start gap-2">
+              <span
+                aria-label={item.checked ? 'Completed task' : 'Incomplete task'}
+                className={`mt-1 inline-flex items-center justify-center w-3.5 h-3.5 rounded-[4px] border shrink-0 ${
+                  item.checked
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
+                    : 'border-zinc-300 dark:border-white/[0.2] bg-transparent'
+                }`}
+              >
+                {item.checked && <Check className="w-2.5 h-2.5 stroke-[2.75]" />}
+              </span>
+              <span
+                className={
+                  item.checked ? 'line-through text-zinc-400 dark:text-zinc-500' : undefined
+                }
+              >
+                {renderInline(item.text)}
+              </span>
+            </div>
+          ) : (
+            renderInline(item.text)
+          )}
+          {item.children.length > 0 &&
+            item.children.map((child, cIdx) =>
+              renderMarkdownListTree(child, `${keyPrefix}-${idx}-c${cIdx}`, depth + 1)
+            )}
+        </li>
+      ))}
+    </ListTag>
+  );
+}
+
+function renderSyntaxTokens(tokens: readonly SyntaxToken[]): React.ReactNode {
+  if (tokens.length === 0) return '\u00A0';
+  return tokens.map((tok, i) => {
+    const cls = SYNTAX_TOKEN_CLASS[tok.kind];
+    if (!cls) return <React.Fragment key={i}>{tok.text}</React.Fragment>;
+    return (
+      <span key={i} className={cls}>
+        {tok.text}
+      </span>
+    );
+  });
 }
 
 function CodeFenceBlock({
@@ -173,7 +260,10 @@ function CodeFenceBlock({
     setTimeout(() => setDownloaded(false), 1600);
   };
 
-  const codeLines = showLineNumbers ? splitCodeLines(code) : null;
+  const highlightedLines = useMemo(
+    () => (isShowingCode ? highlightCodeLines(code, language || detectedKind || undefined) : null),
+    [code, language, detectedKind, isShowingCode]
+  );
 
   return (
     <div
@@ -282,7 +372,7 @@ function CodeFenceBlock({
           theme={theme}
           compact
         />
-      ) : codeLines ? (
+      ) : showLineNumbers && highlightedLines ? (
         <pre
           data-testid="code-fence-pre"
           data-wrapped={wordWrap ? 'true' : 'false'}
@@ -292,7 +382,7 @@ function CodeFenceBlock({
           }`}
         >
           <code className="block min-w-full">
-            {codeLines.map((line, lineIdx) => (
+            {highlightedLines.map((lineTokens, lineIdx) => (
               <span key={lineIdx} className="flex items-start">
                 <span
                   aria-hidden="true"
@@ -305,7 +395,7 @@ function CodeFenceBlock({
                     wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
                   }`}
                 >
-                  {line.length > 0 ? line : '\u00A0'}
+                  {renderSyntaxTokens(lineTokens)}
                 </span>
               </span>
             ))}
@@ -320,7 +410,16 @@ function CodeFenceBlock({
             wordWrap ? 'whitespace-pre-wrap break-words overflow-x-hidden' : 'overflow-x-auto'
           }`}
         >
-          <code>{code}</code>
+          <code>
+            {highlightedLines
+              ? highlightedLines.map((lineTokens, lineIdx) => (
+                  <React.Fragment key={lineIdx}>
+                    {lineIdx > 0 ? '\n' : null}
+                    {lineTokens.length > 0 ? renderSyntaxTokens(lineTokens) : null}
+                  </React.Fragment>
+                ))
+              : code}
+          </code>
         </pre>
       )}
     </div>
@@ -484,143 +583,177 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ text, theme 
                 );
               }
 
-              const lines = region.text.split('\n');
-              const elements: React.ReactNode[] = [];
-              let listBuffer: string[] = [];
-              let imageBuffer: ParsedMarkdownImage[] = [];
-              let lIdx = 0;
-              const prefix = `${idx}-${rIdx}`;
+              const renderMarkdownLines = (
+                lines: readonly string[],
+                prefix: string,
+                quoteDepth = 0
+              ): React.ReactNode[] => {
+                const elements: React.ReactNode[] = [];
+                let imageBuffer: ParsedMarkdownImage[] = [];
+                let lIdx = 0;
 
-              const flushList = (keyPrefix: string) => {
-                if (listBuffer.length === 0) return;
-                elements.push(
-                  <ul key={`${keyPrefix}-ul`} className="list-disc pl-5 space-y-1">
-                    {listBuffer.map((item, li) => (
-                      <li key={li}>{renderInline(item)}</li>
-                    ))}
-                  </ul>
-                );
-                listBuffer = [];
-              };
-
-              const flushImages = (keyPrefix: string) => {
-                if (imageBuffer.length === 0) return;
-                if (imageBuffer.length === 1) {
-                  elements.push(
-                    <ProxiedWebImage key={`${keyPrefix}-img-0`} image={imageBuffer[0]} />
-                  );
-                } else {
-                  elements.push(
-                    <div
-                      key={`${keyPrefix}-gallery`}
-                      data-testid="web-image-gallery"
-                      className="my-2.5 grid grid-cols-1 sm:grid-cols-2 gap-3"
-                    >
-                      {imageBuffer.map((img, imgIdx) => (
-                        <ProxiedWebImage key={`${keyPrefix}-img-${imgIdx}`} image={img} compact />
-                      ))}
-                    </div>
-                  );
-                }
-                imageBuffer = [];
-              };
-
-              while (lIdx < lines.length) {
-                const trimmed = lines[lIdx].trim();
-                if (!trimmed) {
-                  flushList(`${prefix}-${lIdx}`);
-                  flushImages(`${prefix}-${lIdx}`);
-                  lIdx += 1;
-                  continue;
-                }
-
-                const standaloneImgs = parseStandaloneMarkdownImages(trimmed);
-                if (standaloneImgs) {
-                  flushList(`${prefix}-${lIdx}`);
-                  imageBuffer.push(...standaloneImgs);
-                  lIdx += 1;
-                  continue;
-                }
-
-                flushImages(`${prefix}-${lIdx}`);
-
-                const heading = parseMarkdownHeading(trimmed);
-                if (!heading) {
-                  const table = tryParseMarkdownTable(lines, lIdx);
-                  if (table) {
-                    flushList(`${prefix}-${lIdx}`);
+                const flushImages = (keyPrefix: string) => {
+                  if (imageBuffer.length === 0) return;
+                  if (imageBuffer.length === 1) {
                     elements.push(
-                      <MarkdownTable
-                        key={`table-${lIdx}`}
-                        headers={table.headers}
-                        alignments={table.alignments}
-                        rows={table.rows}
-                      />
-                    );
-                    lIdx = table.endIndex;
-                    continue;
-                  }
-                }
-
-                if (heading) {
-                  flushList(`${prefix}-${lIdx}`);
-                  const headingContent = renderInline(heading.text);
-                  if (heading.level === 1) {
-                    elements.push(
-                      <h1 key={lIdx} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
-                        {headingContent}
-                      </h1>
-                    );
-                  } else if (heading.level === 2) {
-                    elements.push(
-                      <h2 key={lIdx} className="text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
-                        {headingContent}
-                      </h2>
-                    );
-                  } else if (heading.level === 3) {
-                    elements.push(
-                      <h3 key={lIdx} className="text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5">
-                        {headingContent}
-                      </h3>
-                    );
-                  } else if (heading.level === 4) {
-                    elements.push(
-                      <h4 key={lIdx} className="text-[14.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 pt-1.5">
-                        {headingContent}
-                      </h4>
-                    );
-                  } else if (heading.level === 5) {
-                    elements.push(
-                      <h5 key={lIdx} className="text-[13.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1">
-                        {headingContent}
-                      </h5>
+                      <ProxiedWebImage key={`${keyPrefix}-img-0`} image={imageBuffer[0]} />
                     );
                   } else {
                     elements.push(
-                      <h6 key={lIdx} className="text-[13px] font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 pt-1">
-                        {headingContent}
-                      </h6>
+                      <div
+                        key={`${keyPrefix}-gallery`}
+                        data-testid="web-image-gallery"
+                        className="my-2.5 grid grid-cols-1 sm:grid-cols-2 gap-3"
+                      >
+                        {imageBuffer.map((img, imgIdx) => (
+                          <ProxiedWebImage key={`${keyPrefix}-img-${imgIdx}`} image={img} compact />
+                        ))}
+                      </div>
                     );
                   }
-                } else if (isMarkdownHorizontalRule(trimmed)) {
-                  flushList(`${prefix}-${lIdx}`);
-                  elements.push(
-                    <hr
-                      key={lIdx}
-                      className="my-3 border-t border-zinc-200/80 dark:border-white/[0.08]"
-                    />
-                  );
-                } else if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
-                  listBuffer.push(trimmed.replace(/^([-*]|\d+\.)\s+/, ''));
-                } else {
-                  flushList(`${prefix}-${lIdx}`);
-                  elements.push(<p key={lIdx}>{renderInline(trimmed)}</p>);
+                  imageBuffer = [];
+                };
+
+                while (lIdx < lines.length) {
+                  const rawLine = lines[lIdx];
+                  const trimmed = rawLine.trim();
+                  if (!trimmed) {
+                    flushImages(`${prefix}-${lIdx}`);
+                    lIdx += 1;
+                    continue;
+                  }
+
+                  const standaloneImgs = parseStandaloneMarkdownImages(trimmed);
+                  if (standaloneImgs) {
+                    imageBuffer.push(...standaloneImgs);
+                    lIdx += 1;
+                    continue;
+                  }
+
+                  flushImages(`${prefix}-${lIdx}`);
+
+                  const heading = parseMarkdownHeading(trimmed);
+                  if (!heading) {
+                    const table = tryParseMarkdownTable(lines as string[], lIdx);
+                    if (table) {
+                      elements.push(
+                        <MarkdownTable
+                          key={`${prefix}-table-${lIdx}`}
+                          headers={table.headers}
+                          alignments={table.alignments}
+                          rows={table.rows}
+                        />
+                      );
+                      lIdx = table.endIndex;
+                      continue;
+                    }
+                  }
+
+                  if (heading) {
+                    const headingContent = renderInline(heading.text);
+                    if (heading.level === 1) {
+                      elements.push(
+                        <h1 key={`${prefix}-h-${lIdx}`} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
+                          {headingContent}
+                        </h1>
+                      );
+                    } else if (heading.level === 2) {
+                      elements.push(
+                        <h2 key={`${prefix}-h-${lIdx}`} className="text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
+                          {headingContent}
+                        </h2>
+                      );
+                    } else if (heading.level === 3) {
+                      elements.push(
+                        <h3 key={`${prefix}-h-${lIdx}`} className="text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5">
+                          {headingContent}
+                        </h3>
+                      );
+                    } else if (heading.level === 4) {
+                      elements.push(
+                        <h4 key={`${prefix}-h-${lIdx}`} className="text-[14.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 pt-1.5">
+                          {headingContent}
+                        </h4>
+                      );
+                    } else if (heading.level === 5) {
+                      elements.push(
+                        <h5 key={`${prefix}-h-${lIdx}`} className="text-[13.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1">
+                          {headingContent}
+                        </h5>
+                      );
+                    } else {
+                      elements.push(
+                        <h6 key={`${prefix}-h-${lIdx}`} className="text-[13px] font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 pt-1">
+                          {headingContent}
+                        </h6>
+                      );
+                    }
+                    lIdx += 1;
+                    continue;
+                  }
+
+                  if (isMarkdownHorizontalRule(trimmed)) {
+                    elements.push(
+                      <hr
+                        key={`${prefix}-hr-${lIdx}`}
+                        className="my-3 border-t border-zinc-200/80 dark:border-white/[0.08]"
+                      />
+                    );
+                    lIdx += 1;
+                    continue;
+                  }
+
+                  const blockquote = parseMarkdownBlockquote(lines, lIdx);
+                  if (blockquote) {
+                    const bqChildren =
+                      quoteDepth < 4
+                        ? renderMarkdownLines(
+                            blockquote.lines,
+                            `${prefix}-bq-${lIdx}`,
+                            quoteDepth + 1
+                          )
+                        : blockquote.lines.map((qLine, qi) =>
+                            qLine.trim() ? (
+                              <p key={qi}>{renderInline(qLine.trim())}</p>
+                            ) : (
+                              <div key={qi} className="h-1.5" />
+                            )
+                          );
+                    elements.push(
+                      <blockquote
+                        key={`${prefix}-bq-${lIdx}`}
+                        className="my-2 border-l-2 border-zinc-300 dark:border-white/[0.18] pl-3.5 py-0.5 text-zinc-600 dark:text-zinc-300 space-y-1.5"
+                      >
+                        {bqChildren}
+                      </blockquote>
+                    );
+                    lIdx = blockquote.endIndex;
+                    continue;
+                  }
+
+                  const listBlock = parseMarkdownListBlock(lines, lIdx);
+                  if (listBlock) {
+                    listBlock.lists.forEach((node, nIdx) => {
+                      elements.push(
+                        renderMarkdownListTree(node, `${prefix}-list-${lIdx}-${nIdx}`)
+                      );
+                    });
+                    lIdx = listBlock.endIndex;
+                    continue;
+                  }
+
+                  elements.push(<p key={`${prefix}-p-${lIdx}`}>{renderInline(trimmed)}</p>);
+                  lIdx += 1;
                 }
-                lIdx += 1;
-              }
-              flushList(`${prefix}-end`);
-              flushImages(`${prefix}-end`);
-              return <React.Fragment key={`t-${rIdx}`}>{elements}</React.Fragment>;
+                flushImages(`${prefix}-end`);
+                return elements;
+              };
+
+              return (
+                <React.Fragment key={`t-${rIdx}`}>
+                  {renderMarkdownLines(region.text.split('\n'), `${idx}-${rIdx}`)}
+                </React.Fragment>
+              );
             })}
           </React.Fragment>
         );

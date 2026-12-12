@@ -20,6 +20,7 @@ import {
   MEMORY_PROMPT_MAX_CHARS,
 } from './memoryStore';
 import { formatInvokedSkillsForTurn, formatSkillsForSystemPrompt } from './skillStore';
+import { formatRepoRulesBlock, type DiscoveredRepoRule } from './repoRules';
 import { parseSearchReplaceHunks } from './surgicalPatch';
 
 export function isPythonLanguage(lang?: string): boolean {
@@ -544,6 +545,8 @@ export interface HarnessPromptOptions {
   askUserEnabled?: boolean;
   /** Optional list of active MCP namespaced tool names (`mcp__...`) exposed to the model. */
   mcpToolNames?: string[];
+  /** Auto-loaded repo instruction files (FOUNDRY.md, AGENTS.md, CLAUDE.md, .cursorrules). */
+  repoRules?: DiscoveredRepoRule[];
   /** Optional one-turn instruction (e.g. regenerate modifier) attached to the latest user turn. */
   turnDirective?: string;
   now?: Date;
@@ -638,6 +641,7 @@ export function buildHarnessSystemPrompt(
     subAgentsEnabled = false,
     askUserEnabled = false,
     mcpToolNames = [],
+    repoRules = [],
   } = options;
 
   const profileBlock =
@@ -662,6 +666,7 @@ export function buildHarnessSystemPrompt(
         'read_file',
         'read_artifact',
         'search_code',
+        'code_intel',
         ...(activeEmbeddingModel ? [`semantic_search (embedding model: ${activeEmbeddingModel})`] : []),
       ];
   const workspaceWriteToolNames =
@@ -672,7 +677,7 @@ export function buildHarnessSystemPrompt(
           'patch_file',
           'patch_artifact',
           'delete_file',
-          ...(runCommandEnabled ? ['run_command'] : []),
+          ...(runCommandEnabled ? ['run_command', 'terminal', 'inspect_browser'] : []),
         ];
 
   const enabledSkills = skills.filter((s) => s.enabled);
@@ -702,7 +707,7 @@ export function buildHarnessSystemPrompt(
     : '';
 
   const memoryTagGuidance = memoryEnabled
-    ? `\n\nProactively save durable user preferences, workflows, or important project facts (without waiting to be asked) with:\n<foundry_memory title="Short Title" scope="global">\nConcise fact (use scope="session" for session-only notes).\n</foundry_memory>`
+    ? `\n\nProactively save durable user preferences or project facts (one atomic topic each):\n<foundry_memory title="Short Title" scope="global">\nConcise fact (scope="session" for session-only).\n</foundry_memory>`
     : '';
 
   const agentGuidance =
@@ -733,7 +738,7 @@ export function buildHarnessSystemPrompt(
             : ''
         }${
           memoryEnabled
-            ? '\n- Proactively call memory_write for durable preferences, conventions, or key facts (skip transient details); use memory_read to search older memories beyond <persistent_memory>.'
+            ? '\n- Proactively call memory_write for durable atomic facts/preferences (one topic each); use memory_read for older memories.'
             : ''
         }${
           skillsWriteEnabled
@@ -782,6 +787,9 @@ export function buildHarnessSystemPrompt(
         })}`
       : '';
 
+  const formattedRepoRules = repoRules.length > 0 ? formatRepoRulesBlock(repoRules) : '';
+  const repoRulesBlock = formattedRepoRules ? `\n\n${formattedRepoRules}` : '';
+
   const compactionBlock =
     compactedSummary && compactedSummary.trim()
       ? `\n\n<compacted_history_summary>\nSummary of earlier turns in this session:\n${compactedSummary.trim()}\n</compacted_history_summary>`
@@ -813,7 +821,7 @@ Or for an artifact: <foundry_patch artifact="existing-artifact-id">...</foundry_
 
 Rules:
 - Zero placeholders or "// ... rest of code". Keep prose brief.
-- Use specific search queries and detailed routine prompts. Chat renders LaTeX ($...$ inline, $$...$$ display).${searchGuidance}${agentGuidance}${workspaceAccessBlock}${profileBlock}${customInstructionsBlock}${skillsBlock}${memoryBlock}${compactionBlock}`;
+- Use specific search queries and detailed routine prompts. Chat renders LaTeX ($...$ inline, $$...$$ display).${searchGuidance}${agentGuidance}${workspaceAccessBlock}${profileBlock}${customInstructionsBlock}${repoRulesBlock}${skillsBlock}${memoryBlock}${compactionBlock}`;
 }
 
 /**

@@ -402,13 +402,16 @@ export function isBlockedIpAddress(rawIp: string): boolean {
   if (version === 6) {
     const zoneStripped = ip.split('%')[0];
     if (zoneStripped === '::' || zoneStripped === '::1') return true;
+    // Block all ::* shorthand / 0000::/16 (includes ::127.0.0.1, ::7f00:1, ::ffff:0:*, etc.)
+    if (zoneStripped.startsWith('::')) return true;
     const firstHextet = zoneStripped.split(':')[0] || '0';
     const firstVal = parseInt(firstHextet, 16);
-    if (Number.isNaN(firstVal)) return true;
+    if (Number.isNaN(firstVal) || firstVal === 0) return true;
     if ((firstVal & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
     if ((firstVal & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
     if ((firstVal & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-    if (zoneStripped.startsWith('0:') || zoneStripped.startsWith('0000:')) return true;
+    if (zoneStripped.startsWith('64:ff9b:')) return true; // 64:ff9b::/96 NAT64 embedded IPv4
+    if (zoneStripped.startsWith('100::')) return true; // 100::/64 discard-only prefix
     return false;
   }
 
@@ -776,6 +779,7 @@ export async function fetchPublicUrlAsMarkdown(
     try {
 
       if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
         const location = res.headers.get('location');
         if (!location) {
           return { ok: false, url: rawUrl, error: `Redirect response (${res.status}) missing Location header.` };
@@ -789,6 +793,7 @@ export async function fetchPublicUrlAsMarkdown(
       }
 
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
         return {
           ok: false,
           url: rawUrl,
@@ -1036,6 +1041,7 @@ export async function fetchPublicWebImage(
     try {
 
       if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
         const location = res.headers.get('location');
         if (!location) {
           return { ok: false, status: 502, error: `Redirect (${res.status}) missing Location header.` };
@@ -1049,6 +1055,7 @@ export async function fetchPublicWebImage(
       }
 
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
         return { ok: false, status: 502, error: `Image server returned HTTP ${res.status}.` };
       }
 
