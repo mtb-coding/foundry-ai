@@ -69,6 +69,7 @@ interface VibeComposerProps {
   onTogglePlanMode?: () => void;
   contextBudget?: ContextBudgetSnapshot | null;
   thinkingSupported: boolean;
+  visionSupported?: boolean;
   thinkEnabled: boolean;
   onToggleThinkEnabled: () => void;
   onOpenCommandPalette?: () => void;
@@ -130,6 +131,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onTogglePlanMode,
   contextBudget = null,
   thinkingSupported,
+  visionSupported,
   thinkEnabled,
   onToggleThinkEnabled,
   onOpenCommandPalette,
@@ -373,8 +375,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
 
   const hasImageAttachment = attachments.some((a) => a.kind === 'image');
   const selectedModelInfo = models.find((m) => m.name === selectedModel);
-  const visionModels = useMemo(() => models.filter((m) => m.isVision), [models]);
-  const showVisionWarning = hasImageAttachment && selectedModelInfo && !selectedModelInfo.isVision;
+  const visionModels = useMemo(
+    () => models.filter((m) => m.isVision && m.name !== selectedModel),
+    [models, selectedModel]
+  );
+  const selectedSupportsVision =
+    typeof visionSupported === 'boolean' ? visionSupported : Boolean(selectedModelInfo?.isVision);
+  const showVisionWarning =
+    hasImageAttachment && Boolean(selectedModelInfo) && !selectedSupportsVision;
 
   const promptTokenCount = useMemo(() => {
     let total = estimateTokens(prompt);

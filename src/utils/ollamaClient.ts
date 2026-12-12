@@ -128,8 +128,8 @@ function getCleanEndpoint(endpoint: string): string {
 
 export function isVisionModelName(name: string): boolean {
   const lower = name.toLowerCase();
-  if (/^gemma3:1b\b/.test(lower)) return false;
-  return /llava|bakllava|vision|[-_]vl\b|\bvl\b|qwen[23](?:\.\d+)?-?vl|gemma[34]|llama4|llama-4|mistral-small3|pixtral|minicpm-v|moondream|molmo|internvl|cogvlm|kimi-vl|gemini-[234]|gpt-4o|gpt-4\.1|gpt-5|o4-mini|claude-3|claude-sonnet-4|claude-opus-4/.test(
+  if (/^gemma-?3:1b\b/.test(lower)) return false;
+  return /llava|bakllava|vision|[-_]vl\b|\bvl\b|qwen[23](?:\.\d+)?-?vl|qwen3\.5\b|qwen(?:2\.5|3)-?omni|qvq|gemma-?[34]|llama4|llama-4|mistral-small3|pixtral|minicpm-v|moondream|molmo|internvl|cogvlm|kimi-vl|kimi-k2\.5|glm-?4(?:\.\d+)?v\b|phi-?4-multimodal|smolvlm|gemini-[234]|gpt-4o|gpt-4\.1|gpt-5|o4-mini|claude-3|claude-sonnet-4|claude-opus-4/.test(
     lower
   );
 }
@@ -197,10 +197,15 @@ export function supportsVisionFromShow(payload: unknown): boolean | null {
     model_info?: Record<string, unknown>;
     projector_info?: unknown;
   };
-  if (Array.isArray(record.capabilities)) {
-    return record.capabilities.some((cap) => String(cap).toLowerCase() === 'vision');
+  const caps = Array.isArray(record.capabilities) ? record.capabilities : null;
+  if (caps && caps.some((cap) => String(cap).toLowerCase() === 'vision')) {
+    return true;
   }
-  if (record.projector_info && typeof record.projector_info === 'object') {
+  if (
+    record.projector_info &&
+    typeof record.projector_info === 'object' &&
+    Object.keys(record.projector_info as Record<string, unknown>).length > 0
+  ) {
     return true;
   }
   if (record.model_info && typeof record.model_info === 'object') {
@@ -208,6 +213,9 @@ export function supportsVisionFromShow(payload: unknown): boolean | null {
     if (keys.some((k) => /\.vision\.|^clip\.|^mmproj\./i.test(k))) {
       return true;
     }
+  }
+  if (caps) {
+    return false;
   }
   return null;
 }

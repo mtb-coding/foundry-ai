@@ -644,6 +644,7 @@ export default function App() {
   const [quoteFocusNonce, setQuoteFocusNonce] = useState(0);
   const [isStreaming, setIsStreaming] = useState(false);
   const [thinkingSupported, setThinkingSupported] = useState(false);
+  const [visionSupported, setVisionSupported] = useState(false);
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [selectedVersionMap, setSelectedVersionMap] = useState<Record<string, number>>({});
@@ -1165,10 +1166,14 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const currentInfo = availableModels.find((m) => m.name === activeModel);
     if (settings.demoMode) {
-      const info = availableModels.find((m) => m.name === activeModel);
-      setThinkingSupported(Boolean(info?.isReasoning || info?.supportsThinking));
+      setThinkingSupported(Boolean(currentInfo?.isReasoning || currentInfo?.supportsThinking));
+      setVisionSupported(Boolean(currentInfo?.isVision));
       return;
+    }
+    if (currentInfo) {
+      setVisionSupported(Boolean(currentInfo.isVision));
     }
     resolveModelCapabilities({
       model: activeModel,
@@ -1176,9 +1181,20 @@ export default function App() {
       transport: settings.transport,
       provider: settings.provider,
     }).then((caps) => {
-      if (!cancelled) {
-        setThinkingSupported(caps.thinking);
-      }
+      if (cancelled) return;
+      setThinkingSupported(caps.thinking);
+      setVisionSupported(caps.vision);
+      setLiveModels((prev) => {
+        const idx = prev.findIndex((m) => m.name === activeModel);
+        if (idx === -1) return prev;
+        const target = prev[idx];
+        if (target.isVision === caps.vision && target.supportsThinking === caps.thinking) {
+          return prev;
+        }
+        const next = [...prev];
+        next[idx] = { ...target, isVision: caps.vision, supportsThinking: caps.thinking };
+        return next;
+      });
     });
     return () => {
       cancelled = true;
@@ -3375,6 +3391,7 @@ export default function App() {
         planMode: effectivePlanMode,
         workspaceReadOnly: effectivePlanMode,
         runCommandEnabled: !effectivePlanMode,
+        autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
         repoRules: activeRepoRulesRef.current,
       };
 
@@ -4083,9 +4100,17 @@ export default function App() {
         routinesToolEnabled: true,
         workspaceReadOnly: planMode,
         runCommandEnabled: !planMode,
+        autoVerifyEnabled: settings.autoVerifyEnabled && !planMode,
         findFilesToolEnabled: true,
         subAgentsEnabled: settings.agentMode,
         askUserEnabled: settings.agentMode,
+        visionSupported: Boolean(
+          visionSupported || (settings.modelRouting?.enabled && settings.modelRouting?.visionModel)
+        ),
+        readImageToolEnabled: Boolean(
+          (visionSupported || (settings.modelRouting?.enabled && settings.modelRouting?.visionModel)) &&
+            settings.webToolsEnabled
+        ),
         mcpToolNames: mcpTools.map((t) => t.namespacedName),
         skills,
       }
@@ -4101,7 +4126,8 @@ export default function App() {
           webToolsEnabled: settings.webToolsEnabled,
           searchImagesEnabled: settings.webToolsEnabled,
           readImageEnabled: Boolean(
-            settings.modelRouting?.enabled && settings.modelRouting?.visionModel
+            (visionSupported || (settings.modelRouting?.enabled && settings.modelRouting?.visionModel)) &&
+              settings.webToolsEnabled
           ),
           compactContextEnabled: true,
           memoryEnabled: effectiveMemory,
@@ -4125,9 +4151,11 @@ export default function App() {
     settings.agentMode,
     settings.memoryEnabled,
     settings.webToolsEnabled,
+    settings.autoVerifyEnabled,
     settings.numCtx,
     settings.modelRouting?.enabled,
     settings.modelRouting?.visionModel,
+    visionSupported,
     planMode,
     activeSession.files,
     activeSession.incognito,
@@ -6184,6 +6212,7 @@ export default function App() {
                   onTogglePlanMode={() => setPlanMode((v) => !v)}
                   contextBudget={activeContextBudget}
                   thinkingSupported={thinkingSupported}
+                  visionSupported={visionSupported}
                   thinkEnabled={settings.thinkEnabled}
                   onToggleThinkEnabled={() =>
                     setSettings((prev) => ({ ...prev, thinkEnabled: !prev.thinkEnabled }))

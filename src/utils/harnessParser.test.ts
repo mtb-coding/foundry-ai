@@ -651,6 +651,44 @@ def run_etl():
   assert.equal(parsed.files[1].language, 'python');
 });
 
+test('buildHarnessSystemPrompt grounds enabled capabilities, encourages proactive tool use, and hides disabled write/verify affordances', () => {
+  const full = buildHarnessSystemPrompt('standard', '', {}, true, {
+    webToolsEnabled: true,
+    visionSupported: true,
+    readImageToolEnabled: false,
+    autoVerifyEnabled: true,
+    mcpToolNames: ['mcp__github__list_issues'],
+  });
+  assert.match(full, /never claim you lack a capability that is enabled/i);
+  assert.match(full, /Use tools proactively/i);
+  assert.match(full, /code_intel \(repo_map, diagnostics, definition, references\)/);
+  assert.match(full, /run_command, long-lived\/interactive shells via terminal, and verify live web UIs via inspect_browser/);
+  assert.match(full, /screenshots/);
+  assert.match(full, /Auto-Verify/);
+  assert.match(full, /Python runs live in Studio/);
+  assert.match(full, /compiles to real PDF/);
+  assert.match(full, /mcp__\* tools connect to live external MCP servers/);
+  assert.match(full, /Vision is enabled: attached images and inspect_browser screenshots are visible directly/);
+  assert.doesNotMatch(full, /\bread_image\b/);
+
+  const readOnly = buildHarnessSystemPrompt('standard', '', {}, true, {
+    workspaceReadOnly: true,
+    autoVerifyEnabled: false,
+    visionSupported: false,
+  });
+  assert.doesNotMatch(readOnly, /<foundry_file path=/);
+  assert.doesNotMatch(readOnly, /<foundry_patch path=/);
+  assert.doesNotMatch(readOnly, /Auto-Verify/);
+  assert.match(readOnly, /Workspace is READ-ONLY/);
+
+  const disabled = buildHarnessSystemPrompt('standard', '', {}, true, {
+    workspaceAccessDisabled: true,
+  });
+  assert.doesNotMatch(disabled, /<foundry_file path=/);
+  assert.doesNotMatch(disabled, /<foundry_patch path=/);
+  assert.match(disabled, /Workspace access is disabled for this run/);
+});
+
 
 
 

@@ -346,7 +346,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'inspect_browser',
-      description: 'Inspect URL in headless Chromium.',
+      description: 'Inspect URL in Chromium (DOM, errors, screenshot).',
       parameters: {
         type: 'object',
         properties: {
@@ -2889,9 +2889,23 @@ export async function runLiveOllamaAgentLoop(params: {
   for (const s of mcpServers) {
     mcpServerById.set(s.id, s);
   }
+  const baseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
+  const autoVerifyCommand = (settings.autoVerifyCommand || 'auto').trim() || 'auto';
+  const autoVerifyActive =
+    Boolean(settings.autoVerifyEnabled) &&
+    Boolean(autoVerifyCommand) &&
+    !effectiveReadOnly &&
+    !workspaceAccessDisabled &&
+    !effectiveDisableRunCommand;
+  const autoVerifyMaxRetries = Math.max(1, Math.min(3, Number(settings.autoVerifyMaxRetries || 2)));
+  const maxSteps = autoVerifyActive
+    ? Math.min(14, baseMaxSteps + autoVerifyMaxRetries)
+    : baseMaxSteps;
   let activePromptOptions: HarnessPromptOptions | undefined = {
     ...(promptOptions || {}),
-    visionSupported: canReadImage,
+    visionSupported: hasVisionCapability,
+    readImageToolEnabled: canReadImage,
+    autoVerifyEnabled: autoVerifyActive,
     subAgentsEnabled: allowSubAgents,
     askUserEnabled: Boolean(requestUserClarification),
     mcpToolNames: mcpTools.map((t) => t.namespacedName),
@@ -2925,18 +2939,6 @@ export async function runLiveOllamaAgentLoop(params: {
   let interruption: StreamInterruption | undefined;
   let finishedCleanly = false;
   let lastActiveTools: unknown[] = [];
-  const baseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
-  const autoVerifyCommand = (settings.autoVerifyCommand || 'auto').trim() || 'auto';
-  const autoVerifyActive =
-    Boolean(settings.autoVerifyEnabled) &&
-    Boolean(autoVerifyCommand) &&
-    !effectiveReadOnly &&
-    !workspaceAccessDisabled &&
-    !effectiveDisableRunCommand;
-  const autoVerifyMaxRetries = Math.max(1, Math.min(3, Number(settings.autoVerifyMaxRetries || 2)));
-  const maxSteps = autoVerifyActive
-    ? Math.min(14, baseMaxSteps + autoVerifyMaxRetries)
-    : baseMaxSteps;
   let lastVerifyStepIndex = 0;
   let verifyAttempts = 0;
   const loopGuard = new ToolLoopGuard();
@@ -3542,7 +3544,7 @@ export async function runLiveOllamaAgentLoop(params: {
               semanticSearch,
               memoryActions,
               webActions,
-              visionSupported: canReadImage,
+              visionSupported: hasVisionCapability,
               sessionImages,
               readImageBudget,
               routineActions,
@@ -4102,7 +4104,7 @@ export async function runLiveOllamaAgentLoop(params: {
           semanticSearch,
           memoryActions,
           webActions,
-          visionSupported: canReadImage,
+          visionSupported: hasVisionCapability,
           sessionImages,
           readImageBudget,
           compactContext: wrappedCompactContext,

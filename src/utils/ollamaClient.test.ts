@@ -49,6 +49,13 @@ test('supportsVisionFromShow detects vision from capabilities, projector_info, o
   assert.equal(supportsVisionFromShow({ capabilities: ['completion', 'tools'] }), false);
   assert.equal(supportsVisionFromShow({ projector_info: { 'clip.vision.image_size': 336 } }), true);
   assert.equal(
+    supportsVisionFromShow({
+      capabilities: ['completion', 'tools'],
+      model_info: { 'qwen35.vision.block_count': 24 },
+    }),
+    true
+  );
+  assert.equal(
     supportsVisionFromShow({ model_info: { 'gemma3.vision.image_size': 896 } }),
     true
   );
@@ -57,6 +64,9 @@ test('supportsVisionFromShow detects vision from capabilities, projector_info, o
 });
 
 test('isVisionModelName identifies vision-capable model families accurately', () => {
+  assert.equal(isVisionModelName('qwen3.5:9b'), true);
+  assert.equal(isVisionModelName('qwen3.5:27b-q4_K_M'), true);
+  assert.equal(isVisionModelName('qwen3.5:35b-a3b'), true);
   assert.equal(isVisionModelName('gemma4:12b'), true);
   assert.equal(isVisionModelName('gemma3:12b'), true);
   assert.equal(isVisionModelName('gemma3:1b'), false);
@@ -66,6 +76,7 @@ test('isVisionModelName identifies vision-capable model families accurately', ()
   assert.equal(isVisionModelName('llama4:scout'), true);
   assert.equal(isVisionModelName('mistral-small3.1:24b'), true);
   assert.equal(isVisionModelName('qwen2.5-coder:32b'), false);
+  assert.equal(isVisionModelName('qwen3:8b'), false);
   assert.equal(isVisionModelName('deepseek-r1:14b'), false);
   assert.equal(isVisionModelName('llama3.3:70b'), false);
 });
