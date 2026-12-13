@@ -85,7 +85,7 @@ export interface UploadedAttachment {
   name: string;
   size: number;
   mimeType: string;
-  kind: 'text' | 'image';
+  kind: 'text' | 'image' | 'file';
   documentType?: 'pdf' | 'docx';
   pageCount?: number;
   wordCount?: number;
@@ -93,6 +93,10 @@ export interface UploadedAttachment {
   dataUrl?: string;
   base64?: string;
   lineCount?: number;
+  workspacePath?: string;
+  caption?: string;
+  source?: 'user' | 'model';
+  language?: string;
 }
 
 export interface GenerationStats {

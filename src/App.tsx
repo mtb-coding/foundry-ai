@@ -73,6 +73,7 @@ import {
   shouldApplyInlineWorkspaceMutation,
 } from './utils/harnessParser';
 import { normalizeFilePath } from './utils/workspaceTree';
+import { mergeMessageAttachments } from './utils/chatAttachments';
 import {
   checkProviderHealth,
   extractMemoriesWithModel,
@@ -3639,6 +3640,16 @@ export default function App() {
             autoVerifyCommand: settings.autoVerifyCommand,
             deepResearchMode: effectiveDeepResearchMode,
             signal: controller.signal,
+            onAttachFile: (att) => {
+              updateActiveSession((sess) => ({
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, attachments: mergeMessageAttachments(m.attachments, att) }
+                    : m
+                ),
+              }));
+            },
             onChunk: (accumulated, stats, steps, demoRounds, thinkingMeta) => {
               updateActiveSession((sess) => ({
                 ...sess,
@@ -3675,6 +3686,9 @@ export default function App() {
                     stats: result.stats,
                     agentSteps: result.steps,
                     ...(result.rounds ? { agentRounds: result.rounds } : {}),
+                    ...(result.attachments && result.attachments.length > 0
+                      ? { attachments: result.attachments }
+                      : {}),
                     isThinking: false,
                   }
                 : m
@@ -3788,6 +3802,16 @@ export default function App() {
             onDeleteFile: (path) => {
               handleDeleteFile(path);
             },
+            onAttachFile: (att) => {
+              updateActiveSession((sess) => ({
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, attachments: mergeMessageAttachments(m.attachments, att) }
+                    : m
+                ),
+              }));
+            },
             semanticSearch: activeEmbeddingModel
               ? (q, k) =>
                   runSemanticQuery(
@@ -3884,6 +3908,9 @@ export default function App() {
                     agentRounds: result.rounds,
                     thinking: result.thinking,
                     isThinking: false,
+                    ...(result.attachments && result.attachments.length > 0
+                      ? { attachments: result.attachments }
+                      : {}),
                     interruption: result.interruption,
                   }
                 : m

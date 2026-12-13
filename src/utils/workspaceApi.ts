@@ -52,6 +52,34 @@ export async function deleteDiskFile(
   }
 }
 
+export interface ReadDiskFileResult {
+  ok: boolean;
+  name?: string;
+  path?: string;
+  mimeType?: string;
+  size?: number;
+  kind?: 'text' | 'image' | 'file';
+  textContent?: string;
+  base64?: string;
+  error?: string;
+}
+
+export async function readWorkspaceDiskFile(
+  directory: string,
+  path: string
+): Promise<ReadDiskFileResult> {
+  try {
+    const res = await fetch('/api/workspace/read-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({ directory, path }),
+    });
+    return await res.json();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Read failed' };
+  }
+}
+
 export async function execWorkspaceCommand(
   command: string,
   workspaceFiles: Record<string, WorkspaceFile>,

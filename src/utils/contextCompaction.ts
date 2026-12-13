@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../types/harness';
 import { estimateTokens } from './harnessParser';
+import { buildAssistantAttachmentsWireSummary } from './chatAttachments';
 
 export interface CompactionPlan {
   needsCompaction: boolean;
@@ -26,12 +27,16 @@ export function estimateConversationTokens(
         total += estimateTokens(q.text) + 8;
       }
     }
-    if (m.attachments) {
-      for (const att of m.attachments) {
-        if (att.kind === 'text' && att.textContent) {
-          total += estimateTokens(att.textContent) + 12;
-        } else if (att.kind === 'image') {
-          total += 512;
+    if (m.attachments && m.attachments.length > 0) {
+      if (m.role === 'assistant') {
+        total += estimateTokens(buildAssistantAttachmentsWireSummary(m.attachments)) + 4;
+      } else {
+        for (const att of m.attachments) {
+          if (att.kind === 'text' && att.textContent) {
+            total += estimateTokens(att.textContent) + 12;
+          } else if (att.kind === 'image') {
+            total += 512;
+          }
         }
       }
     }

@@ -767,6 +767,122 @@ async function startServer() {
     return { ok: true, dir: realDir };
   };
 
+  const MAX_ATTACH_DISK_FILE_BYTES = 10 * 1024 * 1024;
+  const DISK_MIME_BY_EXT: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.pdf': 'application/pdf',
+    '.zip': 'application/zip',
+    '.gz': 'application/gzip',
+    '.tar': 'application/x-tar',
+    '.csv': 'text/csv',
+    '.tsv': 'text/tab-separated-values',
+    '.json': 'application/json',
+    '.md': 'text/markdown',
+    '.txt': 'text/plain',
+    '.html': 'text/html',
+    '.css': 'text/css',
+    '.js': 'text/javascript',
+    '.ts': 'text/typescript',
+    '.tsx': 'text/typescript',
+    '.py': 'text/x-python',
+    '.svg': 'image/svg+xml',
+    '.xml': 'application/xml',
+    '.yaml': 'application/yaml',
+    '.yml': 'application/yaml',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  };
+  const RASTER_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+  app.post('/api/workspace/read-file', requireFoundryToken, (req, res) => {
+    const rawDir = String(req.body?.directory || '').trim();
+    const rawRelPath = String(req.body?.path || '').trim();
+    if (!rawDir || !rawRelPath) {
+      res.status(400).json({ ok: false, error: 'Both directory and path are required.' });
+      return;
+    }
+    const resolved = resolveSafeProjectDirectory(rawDir);
+    if (!resolved.ok) {
+      res.status(resolved.status).json({ ok: false, error: resolved.error });
+      return;
+    }
+    const normalizedRel = rawRelPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const candidate = path.resolve(resolved.dir, normalizedRel);
+    if (!candidate.startsWith(resolved.dir + path.sep)) {
+      res.status(403).json({ ok: false, error: 'Path escapes the linked workspace directory.' });
+      return;
+    }
+    try {
+      if (!fs.existsSync(candidate)) {
+        res.status(404).json({ ok: false, error: `File not found on disk: ${normalizedRel}` });
+        return;
+      }
+      const realTarget = fs.realpathSync(candidate);
+      if (!realTarget.startsWith(resolved.dir + path.sep)) {
+        res.status(403).json({ ok: false, error: 'Symlink target escapes the linked workspace directory.' });
+        return;
+      }
+      const stat = fs.statSync(realTarget);
+      if (!stat.isFile()) {
+        res.status(400).json({ ok: false, error: `Path is not a regular file: ${normalizedRel}` });
+        return;
+      }
+      if (stat.size > MAX_ATTACH_DISK_FILE_BYTES) {
+        res.status(413).json({
+          ok: false,
+          error: `File exceeds the 10 MB attachment limit (${(stat.size / (1024 * 1024)).toFixed(1)} MB).`,
+        });
+        return;
+      }
+      const buf = fs.readFileSync(realTarget);
+      const ext = path.extname(realTarget).toLowerCase();
+      const name = path.basename(realTarget);
+      const mimeType = DISK_MIME_BY_EXT[ext] || (BINARY_EXTS.has(ext) ? 'application/octet-stream' : 'text/plain');
+      const isRaster = RASTER_IMAGE_EXTS.has(ext);
+      const hasNullByte = !isRaster && !BINARY_EXTS.has(ext) && buf.subarray(0, 8192).includes(0);
+      if (isRaster) {
+        const base64 = buf.toString('base64');
+        res.json({
+          ok: true,
+          name,
+          path: normalizedRel,
+          mimeType,
+          size: stat.size,
+          kind: 'image',
+          base64,
+        });
+        return;
+      }
+      if (BINARY_EXTS.has(ext) || hasNullByte) {
+        res.json({
+          ok: true,
+          name,
+          path: normalizedRel,
+          mimeType: BINARY_EXTS.has(ext) ? mimeType : 'application/octet-stream',
+          size: stat.size,
+          kind: 'file',
+          base64: buf.toString('base64'),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        name,
+        path: normalizedRel,
+        mimeType,
+        size: stat.size,
+        kind: 'text',
+        textContent: buf.toString('utf-8'),
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to read file' });
+    }
+  });
+
   const DISK_REPO_RULE_FILES = [
     'FOUNDRY.md',
     'AGENTS.md',

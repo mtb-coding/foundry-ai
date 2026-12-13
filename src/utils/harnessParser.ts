@@ -697,6 +697,7 @@ export function buildHarnessSystemPrompt(
 
   const toolNames = [
     'get_current_time',
+    'attach_file',
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
     ...(subAgentsEnabled ? ['spawn_subagents'] : []),
@@ -761,7 +762,8 @@ export function buildHarnessSystemPrompt(
             : !workspaceAccessDisabled && workspaceReadOnly
             ? '\n- Workspace is READ-ONLY: do not write, patch, or delete files, or run commands.'
             : ''
-        }${
+        }
+- Use attach_file to attach downloadable files in chat (path, artifact_id, or name + content).${
           subAgentsEnabled
             ? '\n- Use spawn_subagents (1-3 parallel subtasks) to keep parent context lean.'
             : ''

@@ -18,8 +18,17 @@ import type {
   StreamInterruption,
   SubAgentRunSummary,
   ToolApprovalRule,
+  UploadedAttachment,
   WorkspaceFile,
 } from '../types/harness';
+import {
+  createModelBinaryAttachment,
+  createModelTextAttachment,
+  formatAttachmentSize,
+  mergeMessageAttachments,
+  sanitizeAttachmentFilename,
+} from './chatAttachments';
+import { readWorkspaceDiskFile, type ReadDiskFileResult } from './workspaceApi';
 import { evaluateApprovalRules, extractApprovalTarget } from './approvalRules';
 import { resolveDeepResearchMaxSteps } from './deepResearch';
 import {
@@ -264,13 +273,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'patch_file',
-      description: 'Surgically replace an exact snippet in a workspace file.',
+      description: 'Replace exact snippet in workspace file.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative path' },
-          search: { type: 'string', description: 'Exact lines to match' },
-          replace: { type: 'string', description: 'Replacement lines ("" deletes)' },
+          path: { type: 'string', description: 'Path' },
+          search: { type: 'string', description: 'Exact lines' },
+          replace: { type: 'string', description: 'Replacement' },
         },
         required: ['path', 'search', 'replace'],
       },
@@ -280,14 +289,14 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'patch_artifact',
-      description: 'Replace an exact snippet in a session artifact (new version).',
+      description: 'Replace exact snippet in session artifact.',
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'Artifact id or title' },
-          search: { type: 'string', description: 'Exact lines to match' },
-          replace: { type: 'string', description: 'Replacement lines ("" deletes)' },
-          title: { type: 'string', description: 'Optional new title' },
+          id: { type: 'string', description: 'Artifact id/title' },
+          search: { type: 'string', description: 'Exact lines' },
+          replace: { type: 'string', description: 'Replacement' },
+          title: { type: 'string', description: 'New title' },
         },
         required: ['id', 'search', 'replace'],
       },
@@ -297,11 +306,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'delete_file',
-      description: 'Delete a single file inside the workspace.',
+      description: 'Delete a workspace file.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Workspace-relative path' },
+          path: { type: 'string', description: 'Path' },
         },
         required: ['path'],
       },
@@ -310,13 +319,32 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function',
     function: {
-      name: 'run_command',
-      description: 'Run a shell command in the workspace directory.',
+      name: 'attach_file',
+      description: 'Attach file in chat (path, artifact_id, or name+content).',
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'Shell command' },
-          timeout_sec: { type: 'number', description: 'Timeout in seconds (1-120, default 30)' },
+          path: { type: 'string', description: 'Path' },
+          name: { type: 'string', description: 'Name' },
+          content: { type: 'string', description: 'Text' },
+          artifact_id: { type: 'string', description: 'Artifact ID' },
+          mime_type: { type: 'string', description: 'MIME' },
+          caption: { type: 'string', description: 'Caption' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_command',
+      description: 'Run a shell command in workspace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'Command' },
+          timeout_sec: { type: 'number', description: 'Timeout 1-120s' },
         },
         required: ['command'],
       },
@@ -406,11 +434,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_read',
-      description: 'Read persistent memories, optionally filtered.',
+      description: 'Read memories.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Keyword filter' },
+          query: { type: 'string', description: 'Filter' },
         },
       },
     },
@@ -419,16 +447,16 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_write',
-      description: 'Proactively save an atomic durable preference or fact.',
+      description: 'Save durable preference or fact.',
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: 'Short title' },
-          content: { type: 'string', description: 'Single-topic fact' },
+          title: { type: 'string', description: 'Title' },
+          content: { type: 'string', description: 'Fact' },
           scope: {
             type: 'string',
             enum: ['global', 'session'],
-            description: '"global" or "session"',
+            description: 'Scope',
           },
         },
         required: ['title', 'content'],
@@ -439,11 +467,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'memory_delete',
-      description: 'Delete a persistent memory by id or title.',
+      description: 'Delete memory by id/title.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Memory id or title' },
+          target: { type: 'string', description: 'ID/title' },
         },
         required: ['target'],
       },
@@ -453,21 +481,21 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'web_search',
-      description: 'Search the public web or news.',
+      description: 'Search web or news.',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string', description: 'Query' },
-          max_results: { type: 'number', description: '1-10 (default 6)' },
+          max_results: { type: 'number', description: '1-10 (def 6)' },
           topic: {
             type: 'string',
             enum: ['general', 'news'],
-            description: '"general" or "news"',
+            description: 'Topic',
           },
           recency: {
             type: 'string',
             enum: ['day', 'week', 'month', 'year'],
-            description: 'Recency filter',
+            description: 'Recency',
           },
         },
         required: ['query'],
@@ -478,12 +506,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'fetch_url',
-      description: 'Fetch a public http(s) URL as Markdown + image URLs.',
+      description: 'Fetch public URL as Markdown + images.',
       parameters: {
         type: 'object',
         properties: {
-          url: { type: 'string', description: 'http(s) URL' },
-          max_chars: { type: 'number', description: 'Max chars (default 12000, max 30000)' },
+          url: { type: 'string', description: 'URL' },
+          max_chars: { type: 'number', description: 'Max chars (def 12000)' },
         },
         required: ['url'],
       },
@@ -493,12 +521,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'search_images',
-      description: 'Search public web images (URLs, sizes, attribution).',
+      description: 'Search public web images.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Image query' },
-          max_results: { type: 'number', description: '1-10 (default 6)' },
+          query: { type: 'string', description: 'Query' },
+          max_results: { type: 'number', description: '1-10 (def 6)' },
         },
         required: ['query'],
       },
@@ -508,11 +536,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_image',
-      description: 'Visually inspect an image URL or upload ("attachment:1" or "*").',
+      description: 'Inspect image URL or upload.',
       parameters: {
         type: 'object',
         properties: {
-          source: { type: 'string', description: 'URL, filename, "attachment:N", or "*"' },
+          source: { type: 'string', description: 'URL, name, "attachment:N", "*"' },
         },
         required: ['source'],
       },
@@ -522,12 +550,12 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'compact_context',
-      description: 'Summarize older turns to free context space.',
+      description: 'Summarize older turns.',
       parameters: {
         type: 'object',
         properties: {
-          keep_recent: { type: 'number', description: 'Recent msgs to keep, 2-12 (default 4)' },
-          focus: { type: 'string', description: 'Details to preserve' },
+          keep_recent: { type: 'number', description: 'Keep 2-12 (def 4)' },
+          focus: { type: 'string', description: 'Focus' },
         },
       },
     },
@@ -544,24 +572,24 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_create',
-      description: 'Create a recurring Routine.',
+      description: 'Create Routine.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'Name' },
           prompt: { type: 'string', description: 'Prompt' },
           cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Cadence' },
-          hour: { type: 'number', description: '0-23 (def 9)' },
-          minute: { type: 'number', description: '0-59 (def 0)' },
-          day_of_week: { type: 'string', description: '0-6 or weekday' },
+          hour: { type: 'number', description: '0-23' },
+          minute: { type: 'number', description: '0-59' },
+          day_of_week: { type: 'string', description: '0-6/day' },
           model: { type: 'string', description: 'Model' },
-          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Offline policy' },
+          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Policy' },
           workspace_scope: {
             type: 'string',
             enum: ['none', 'session', 'all_readonly'],
-            description: 'Workspace scope',
+            description: 'Scope',
           },
-          workspace_session_id: { type: 'string', description: 'Session ID/title' },
+          workspace_session_id: { type: 'string', description: 'Session' },
           enabled: { type: 'boolean', description: 'Active' },
         },
         required: ['name', 'prompt', 'cadence'],
@@ -572,25 +600,25 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_update',
-      description: 'Edit or pause/resume a Routine.',
+      description: 'Edit/toggle Routine.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'ID or name' },
+          target: { type: 'string', description: 'ID/name' },
           name: { type: 'string', description: 'Name' },
           prompt: { type: 'string', description: 'Prompt' },
           cadence: { type: 'string', enum: ['hourly', 'daily', 'weekly'], description: 'Cadence' },
           hour: { type: 'number', description: '0-23' },
           minute: { type: 'number', description: '0-59' },
-          day_of_week: { type: 'string', description: '0-6 or weekday' },
-          model: { type: 'string', description: 'Model ("" resets)' },
-          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Offline policy' },
+          day_of_week: { type: 'string', description: '0-6/day' },
+          model: { type: 'string', description: 'Model' },
+          offline_policy: { type: 'string', enum: ['queue', 'skip'], description: 'Policy' },
           workspace_scope: {
             type: 'string',
             enum: ['none', 'session', 'all_readonly'],
-            description: 'Workspace scope',
+            description: 'Scope',
           },
-          workspace_session_id: { type: 'string', description: 'Session ID/title' },
+          workspace_session_id: { type: 'string', description: 'Session' },
           enabled: { type: 'boolean', description: 'Active' },
         },
         required: ['target'],
@@ -601,11 +629,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'routine_delete',
-      description: 'Delete a Routine by ID or name.',
+      description: 'Delete Routine.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'ID or name' },
+          target: { type: 'string', description: 'ID/name' },
         },
         required: ['target'],
       },
@@ -615,7 +643,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_skill',
-      description: 'Load skill instructions (or "*" to list).',
+      description: 'Load skill ("*" lists).',
       parameters: {
         type: 'object',
         properties: {
@@ -628,16 +656,16 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_skill',
-      description: 'Create or edit a reusable skill.',
+      description: 'Create/edit skill.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Existing slug/name/ID' },
+          target: { type: 'string', description: 'Slug/name/ID' },
           name: { type: 'string', description: 'Name' },
-          slug: { type: 'string', description: 'Kebab-case /slug' },
+          slug: { type: 'string', description: 'Slug' },
           description: { type: 'string', description: 'When to apply' },
-          instructions: { type: 'string', description: 'Markdown instructions' },
-          always_active: { type: 'boolean', description: 'Always inject' },
+          instructions: { type: 'string', description: 'Instructions' },
+          always_active: { type: 'boolean', description: 'Always on' },
           enabled: { type: 'boolean', description: 'Enabled' },
         },
         required: [],
@@ -648,11 +676,11 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'delete_skill',
-      description: 'Delete a Foundry Skill by slug, name, or ID.',
+      description: 'Delete skill.',
       parameters: {
         type: 'object',
         properties: {
-          target: { type: 'string', description: 'Skill slug, name, or ID' },
+          target: { type: 'string', description: 'Slug/name/ID' },
         },
         required: ['target'],
       },
@@ -1905,6 +1933,8 @@ export interface ToolExecutionContext {
   requestCommandApproval?: (command: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string) => Promise<boolean>;
   onDeleteFile?: (path: string) => void | Promise<void>;
+  onAttachFile?: (attachment: UploadedAttachment) => void;
+  readDiskFile?: (directory: string, path: string) => Promise<ReadDiskFileResult>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: {
     read: (query?: string) => MemoryEntry[] | Promise<MemoryEntry[]>;
@@ -1996,6 +2026,7 @@ export async function executeWorkspaceTool(
   status: AgentToolStep['status'];
   output: string;
   images?: InspectedImagePayload[];
+  attachment?: UploadedAttachment;
 }> {
   try {
     if (name === 'get_current_time') {
@@ -2003,6 +2034,165 @@ export async function executeWorkspaceTool(
       return {
         status: 'completed',
         output: `Local date and time: ${formatSystemPromptDateTime(current)}\nISO 8601 (UTC): ${current.toISOString()}`,
+      };
+    }
+
+    if (name === 'attach_file') {
+      const rawPath = String(args.path || '').trim();
+      const explicitName = String(args.name || args.filename || '').trim();
+      const rawArtifactId = String(args.artifact_id || args.artifact || '').trim();
+      const explicitMime = typeof args.mime_type === 'string' && args.mime_type.trim()
+        ? args.mime_type.trim()
+        : typeof args.mimeType === 'string' && args.mimeType.trim()
+        ? args.mimeType.trim()
+        : undefined;
+      const caption = typeof args.caption === 'string' && args.caption.trim()
+        ? args.caption.trim()
+        : typeof args.description === 'string' && args.description.trim()
+        ? args.description.trim()
+        : undefined;
+      const hasInlineContent = typeof args.content === 'string';
+
+      if (hasInlineContent) {
+        const inlineContent = String(args.content ?? '');
+        const derivedName = explicitName || (rawPath ? rawPath.split('/').pop() || '' : '');
+        if (!derivedName) {
+          return {
+            status: 'error',
+            output: 'attach_file with inline content requires a "name" (e.g. "report.csv") or "path".',
+          };
+        }
+        const normalizedPath = rawPath ? normalizeFilePath(rawPath) : undefined;
+        const attachment = createModelTextAttachment({
+          name: sanitizeAttachmentFilename(derivedName),
+          content: inlineContent,
+          mimeType: explicitMime,
+          workspacePath:
+            normalizedPath && ctx.files[normalizedPath] ? normalizedPath : undefined,
+          caption,
+        });
+        ctx.onAttachFile?.(attachment);
+        return {
+          status: 'completed',
+          output: `Attached "${attachment.name}" in chat (${attachment.lineCount || 0} lines, ${formatAttachmentSize(attachment.size)}).`,
+          attachment,
+        };
+      }
+
+      if (rawArtifactId) {
+        if (ctx.workspaceAccessDisabled) {
+          return {
+            status: 'error',
+            output: 'Workspace/artifact access is disabled. Provide inline "content" and "name" to attach a file.',
+          };
+        }
+        const resolved = resolveArtifactVersionEntry(ctx.artifactVersions, rawArtifactId);
+        if (!resolved) {
+          return {
+            status: 'error',
+            output: `Artifact not found: "${rawArtifactId}".`,
+          };
+        }
+        const art = resolved.latest.artifact;
+        const extMap: Record<string, string> = {
+          react: 'tsx',
+          html: 'html',
+          svg: 'svg',
+          mermaid: 'mmd',
+          markdown: 'md',
+          document: art.language === 'latex' ? 'tex' : 'md',
+          code: art.language || 'txt',
+        };
+        const ext = extMap[art.type] || 'txt';
+        const fallbackName = `${resolved.id || 'artifact'}.${ext}`;
+        const attachment = createModelTextAttachment({
+          name: sanitizeAttachmentFilename(explicitName || fallbackName),
+          content: art.content,
+          mimeType: explicitMime,
+          caption: caption || art.title,
+          language: art.language,
+        });
+        ctx.onAttachFile?.(attachment);
+        return {
+          status: 'completed',
+          output: `Attached artifact "${art.title}" as "${attachment.name}" in chat (${attachment.lineCount || 0} lines, ${formatAttachmentSize(attachment.size)}).`,
+          attachment,
+        };
+      }
+
+      if (!rawPath) {
+        return {
+          status: 'error',
+          output: 'attach_file requires either "path" (existing file), "artifact_id", or inline "content" + "name".',
+        };
+      }
+
+      if (ctx.workspaceAccessDisabled) {
+        return {
+          status: 'error',
+          output: 'Workspace access is disabled. Provide inline "content" and "name" to attach a file directly.',
+        };
+      }
+
+      const normalizedPath = normalizeFilePath(rawPath);
+      const workspaceFile = ctx.files[normalizedPath];
+      if (workspaceFile) {
+        const attachment = createModelTextAttachment({
+          name: sanitizeAttachmentFilename(explicitName || normalizedPath.split('/').pop() || normalizedPath),
+          content: workspaceFile.content,
+          mimeType: explicitMime,
+          workspacePath: normalizedPath,
+          caption,
+          language: workspaceFile.language,
+        });
+        ctx.onAttachFile?.(attachment);
+        return {
+          status: 'completed',
+          output: `Attached workspace file "${normalizedPath}" as "${attachment.name}" in chat (${attachment.lineCount || 0} lines, ${formatAttachmentSize(attachment.size)}).`,
+          attachment,
+        };
+      }
+
+      if (ctx.diskRoot) {
+        const reader = ctx.readDiskFile || readWorkspaceDiskFile;
+        const diskRes = await reader(ctx.diskRoot, normalizedPath);
+        if (!diskRes.ok) {
+          return {
+            status: 'error',
+            output: `Could not attach "${normalizedPath}": ${diskRes.error || 'file not found on disk.'}`,
+          };
+        }
+        const finalName = sanitizeAttachmentFilename(
+          explicitName || diskRes.name || normalizedPath.split('/').pop() || 'attachment'
+        );
+        const attachment =
+          diskRes.kind === 'text' && diskRes.textContent !== undefined
+            ? createModelTextAttachment({
+                name: finalName,
+                content: diskRes.textContent,
+                mimeType: explicitMime || diskRes.mimeType,
+                workspacePath: normalizedPath,
+                caption,
+              })
+            : createModelBinaryAttachment({
+                name: finalName,
+                base64: diskRes.base64 || '',
+                mimeType: explicitMime || diskRes.mimeType,
+                size: diskRes.size,
+                workspacePath: normalizedPath,
+                caption,
+              });
+        ctx.onAttachFile?.(attachment);
+        return {
+          status: 'completed',
+          output: `Attached "${normalizedPath}" as "${attachment.name}" in chat (${formatAttachmentSize(attachment.size)}, ${attachment.mimeType}).`,
+          attachment,
+        };
+      }
+
+      return {
+        status: 'error',
+        output: `File not found in workspace: "${normalizedPath}". Create it first, or pass inline "content" and "name" to attach a file directly.`,
       };
     }
 
@@ -3318,6 +3508,8 @@ export async function runLiveOllamaAgentLoop(params: {
     meta?: { title?: string; lineStart?: number; matchType?: string }
   ) => void;
   onDeleteFile?: (path: string) => void | Promise<void>;
+  onAttachFile?: (attachment: UploadedAttachment) => void;
+  readDiskFile?: ToolExecutionContext['readDiskFile'];
   execCommand: ToolExecutionContext['execCommand'];
   requestPatchApproval?: (targetLabel: string, stepId: string) => Promise<boolean>;
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
@@ -3343,6 +3535,7 @@ export async function runLiveOllamaAgentLoop(params: {
     steps: AgentToolStep[];
     rounds: AgentRound[];
     stats: GenerationStats;
+    attachments?: UploadedAttachment[];
     interruption?: StreamInterruption;
     postTurnCachePrefix?: OllamaCachePrefix;
   }> {
@@ -3369,6 +3562,8 @@ export async function runLiveOllamaAgentLoop(params: {
     onWriteArtifact,
     onPatchArtifact,
     onDeleteFile,
+    onAttachFile,
+    readDiskFile,
     execCommand,
     requestPatchApproval,
     requestCommandApproval,
@@ -3471,6 +3666,7 @@ export async function runLiveOllamaAgentLoop(params: {
 
   const steps: AgentToolStep[] = [];
   const rounds: AgentRound[] = [];
+  let attachedFiles: UploadedAttachment[] = [];
   let finalText = '';
   let lastThinking = '';
   let lastStats: GenerationStats = {};
@@ -4741,6 +4937,11 @@ export async function runLiveOllamaAgentLoop(params: {
             onPatchArtifact?.(artId, patchedContent, meta);
           },
           onDeleteFile,
+          onAttachFile: (att) => {
+            attachedFiles = mergeMessageAttachments(attachedFiles, att);
+            onAttachFile?.(att);
+          },
+          readDiskFile: readDiskFile || readWorkspaceDiskFile,
           execCommand,
           signal,
           onCommandChunk:
@@ -4914,6 +5115,7 @@ export async function runLiveOllamaAgentLoop(params: {
     steps,
     rounds,
     stats: lastStats,
+    ...(attachedFiles.length > 0 ? { attachments: attachedFiles } : {}),
     interruption,
     postTurnCachePrefix,
   };

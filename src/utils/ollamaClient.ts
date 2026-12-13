@@ -22,6 +22,7 @@ import {
 import { isLikelyEmbeddingModel } from './embeddings';
 import { foundryAuthHeaders } from './foundryAuth';
 import { formatUserMessageWithQuotes } from './messageQuotes';
+import { buildAssistantAttachmentsWireSummary } from './chatAttachments';
 import { classifyOllamaDoneReason } from './streamInterruption';
 import {
   buildChatTitlePrompt,
@@ -743,18 +744,25 @@ function formatActiveChatMessagesToWire(
     const images: string[] = [];
 
     if (msg.attachments && msg.attachments.length > 0) {
-      const textAttachments = msg.attachments.filter(
-        (a) => a.kind === 'text' && a.textContent !== undefined
-      );
-      if (textAttachments.length > 0) {
-        const block = textAttachments
-          .map((a) => `<attached_file name="${a.name}">\n${a.textContent}\n</attached_file>`)
-          .join('\n\n');
-        content = `${content}\n\n${block}`;
-      }
-      for (const att of msg.attachments) {
-        if (att.kind === 'image' && att.base64) {
-          images.push(att.base64);
+      if (msg.role === 'assistant') {
+        const summary = buildAssistantAttachmentsWireSummary(msg.attachments);
+        if (summary) {
+          content = content ? `${content}\n\n${summary}` : summary;
+        }
+      } else {
+        const textAttachments = msg.attachments.filter(
+          (a) => a.kind === 'text' && a.textContent !== undefined
+        );
+        if (textAttachments.length > 0) {
+          const block = textAttachments
+            .map((a) => `<attached_file name="${a.name}">\n${a.textContent}\n</attached_file>`)
+            .join('\n\n');
+          content = `${content}\n\n${block}`;
+        }
+        for (const att of msg.attachments) {
+          if (att.kind === 'image' && att.base64) {
+            images.push(att.base64);
+          }
         }
       }
     }

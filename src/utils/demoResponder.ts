@@ -8,8 +8,14 @@ import type {
   RagChunkHit,
   Routine,
   SkillEntry,
+  UploadedAttachment,
   WorkspaceFile,
 } from '../types/harness';
+import {
+  createModelBinaryAttachment,
+  createModelTextAttachment,
+  mergeMessageAttachments,
+} from './chatAttachments';
 import { estimateTokens, isPythonLanguage, parseAssistantResponse, inferLanguageFromPath } from './harnessParser';
 import { extractInvokedSkills, findSkillByTarget } from './skillStore';
 import {
@@ -530,6 +536,7 @@ export async function streamDemoResponse(params: {
   autoVerifyCommand?: string;
   deepResearchMode?: boolean;
   signal: AbortSignal;
+  onAttachFile?: (attachment: UploadedAttachment) => void;
   onChunk: (
     accumulatedText: string,
     stats?: GenerationStats,
@@ -537,7 +544,13 @@ export async function streamDemoResponse(params: {
     rounds?: AgentRound[],
     thinkingMeta?: { thinking?: string; isThinking?: boolean }
   ) => void;
-}): Promise<{ text: string; stats: GenerationStats; steps: AgentToolStep[]; rounds?: AgentRound[] }> {
+}): Promise<{
+  text: string;
+  stats: GenerationStats;
+  steps: AgentToolStep[];
+  rounds?: AgentRound[];
+  attachments?: UploadedAttachment[];
+}> {
   const {
     messages,
     workspaceFiles,
@@ -552,6 +565,7 @@ export async function streamDemoResponse(params: {
     autoVerifyCommand = 'npm test',
     deepResearchMode = false,
     signal,
+    onAttachFile,
     onChunk,
   } = params;
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
@@ -560,6 +574,7 @@ export async function streamDemoResponse(params: {
 
   const steps: AgentToolStep[] = [];
   const rounds: AgentRound[] = [];
+  let attachedFiles: UploadedAttachment[] = [];
   let fullResponse = '';
 
   const invokedSkills = extractInvokedSkills(prompt, skills);
@@ -1211,6 +1226,250 @@ export interface KanbanTask {
       .join('\n');
     fullResponse = `Using semantic context retrieved via **${ragModel || 'embedding model'}**, here are the most relevant sections in your workspace:\n\n${refs}\n\nWhen connected to your local Ollama server, these exact code chunks are automatically injected into the model's context window so it answers accurately without guessing.`;
   } else if (
+    /\b(find something (?:useful|uesful)|multi[- ]step|audit\s+(?:the\s+)?(?:repo|codebase|workspace)|investigate|run\s+all\s+checks)\b/i.test(
+      lower
+    )
+  ) {
+    const multiRounds: Array<{
+      thinking: string;
+      note?: string;
+      steps: Array<{
+        name: string;
+        args: Record<string, unknown>;
+        output: string;
+        durationMs: number;
+      }>;
+    }> = [
+      {
+        thinking: 'Weighing whether to open the memory file.',
+        steps: [
+          {
+            name: 'memory_read',
+            args: { path: 'project-context.md' },
+            durationMs: 9,
+            output:
+              '- project: Foundry Local Harness (multi-file workspace, live artifacts, streaming tool loop)\n- open item: audio capture latency spikes on cold first render',
+          },
+          {
+            name: 'run_command',
+            args: { command: 'git status --short' },
+            durationMs: 38,
+            output: 'M src/components/ChatMessageCard.tsx\n?? src/utils/agentActivityTimeline.ts',
+          },
+          {
+            name: 'run_command',
+            args: { command: 'git log -n 5 --oneline' },
+            durationMs: 42,
+            output:
+              'a4f91e2 feat: allow model file attachments in chat\n8b31d0c fix: live tool progress counters for file writes\n5c02a14 feat: show website favicons in citations',
+          },
+        ],
+      },
+      {
+        thinking:
+          'Checking baseline test health before touching any code.\nI should run the unit test suite and inspect timing outliers rather than guessing.',
+        note: "Here's a quick status update after checking project memory and git history — running the test suite and profiler next to isolate the cold-start regression.",
+        steps: [
+          {
+            name: 'run_command',
+            args: { command: 'npm test' },
+            durationMs: 640,
+            output:
+              '# tests 359\n# pass 358\n# fail 1\nnot ok 214 - audio capture cold-start exceeds 120ms budget (measured 186ms)',
+          },
+          {
+            name: 'run_command',
+            args: { command: 'npx tsx scripts/profile-capture.ts --runs=5' },
+            durationMs: 410,
+            output:
+              'Run 1 (cold): 186.4ms\nRun 2 (warm): 3.2ms\nRun 3 (warm): 2.9ms\nRun 4 (warm): 3.1ms\nRun 5 (warm): 2.8ms',
+          },
+          {
+            name: 'search_code',
+            args: { query: 'createBufferSource' },
+            durationMs: 18,
+            output:
+              'src/audio/soundEngine.ts:44:  const source = ctx.createBufferSource();\nsrc/audio/soundEngine.ts:71:  const fallback = ctx.createBufferSource();',
+          },
+        ],
+      },
+      {
+        thinking:
+          'Judging whether the cold first render is a real problem\nChecking the first-render timing of the buffer capture.\nOn first capture, decoding the WAV buffer synchronously blocks the frame for ~180ms, whereas pre-warming lazily during idle drops Run 1 under 6ms.',
+        steps: [
+          {
+            name: 'read_file',
+            args: { path: 'src/audio/soundEngine.ts' },
+            durationMs: 11,
+            output:
+              'Read 96 lines from src/audio/soundEngine.ts (lines 1-96).\nKey hot path: decodeAudioData() is awaited inline inside playCaptureSound().',
+          },
+          {
+            name: 'run_command',
+            args: { command: 'node -e "console.log(process.version)"' },
+            durationMs: 24,
+            output: 'v22.14.0',
+          },
+          {
+            name: 'patch_file',
+            args: { path: 'src/audio/soundEngine.ts' },
+            durationMs: 16,
+            output:
+              'Patched src/audio/soundEngine.ts (+14 / -4 lines): lazily pre-warm decoded capture AudioBuffer on idle with cached promise fallback.',
+          },
+          {
+            name: 'auto_verify',
+            args: { command: 'npm test', attempt: 1, maxAttempts: 3 },
+            durationMs: 520,
+            output:
+              'Verification passed (exit code 0) — `npm test` [attempt 1/3]\n\nSTDOUT:\n# tests 359\n# pass 359\n# fail 0\ncold-start capture render: 4.1ms (budget 120ms)',
+          },
+        ],
+      },
+    ];
+
+    for (let rIdx = 0; rIdx < multiRounds.length; rIdx++) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const planned = multiRounds[rIdx];
+
+      // Stream thinking incrementally so live uncollapsed thinking is visible mid-stream
+      const words = planned.thinking.split(' ');
+      let accThink = '';
+      for (let w = 0; w < words.length; w += 4) {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        accThink = words.slice(0, w + 4).join(' ');
+        onChunk('', undefined, [...steps], [...rounds], {
+          thinking: accThink,
+          isThinking: true,
+        });
+        await new Promise((r) => setTimeout(r, 45));
+      }
+
+      const roundStepIds: string[] = [];
+      const roundObj: AgentRound = {
+        thinking: planned.thinking,
+        text: planned.note || '',
+        stepIds: roundStepIds,
+      };
+      rounds.push(roundObj);
+
+      for (let sIdx = 0; sIdx < planned.steps.length; sIdx++) {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const item = planned.steps[sIdx];
+        const stepId = `demo-multi-${rIdx}-${sIdx}-${Date.now()}`;
+        const step: AgentToolStep = {
+          id: stepId,
+          name: item.name,
+          arguments: item.args,
+          status: 'running',
+        };
+        steps.push(step);
+        roundStepIds.push(stepId);
+        onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+        await new Promise((r) => setTimeout(r, 80));
+        step.status = 'completed';
+        step.durationMs = item.durationMs;
+        step.output = item.output;
+        onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+      }
+    }
+
+    fullResponse = `I checked the project memory, ran the test suite, and fixed the cold-start capture sound regression in \`src/audio/soundEngine.ts\`.
+
+### What I found & fixed
+- **Root cause:** \`playCaptureSound()\` awaited \`decodeAudioData()\` on the first playback, causing a **186.4ms** spike on the cold first render (exceeding the 120ms budget).
+- **Fix:** Added a cached idle pre-warm promise for the capture buffer so the first capture plays in **4.1ms**.
+- **Verification:** Re-ran \`npm test\` — all **359/359** checks pass.`;
+  } else if (
+    /\battach(?:ed|ing)?\b.*\b(file|files|csv|json|markdown|md|report|config|image|png|txt|workspace|in chat)\b|\b(share|send|export)\b.*\bas (?:a )?(?:file|attachment|csv|json)\b/i.test(
+      lower
+    )
+  ) {
+    const csvContent = [
+      'service,p50_ms,p95_ms,error_rate,status',
+      'gateway-api,14.2,41.8,0.02%,healthy',
+      'inference-worker,38.6,112.4,0.00%,healthy',
+      'embedding-index,9.1,24.3,0.01%,healthy',
+      'artifact-sandbox,21.5,58.0,0.00%,healthy',
+    ].join('\n');
+
+    const csvAttachment = createModelTextAttachment({
+      id: 'demo-att-release-metrics',
+      name: 'release-metrics.csv',
+      content: csvContent,
+      mimeType: 'text/csv',
+      caption: 'Latency and error-rate snapshot across local services',
+    });
+
+    const firstWorkspacePath = Object.keys(workspaceFiles)[0];
+    const secondAttachment = firstWorkspacePath
+      ? createModelTextAttachment({
+          id: 'demo-att-workspace-file',
+          name: firstWorkspacePath.split('/').pop() || firstWorkspacePath,
+          content: workspaceFiles[firstWorkspacePath].content,
+          workspacePath: firstWorkspacePath,
+          language: workspaceFiles[firstWorkspacePath].language,
+          caption: `Attached from workspace (${firstWorkspacePath})`,
+        })
+      : createModelTextAttachment({
+          id: 'demo-att-config',
+          name: 'foundry-export.json',
+          content: JSON.stringify(
+            {
+              project: 'foundry-local',
+              exportedAt: '2026-12-13T08:30:00Z',
+              checks: { lint: 'pass', unitTests: 345, status: 'ready' },
+            },
+            null,
+            2
+          ),
+          mimeType: 'application/json',
+          caption: 'Structured JSON summary ready for download',
+        });
+
+    const toAttach: UploadedAttachment[] = [csvAttachment, secondAttachment];
+
+    if (/\b(image|png|chart|screenshot|photo)\b/i.test(lower)) {
+      // Valid 1x1 PNG sample for deterministic preview/lightbox testing
+      const samplePngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      toAttach.push(
+        createModelBinaryAttachment({
+          id: 'demo-att-image',
+          name: 'telemetry-preview.png',
+          base64: samplePngBase64,
+          mimeType: 'image/png',
+          caption: 'Generated preview image',
+        })
+      );
+    }
+
+    for (let idx = 0; idx < toAttach.length; idx++) {
+      const att = toAttach[idx];
+      const step: AgentToolStep = {
+        id: `demo-attach-${idx + 1}`,
+        name: 'attach_file',
+        arguments: att.workspacePath
+          ? { path: att.workspacePath, caption: att.caption }
+          : { name: att.name, mime_type: att.mimeType, caption: att.caption },
+        status: 'running',
+      };
+      steps.push(step);
+      onChunk('', undefined, [...steps]);
+      await new Promise((r) => setTimeout(r, 90));
+      attachedFiles = mergeMessageAttachments(attachedFiles, att);
+      onAttachFile?.(att);
+      step.status = 'completed';
+      step.durationMs = 11 + idx * 4;
+      step.output = `Attached "${att.name}" in chat (${att.size} bytes).`;
+      onChunk('', undefined, [...steps]);
+    }
+
+    const fileListMd = toAttach
+      .map((a) => `- **\`${a.name}\`**${a.caption ? ` — ${a.caption}` : ''}`)
+      .join('\n');
+    fullResponse = `I've attached the requested files directly to this reply so you can preview, copy, or download them right from chat:\n\n${fileListMd}`;
+  } else if (
     /\b(latex|tex|pdf|paper|docx|word doc|printable|document|proposal|report|resume|invoice|memo)\b/i.test(
       lower
     )
@@ -1465,5 +1724,6 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
     stats,
     steps,
     ...(rounds.length > 0 ? { rounds } : {}),
+    ...(attachedFiles.length > 0 ? { attachments: attachedFiles } : {}),
   };
 }

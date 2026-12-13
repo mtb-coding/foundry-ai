@@ -1,6 +1,7 @@
 import type { AgentToolStep, ChatMessage } from '../types/harness';
 import { estimateTokens } from './harnessParser';
 import { sliceActiveMessagesForModel } from './contextCompaction';
+import { buildAssistantAttachmentsWireSummary } from './chatAttachments';
 
 export interface ContextBudgetCategories {
   system: number;
@@ -52,11 +53,15 @@ function estimateSingleMessageDeltaTokens(msg: ChatMessage): number {
     }
   }
   if (msg.attachments && msg.attachments.length > 0) {
-    for (const att of msg.attachments) {
-      if (att.kind === 'text' && att.textContent) {
-        tokens += estimateTokens(att.textContent) + 12;
-      } else if (att.kind === 'image') {
-        tokens += 512;
+    if (msg.role === 'assistant') {
+      tokens += estimateTokens(buildAssistantAttachmentsWireSummary(msg.attachments)) + 4;
+    } else {
+      for (const att of msg.attachments) {
+        if (att.kind === 'text' && att.textContent) {
+          tokens += estimateTokens(att.textContent) + 12;
+        } else if (att.kind === 'image') {
+          tokens += 512;
+        }
       }
     }
   }
@@ -120,11 +125,15 @@ export function computeContextBudget(input: ContextBudgetInput): ContextBudgetSn
       }
     }
     if (msg.attachments && msg.attachments.length > 0) {
-      for (const att of msg.attachments) {
-        if (att.kind === 'text' && att.textContent) {
-          attachmentsTokens += estimateTokens(att.textContent) + 12;
-        } else if (att.kind === 'image') {
-          attachmentsTokens += 512;
+      if (msg.role === 'assistant') {
+        attachmentsTokens += estimateTokens(buildAssistantAttachmentsWireSummary(msg.attachments)) + 4;
+      } else {
+        for (const att of msg.attachments) {
+          if (att.kind === 'text' && att.textContent) {
+            attachmentsTokens += estimateTokens(att.textContent) + 12;
+          } else if (att.kind === 'image') {
+            attachmentsTokens += 512;
+          }
         }
       }
     }
