@@ -148,15 +148,15 @@ test('buildAgentActivityTimeline deduplicates completed liveThinking matching la
   assert.equal(thinkingItems.length, 1);
 });
 
-test('summarizeAgentActivityHeader aggregates multi-step turns into natural Claude-style phrases', () => {
+test('summarizeAgentActivityHeader aggregates multi-step turns into natural phrases and sums duration', () => {
   const steps: AgentToolStep[] = [
-    { id: 'm1', name: 'memory_read', arguments: { path: 'project.md' }, status: 'completed' },
-    { id: 'c1', name: 'run_command', arguments: { command: 'git status' }, status: 'completed' },
-    { id: 'c2', name: 'run_command', arguments: { command: 'npm test' }, status: 'completed' },
-    { id: 'c3', name: 'run_command', arguments: { command: 'npm run lint' }, status: 'completed' },
-    { id: 'a1', name: 'attach_file', arguments: { name: 'diff.patch' }, status: 'completed' },
-    { id: 'a2', name: 'attach_file', arguments: { name: 'report.md' }, status: 'completed' },
-    { id: 'v1', name: 'auto_verify', arguments: { command: 'npm test' }, status: 'completed' },
+    { id: 'm1', name: 'memory_read', arguments: { path: 'project.md' }, status: 'completed', durationMs: 10 },
+    { id: 'c1', name: 'run_command', arguments: { command: 'git status' }, status: 'completed', durationMs: 40 },
+    { id: 'c2', name: 'run_command', arguments: { command: 'npm test' }, status: 'completed', durationMs: 320 },
+    { id: 'c3', name: 'run_command', arguments: { command: 'npm run lint' }, status: 'completed', durationMs: 180 },
+    { id: 'a1', name: 'attach_file', arguments: { name: 'diff.patch' }, status: 'completed', durationMs: 15 },
+    { id: 'a2', name: 'attach_file', arguments: { name: 'report.md' }, status: 'completed', durationMs: 12 },
+    { id: 'v1', name: 'auto_verify', arguments: { command: 'npm test' }, status: 'completed', durationMs: 423 },
   ];
 
   const entries = buildAgentActivityTimeline({ steps, isStreaming: false });
@@ -165,6 +165,7 @@ test('summarizeAgentActivityHeader aggregates multi-step turns into natural Clau
   assert.equal(header.title, 'Ran 3 commands, read memory, shared files');
   assert.equal(header.isActive, false);
   assert.equal(header.stepCount, 7);
+  assert.equal(header.totalDurationMs, 1000);
   assert.equal(header.verifyStatus, 'passed');
 });
 

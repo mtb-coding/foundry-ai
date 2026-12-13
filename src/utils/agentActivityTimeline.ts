@@ -63,6 +63,7 @@ export interface AgentActivityHeaderSummary {
   title: string;
   isActive: boolean;
   stepCount: number;
+  totalDurationMs: number;
   verifyStatus: 'passed' | 'failed' | 'running' | null;
   subAgentCount: number;
   hasPendingApproval: boolean;
@@ -1023,6 +1024,11 @@ export function summarizeAgentActivityHeader(
     0
   );
 
+  const totalDurationMs = meaningfulSteps.reduce(
+    (acc, e) => acc + (typeof e.step.durationMs === 'number' ? e.step.durationMs : 0),
+    0
+  );
+
   const isActive =
     Boolean(isStreaming) ||
     Boolean(isThinkingNow) ||
@@ -1070,6 +1076,7 @@ export function summarizeAgentActivityHeader(
     title,
     isActive,
     stepCount: meaningfulSteps.length,
+    totalDurationMs,
     verifyStatus,
     subAgentCount,
     hasPendingApproval,
