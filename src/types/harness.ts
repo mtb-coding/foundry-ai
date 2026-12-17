@@ -284,6 +284,20 @@ export interface ArtifactVersion {
   source?: 'model' | 'edit' | 'restore';
 }
 
+export type ThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high';
+
+export type ThinkingCapabilityMode = 'none' | 'toggle' | 'levels';
+
+export interface ModelThinkingCapability {
+  mode: ThinkingCapabilityMode;
+  /** Exact ordered effort levels accepted by this model (empty when mode !== 'levels'). */
+  levels: ThinkingEffort[];
+  /** Sensible default effort level for this model. */
+  defaultLevel: ThinkingEffort;
+  /** Whether thinking can be turned completely off on this model. */
+  canDisable: boolean;
+}
+
 export interface OllamaModelInfo {
   name: string;
   sizeBytes: number;
@@ -294,6 +308,7 @@ export interface OllamaModelInfo {
   isVision?: boolean;
   isReasoning?: boolean;
   supportsThinking?: boolean;
+  thinkingCapability?: ModelThinkingCapability;
   isEmbedding?: boolean;
   contextLength?: number;
   provider?: LlmProviderKind;
@@ -499,6 +514,8 @@ export interface InferenceSettings {
   memoryEnabled: boolean;
   webToolsEnabled: boolean;
   thinkEnabled: boolean;
+  /** Selected thinking effort level for models that support multiple thinking levels. */
+  thinkingLevel?: ThinkingEffort;
   maxThinkingTokens: number;
   /** Show a browser tab ready badge when an agent turn completes while the tab is hidden. */
   notifyOnComplete?: boolean;

@@ -28,6 +28,7 @@ interface DeepResearchPanelProps {
   rounds?: AgentRound[];
   steps: AgentToolStep[];
   liveThinking?: string;
+  liveContent?: string;
   isThinkingNow?: boolean;
   isStreaming: boolean;
   hasFinalContent: boolean;
@@ -129,6 +130,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
   rounds,
   steps,
   liveThinking,
+  liveContent,
   isThinkingNow,
   isStreaming,
   hasFinalContent,
@@ -150,11 +152,12 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
         rounds,
         steps,
         liveThinking,
+        liveContent,
         isThinkingNow,
         isStreaming,
         hasFinalContent,
       }),
-    [rounds, steps, liveThinking, isThinkingNow, isStreaming, hasFinalContent]
+    [rounds, steps, liveThinking, liveContent, isThinkingNow, isStreaming, hasFinalContent]
   );
 
   // Live elapsed timer while streaming

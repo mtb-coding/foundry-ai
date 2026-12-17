@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isNearScrollBottom,
+  computeScrollFollowState,
   findInChatMatches,
   loadDraftMap,
   saveDraftForSession,
@@ -23,6 +24,56 @@ test('isNearScrollBottom detects bottom vs scrolled up states', () => {
   assert.equal(isNearScrollBottom(920, 600, 1550, 96), true);
   assert.equal(isNearScrollBottom(950, 600, 1550, 96), true);
   assert.equal(isNearScrollBottom(500, 600, 1550, 96), false);
+});
+
+test('computeScrollFollowState detaches immediately on small upward scroll and only re-attaches at true bottom', () => {
+  // Small 30px upward scroll while streaming must immediately detach autoFollow
+  const detached = computeScrollFollowState({
+    scrollTop: 920,
+    prevScrollTop: 950,
+    clientHeight: 600,
+    scrollHeight: 1550,
+    wasAutoFollowing: true,
+    isProgrammaticScroll: false,
+  });
+  assert.equal(detached.autoFollow, false);
+  assert.equal(detached.showJumpButton, false);
+
+  // Continuing to scroll further up shows Jump button and stays detached
+  const furtherUp = computeScrollFollowState({
+    scrollTop: 700,
+    prevScrollTop: 920,
+    clientHeight: 600,
+    scrollHeight: 1550,
+    wasAutoFollowing: false,
+    isProgrammaticScroll: false,
+  });
+  assert.equal(furtherUp.autoFollow, false);
+  assert.equal(furtherUp.showJumpButton, true);
+
+  // Programmatic scroll events preserve autoFollow without overriding detachment
+  const prog = computeScrollFollowState({
+    scrollTop: 700,
+    prevScrollTop: 700,
+    clientHeight: 600,
+    scrollHeight: 1800,
+    wasAutoFollowing: false,
+    isProgrammaticScroll: true,
+  });
+  assert.equal(prog.autoFollow, false);
+  assert.equal(prog.showJumpButton, true);
+
+  // Scrolling back down to within 24px of bottom re-attaches cleanly
+  const reattached = computeScrollFollowState({
+    scrollTop: 1185,
+    prevScrollTop: 900,
+    clientHeight: 600,
+    scrollHeight: 1800,
+    wasAutoFollowing: false,
+    isProgrammaticScroll: false,
+  });
+  assert.equal(reattached.autoFollow, true);
+  assert.equal(reattached.showJumpButton, false);
 });
 
 test('findInChatMatches finds ordered case-insensitive matches with counts and snippets', () => {

@@ -3,6 +3,7 @@ import type {
   GenerationStats,
   InferenceSettings,
   MemoryEntry,
+  ModelThinkingCapability,
   OllamaModelInfo,
   RunningOllamaModel,
   StreamInterruption,
@@ -24,6 +25,12 @@ import { foundryAuthHeaders } from './foundryAuth';
 import { formatUserMessageWithQuotes } from './messageQuotes';
 import { buildAssistantAttachmentsWireSummary } from './chatAttachments';
 import { classifyOllamaDoneReason } from './streamInterruption';
+import {
+  hasMultiLevelThinkingTemplate,
+  resolveModelThinkingCapability,
+  resolveOllamaThinkParam,
+  type OllamaThinkWireValue,
+} from './thinkingLevels';
 import {
   buildChatTitlePrompt,
   buildFallbackChatTitle,
@@ -234,9 +241,7 @@ export function isVisionModelName(name: string): boolean {
 }
 
 export function isReasoningModelName(name: string): boolean {
-  return /\br1\b|deepseek-r1|deepseek-reasoner|qwq|thinking|reason|\bo1\b|\bo3\b|\bo4\b|o[134]-|gemini-4-|claude-3-7|claude-sonnet-4|claude-opus-4|grok-3-mini/.test(
-    name.toLowerCase()
-  );
+  return resolveModelThinkingCapability({ model: name }).mode !== 'none';
 }
 
 export interface ChatDeltaState {
@@ -253,6 +258,7 @@ export interface StreamThinkingMeta {
 }
 
 const thinkingSupportCache = new Map<string, boolean>();
+const thinkingCapabilityCache = new Map<string, ModelThinkingCapability>();
 const visionSupportCache = new Map<string, boolean>();
 
 function modelCapCacheKey(endpoint: string, transport: string, model: string): string {
@@ -261,6 +267,7 @@ function modelCapCacheKey(endpoint: string, transport: string, model: string): s
 
 export function clearThinkingSupportCache(): void {
   thinkingSupportCache.clear();
+  thinkingCapabilityCache.clear();
   visionSupportCache.clear();
 }
 
@@ -270,6 +277,14 @@ export function peekThinkingSupport(
   transport: string
 ): boolean | undefined {
   return thinkingSupportCache.get(modelCapCacheKey(endpoint, transport, model));
+}
+
+export function peekThinkingCapability(
+  model: string,
+  endpoint: string,
+  transport: string
+): ModelThinkingCapability | undefined {
+  return thinkingCapabilityCache.get(modelCapCacheKey(endpoint, transport, model));
 }
 
 export function peekVisionSupport(
@@ -321,12 +336,18 @@ export function supportsVisionFromShow(payload: unknown): boolean | null {
 
 export function thinkRequestValue(
   model: string,
-  settings: Pick<InferenceSettings, 'thinkEnabled' | 'endpoint' | 'transport'>
-): boolean | undefined {
-  const cached = peekThinkingSupport(model, settings.endpoint, settings.transport);
-  const supported = cached ?? isReasoningModelName(model);
-  if (!supported) return undefined;
-  return settings.thinkEnabled !== false;
+  settings: Pick<InferenceSettings, 'thinkEnabled' | 'endpoint' | 'transport'> &
+    Partial<Pick<InferenceSettings, 'thinkingLevel'>>
+): OllamaThinkWireValue {
+  const cachedCap = peekThinkingCapability(model, settings.endpoint, settings.transport);
+  const cachedBool = peekThinkingSupport(model, settings.endpoint, settings.transport);
+  const capability =
+    cachedCap ??
+    resolveModelThinkingCapability({
+      model,
+      showSupportsThinking: cachedBool ?? null,
+    });
+  return resolveOllamaThinkParam(capability, settings.thinkEnabled !== false, settings.thinkingLevel);
 }
 
 
@@ -382,19 +403,26 @@ export async function resolveModelCapabilities(params: {
   endpoint: string;
   transport: 'proxy' | 'direct';
   provider?: 'ollama' | 'cloud' | 'openai';
-}): Promise<{ thinking: boolean; vision: boolean }> {
+}): Promise<{ thinking: boolean; vision: boolean; thinkingCapability: ModelThinkingCapability }> {
   const { model, endpoint, transport, provider = 'ollama' } = params;
   if (provider === 'openai' || provider === 'cloud') {
+    const thinkingCapability = resolveModelThinkingCapability({ model });
     return {
-      thinking: isReasoningModelName(model),
+      thinking: thinkingCapability.mode !== 'none',
       vision: isVisionModelName(model),
+      thinkingCapability,
     };
   }
   const key = modelCapCacheKey(endpoint, transport, model);
   const cachedThinking = thinkingSupportCache.get(key);
+  const cachedCapability = thinkingCapabilityCache.get(key);
   const cachedVision = visionSupportCache.get(key);
-  if (cachedThinking !== undefined && cachedVision !== undefined) {
-    return { thinking: cachedThinking, vision: cachedVision };
+  if (cachedThinking !== undefined && cachedCapability !== undefined && cachedVision !== undefined) {
+    return {
+      thinking: cachedThinking,
+      vision: cachedVision,
+      thinkingCapability: cachedCapability,
+    };
   }
 
   const cleanEndpoint = getCleanEndpoint(endpoint);
@@ -414,24 +442,38 @@ export async function resolveModelCapabilities(params: {
     if (res.ok) {
       const data = await res.json();
       const thinkingFromShow = supportsThinkingFromShow(data);
+      const multiLevelFromTemplate = hasMultiLevelThinkingTemplate(data);
       const visionFromShow = supportsVisionFromShow(data);
-      const thinking = thinkingFromShow ?? isReasoningModelName(model);
+      const thinkingCapability = resolveModelThinkingCapability({
+        model,
+        showSupportsThinking: thinkingFromShow,
+        showHasMultiLevelTemplate: multiLevelFromTemplate,
+      });
+      const thinking = thinkingCapability.mode !== 'none';
       const vision = visionFromShow ?? isVisionModelName(model);
-      if (thinkingFromShow !== null) {
-        thinkingSupportCache.set(key, thinkingFromShow);
+      if (thinkingFromShow !== null || multiLevelFromTemplate) {
+        thinkingSupportCache.set(key, thinking);
+        thinkingCapabilityCache.set(key, thinkingCapability);
       }
       if (visionFromShow !== null) {
         visionSupportCache.set(key, visionFromShow);
       }
-      return { thinking, vision };
+      return { thinking, vision, thinkingCapability };
     }
   } catch {
     // Fall back to model-name heuristics when /api/show is unavailable.
   }
 
+  const fallbackCapability =
+    cachedCapability ??
+    resolveModelThinkingCapability({
+      model,
+      showSupportsThinking: cachedThinking ?? null,
+    });
   return {
-    thinking: cachedThinking ?? isReasoningModelName(model),
+    thinking: fallbackCapability.mode !== 'none',
     vision: cachedVision ?? isVisionModelName(model),
+    thinkingCapability: fallbackCapability,
   };
 }
 
@@ -879,7 +921,7 @@ export async function streamOllamaWireTurn(params: {
 
   const runPass = async (pass: {
     messages: OllamaWireMessage[];
-    think: boolean | undefined;
+    think: OllamaThinkWireValue;
     numPredict: number;
     budget: number | null;
   }): Promise<{ outcome: 'ok' | 'budget'; receivedDone: boolean; doneReason?: string }> => {
@@ -1115,8 +1157,10 @@ export async function streamOllamaWireTurn(params: {
   };
 
   const thinkValue = thinkRequestValue(model, settings);
-  const thinkingBudget =
-    thinkValue === true ? resolveThinkingBudget(settings.maxThinkingTokens, settings.maxTokens) : null;
+  const isThinkingRequested = thinkValue === true || typeof thinkValue === 'string';
+  const thinkingBudget = isThinkingRequested
+    ? resolveThinkingBudget(settings.maxThinkingTokens, settings.maxTokens)
+    : null;
 
   const first = await runPass({
     messages: wireMessages,
@@ -1130,7 +1174,8 @@ export async function streamOllamaWireTurn(params: {
     const reserved = Math.max(1, settings.maxTokens - estimateTokens(deltas.thinking));
     finalPass = await runPass({
       messages: buildThinkCutoffRetryMessages(wireMessages, deltas.thinking),
-      think: false,
+      // Multi-level models like gpt-oss do not accept `think: false`; fall back to lowest effort.
+      think: typeof thinkValue === 'string' ? 'low' : false,
       numPredict: reserved,
       budget: null,
     });

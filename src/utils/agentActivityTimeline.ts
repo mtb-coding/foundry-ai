@@ -1,4 +1,9 @@
-import type { AgentRound, AgentToolStep } from '../types/harness';
+import type {
+  AgentRound,
+  AgentToolStep,
+  AskUserQuestionItem,
+  ChatMessage,
+} from '../types/harness';
 import { parseAssistantResponse } from './harnessParser';
 
 export type ActivityStepCategory =
@@ -445,10 +450,50 @@ export function describeToolStep(step: AgentToolStep): {
 
     case 'ask_user': {
       const title = strArg('title');
+      const rawQuestions = Array.isArray(args.questions) ? args.questions : [];
+      const qCount = step.askUserQuestions?.length || rawQuestions.length;
+      const askLabel =
+        qCount === 1
+          ? 'Asked a question'
+          : qCount > 1
+          ? `Asked ${qCount} questions`
+          : 'Asked clarifying questions';
+
+      if (isAwaiting) {
+        return {
+          category: 'question',
+          label: askLabel,
+          detail: 'waiting for your response',
+          liveProgress,
+        };
+      }
+
+      if (isRejected) {
+        return {
+          category: 'question',
+          label: askLabel,
+          detail: 'skipped',
+          liveProgress,
+        };
+      }
+
+      const answeredCount = step.askUserAnswers
+        ? Object.values(step.askUserAnswers).filter((v) => typeof v === 'string' && v.trim().length > 0).length
+        : 0;
+
+      const detail =
+        answeredCount > 0
+          ? answeredCount === 1
+            ? 'received 1 answer'
+            : `received ${answeredCount} answers`
+          : step.askUserAnswers
+          ? 'skipped'
+          : title || 'received answers';
+
       return {
         category: 'question',
-        label: isAwaiting ? 'Waiting for clarification' : 'Clarified with user',
-        detail: title,
+        label: askLabel,
+        detail,
         liveProgress,
       };
     }
@@ -969,8 +1014,8 @@ function buildNaturalStepSummary(stepEntries: ActivityStepEntry[]): string {
   if (counts.verify > 0 && clauses.length === 0) {
     clauses.push('verified workspace');
   }
-  if (counts.question > 0 && clauses.length === 0) {
-    clauses.push('asked a question');
+  if (counts.question > 0 && clauses.length < 3) {
+    clauses.push(counts.question === 1 ? 'asked clarifying questions' : `asked ${counts.question} sets of questions`);
   }
   if (counts.other > 0 && clauses.length < 3) {
     clauses.push(counts.other === 1 ? 'ran a tool' : `ran ${counts.other} tools`);
@@ -1083,3 +1128,44 @@ export function summarizeAgentActivityHeader(
     hasPendingClarification,
   };
 }
+
+export interface ActiveClarificationPrompt {
+  stepId: string;
+  title?: string;
+  questions: AskUserQuestionItem[];
+}
+
+/**
+ * Finds the active awaiting `ask_user` clarification step on the currently
+ * streaming assistant message so the floating Clarification Dock can render
+ * cleanly above the composer instead of inside the tool trace box.
+ */
+export function findActiveClarificationStep(
+  messages: ChatMessage[],
+  isStreaming: boolean
+): ActiveClarificationPrompt | null {
+  if (!isStreaming || messages.length === 0) return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== 'assistant' || !msg.agentSteps || msg.agentSteps.length === 0) {
+      continue;
+    }
+    for (let j = msg.agentSteps.length - 1; j >= 0; j--) {
+      const step = msg.agentSteps[j];
+      if (
+        step.name === 'ask_user' &&
+        step.status === 'awaiting_approval' &&
+        step.askUserQuestions &&
+        step.askUserQuestions.length > 0
+      ) {
+        return {
+          stepId: step.id,
+          title: typeof step.arguments?.title === 'string' ? step.arguments.title : undefined,
+          questions: step.askUserQuestions,
+        };
+      }
+    }
+  }
+  return null;
+}
+

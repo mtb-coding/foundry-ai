@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildDeepResearchTimeline,
   extractDomain,
+  extractLatestStepTag,
   extractReasoningSummary,
+  extractStepTags,
   parseFetchUrlOutput,
   parseWebSearchOutput,
+  stripStepTags,
 } from './deepResearchTimeline';
+import { parseAssistantResponse } from './harnessParser';
 import type { AgentRound, AgentToolStep } from '../types/harness';
 
 test('extractDomain strips protocol and www cleanly', () => {
@@ -65,6 +69,115 @@ test('extractReasoningSummary pulls milestone heading and concise bullets', () =
   assert.equal(summary.heading, 'Clarifying benchmark methodology');
   assert.equal(summary.bullets.length, 2);
   assert.match(summary.bullets[0], /DuckDB uses columnar/);
+});
+
+test('extractStepTags and stripStepTags handle complete, markdown-wrapped, and streaming partial <step> tags', () => {
+  assert.deepEqual(
+    extractStepTags('<step>**Auditing Postgres WAL locks:**</step>\nChecking write amplification.'),
+    ['Auditing Postgres WAL locks']
+  );
+  assert.equal(
+    extractLatestStepTag('<step>First</step>\n<step>Comparing DuckDB scan throughput</step>'),
+    'Comparing DuckDB scan throughput'
+  );
+  assert.equal(
+    extractLatestStepTag('<step>Benchmarking NVMe cold starts', { allowPartial: true }),
+    'Benchmarking NVMe cold starts'
+  );
+  assert.equal(
+    stripStepTags('<step>Scoping query</step>\n\nActual findings here.'),
+    'Actual findings here.'
+  );
+  assert.equal(
+    stripStepTags('Intro line.\n<step>In progress', { stripIncomplete: true }),
+    'Intro line.'
+  );
+  assert.equal(
+    stripStepTags('Intro line.\n<ste', { stripIncomplete: true }),
+    'Intro line.'
+  );
+});
+
+test('buildDeepResearchTimeline prioritizes AI-generated <step> tags for rounds and final synthesis without leaking tags into bullets', () => {
+  const steps: AgentToolStep[] = [
+    {
+      id: 's1',
+      name: 'web_search',
+      arguments: { query: 'sqlite wal vs duckdb' },
+      status: 'completed',
+      durationMs: 300,
+      output: `1. **DuckDB Architecture**
+   URL: https://duckdb.org/docs/architecture
+   Vectorized engine.`,
+    },
+    {
+      id: 's2',
+      name: 'fetch_url',
+      arguments: { url: 'https://duckdb.org/docs/architecture' },
+      status: 'completed',
+      durationMs: 250,
+      output: `Fetched: https://duckdb.org/docs/architecture (DuckDB Architecture)
+
+DuckDB executes vectorized columnar queries directly in-process.`,
+    },
+  ];
+
+  const rounds: AgentRound[] = [
+    {
+      text: '<step>Mapping SQLite WAL vs DuckDB locks</step>',
+      thinking: '- Checking single-writer WAL vs columnar batching.',
+      stepIds: ['s1'],
+    },
+    {
+      text: '<step>Verifying DuckDB vectorized docs</step>',
+      thinking: '- Reading primary documentation directly.',
+      stepIds: ['s2'],
+    },
+  ];
+
+  const model = buildDeepResearchTimeline({
+    rounds,
+    steps,
+    liveContent: '<step>Synthesizing local analytics trade-offs</step>\n\n## Executive Summary\nBoth engines shine in different lanes.',
+    isStreaming: false,
+    hasFinalContent: true,
+  });
+
+  assert.deepEqual(
+    model.phases.map((p) => p.title),
+    [
+      'Mapping SQLite WAL vs DuckDB locks',
+      'Verifying DuckDB vectorized docs',
+      'Synthesizing local analytics trade-offs',
+    ]
+  );
+
+  const reasoningBullets = model.events
+    .filter((e) => e.kind === 'reasoning')
+    .flatMap((e) => e.bullets)
+    .join('\n');
+  assert.equal(reasoningBullets.includes('<step>'), false);
+  assert.equal(reasoningBullets.includes('</step>'), false);
+});
+
+test('parseAssistantResponse strips <step> tags from prose while preserving code blocks', () => {
+  const finalParsed = parseAssistantResponse(
+    `<step>Synthesizing final verdict</step>\n\n## Executive Summary\nSQLite excels at OLTP.\n\n\`\`\`xml\n<step>kept inside code</step>\n\`\`\``,
+    { isFinal: true }
+  );
+  const prose = finalParsed.segments
+    .filter((s) => s.kind === 'text')
+    .map((s) => s.text)
+    .join('\n');
+  assert.match(prose, /Executive Summary/);
+  assert.doesNotMatch(prose, /Synthesizing final verdict/);
+  assert.match(prose, /<step>kept inside code<\/step>/);
+
+  const streamingParsed = parseAssistantResponse(
+    `<step>Checking benchmarks`,
+    { isFinal: false }
+  );
+  assert.equal(streamingParsed.segments.length, 0);
 });
 
 test('buildDeepResearchTimeline builds multi-phase stepper, structured events, and deduplicated web pages', () => {

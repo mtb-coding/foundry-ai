@@ -47,6 +47,7 @@ interface MarkdownRendererProps {
   text: string;
   theme?: 'dark' | 'light';
   sources?: readonly MessageSource[];
+  compact?: boolean;
 }
 
 function MarkdownMath({
@@ -731,6 +732,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   text,
   theme = 'dark',
   sources,
+  compact = false,
 }) => {
   const resolvedSources = useMemo(
     () => extractIndexedSources(text, sources),
@@ -763,7 +765,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   }
 
   return (
-    <div className="space-y-3 text-[15px] leading-[1.72] text-zinc-700 dark:text-zinc-200">
+    <div
+      className={
+        compact
+          ? 'space-y-1.5 text-[12.5px] leading-[1.6] text-zinc-600 dark:text-zinc-400'
+          : 'space-y-3 text-[15px] leading-[1.72] text-zinc-700 dark:text-zinc-200'
+      }
+    >
       {blocks.map((block, idx) => {
         if (block.kind === 'raw_svg') {
           return (
@@ -879,37 +887,79 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                     });
                     if (heading.level === 1) {
                       elements.push(
-                        <h1 key={`${prefix}-h-${lIdx}`} className="text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
+                        <h1
+                          key={`${prefix}-h-${lIdx}`}
+                          className={
+                            compact
+                              ? 'text-[13.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1'
+                              : 'text-[19px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2'
+                          }
+                        >
                           {headingContent}
                         </h1>
                       );
                     } else if (heading.level === 2) {
                       elements.push(
-                        <h2 key={`${prefix}-h-${lIdx}`} className="text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2">
+                        <h2
+                          key={`${prefix}-h-${lIdx}`}
+                          className={
+                            compact
+                              ? 'text-[13px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1'
+                              : 'text-[17px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-2'
+                          }
+                        >
                           {headingContent}
                         </h2>
                       );
                     } else if (heading.level === 3) {
                       elements.push(
-                        <h3 key={`${prefix}-h-${lIdx}`} className="text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5">
+                        <h3
+                          key={`${prefix}-h-${lIdx}`}
+                          className={
+                            compact
+                              ? 'text-[12.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-0.5'
+                              : 'text-[15.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 pt-1.5'
+                          }
+                        >
                           {headingContent}
                         </h3>
                       );
                     } else if (heading.level === 4) {
                       elements.push(
-                        <h4 key={`${prefix}-h-${lIdx}`} className="text-[14.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 pt-1.5">
+                        <h4
+                          key={`${prefix}-h-${lIdx}`}
+                          className={
+                            compact
+                              ? 'text-[12.5px] font-medium text-zinc-700 dark:text-zinc-300 pt-0.5'
+                              : 'text-[14.5px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 pt-1.5'
+                          }
+                        >
                           {headingContent}
                         </h4>
                       );
                     } else if (heading.level === 5) {
                       elements.push(
-                        <h5 key={`${prefix}-h-${lIdx}`} className="text-[13.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1">
+                        <h5
+                          key={`${prefix}-h-${lIdx}`}
+                          className={
+                            compact
+                              ? 'text-[12px] font-medium text-zinc-700 dark:text-zinc-300 pt-0.5'
+                              : 'text-[13.5px] font-semibold tracking-tight text-zinc-800 dark:text-zinc-200 pt-1'
+                          }
+                        >
                           {headingContent}
                         </h5>
                       );
                     } else {
                       elements.push(
-                        <h6 key={`${prefix}-h-${lIdx}`} className="text-[13px] font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 pt-1">
+                        <h6
+                          key={`${prefix}-h-${lIdx}`}
+                          className={
+                            compact
+                              ? 'text-[11.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400 pt-0.5'
+                              : 'text-[13px] font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-400 pt-1'
+                          }
+                        >
                           {headingContent}
                         </h6>
                       );

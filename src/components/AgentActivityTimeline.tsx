@@ -46,7 +46,7 @@ import {
   type AgentActivityEntry,
 } from '../utils/agentActivityTimeline';
 import { extractApprovalTarget } from '../utils/approvalRules';
-import { AskUserCard } from './AskUserCard';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import { SubAgentModal } from './SubAgentModal';
 
 export interface AgentActivityTimelineProps {
@@ -343,8 +343,9 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
     [entries, isStreaming, isThinkingNow, providedEntries, hasLiveThinkingEntry]
   );
 
-  // Always force open when approval or clarifying question is awaiting user input
-  const isOpen = header.hasPendingApproval
+  // Always force open when an inline command/patch/delete approval awaits user input
+  const hasInlinePendingApproval = header.hasPendingApproval && !header.hasPendingClarification;
+  const isOpen = hasInlinePendingApproval
     ? true
     : manualOpen !== null
     ? manualOpen
@@ -433,11 +434,11 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
         {/* Content column */}
         <div className={`min-w-0 flex-1 ${isLast ? 'pb-0.5' : 'pb-2.5'}`}>
           {entry.isLive ? (
-            <div className="text-[12.5px] leading-[1.6] text-zinc-700 dark:text-zinc-300">
+            <div className="min-w-0">
               {entry.text ? (
-                <div className="whitespace-pre-wrap break-words">{entry.text}</div>
+                <MarkdownRenderer text={entry.text} theme={theme} compact />
               ) : (
-                <span className="text-zinc-500 dark:text-zinc-400">Thinking...</span>
+                <span className="text-[12.5px] text-zinc-500 dark:text-zinc-400">Thinking...</span>
               )}
             </div>
           ) : !entry.isExpandable ? (
@@ -462,9 +463,9 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
               {isExpanded && (
                 <div
                   data-testid="activity-thinking-body"
-                  className="mt-1 text-[12.5px] leading-[1.6] text-zinc-500 dark:text-zinc-400 whitespace-pre-wrap break-words"
+                  className="mt-1.5 pl-2.5 border-l border-zinc-200/80 dark:border-white/[0.08]"
                 >
-                  {entry.text}
+                  <MarkdownRenderer text={entry.text} theme={theme} compact />
                 </div>
               )}
             </div>
@@ -497,11 +498,12 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
       step.output!.trim() === entry.detail &&
       !step.output!.includes('\n');
 
-    const argsText = getStepDisplayArgs(step);
+    const argsText = isAskUser ? null : getStepDisplayArgs(step);
     const hasExpandableDetail =
       !hasSubAgents &&
-      !isAskUser &&
-      ((Boolean(step.output) && !isDuplicateSingleLineSteering) || Boolean(argsText));
+      (isAskUser ||
+        (Boolean(step.output) && !isDuplicateSingleLineSteering) ||
+        Boolean(argsText));
 
     const isRowExpanded = Boolean(expandedStepIds[step.id]);
     const Glyph = getCategoryGlyph(entry.category, step.name);
@@ -518,9 +520,16 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
       Boolean(entry.filePathTarget) &&
       Boolean(onOpenFilePath);
 
-    const copyPayload = [argsText, !isDuplicateSingleLineSteering ? step.output : '']
-      .filter(Boolean)
-      .join('\n\n');
+    const copyPayload = isAskUser && step.askUserQuestions
+      ? step.askUserQuestions
+          .map((q) => {
+            const ans = step.askUserAnswers?.[q.id]?.trim();
+            return `Q: ${q.question}\nA: ${ans || (isAwaiting ? 'Waiting for response' : 'Skipped')}`;
+          })
+          .join('\n\n')
+      : [argsText, !isDuplicateSingleLineSteering ? step.output : '']
+          .filter(Boolean)
+          .join('\n\n');
 
     return (
       <div
@@ -766,20 +775,8 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
             </div>
           )}
 
-          {/* Always-visible interactive clarification or approval UI */}
-          {isAskUser && step.askUserQuestions ? (
-            <div className="mt-2 pt-2 border-t border-zinc-200/70 dark:border-white/[0.06]">
-              <AskUserCard
-                stepId={step.id}
-                title={typeof step.arguments?.title === 'string' ? step.arguments.title : undefined}
-                questions={step.askUserQuestions}
-                answers={step.askUserAnswers}
-                isAwaiting={isAwaiting}
-                isStreaming={isStreaming}
-                onSubmitAnswers={onAnswerClarification}
-              />
-            </div>
-          ) : isAwaiting && onApproveCommand && isStreaming ? (
+          {/* Always-visible inline approval UI for shell/patch/delete confirmations (ask_user floats above composer) */}
+          {!isAskUser && isAwaiting && onApproveCommand && isStreaming ? (
             (() => {
               const approvalTarget = extractApprovalTarget(step.name, step.arguments || {});
               const onceLabel =
@@ -898,7 +895,7 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
                 </div>
               );
             })()
-          ) : isAwaiting && !isStreaming ? (
+          ) : !isAskUser && isAwaiting && !isStreaming ? (
             <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
               Confirmation expired (generation is no longer active).
             </div>
@@ -936,19 +933,48 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
                   )}
                 </button>
               )}
-              {argsText && (
-                <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre-wrap break-words pr-12">
-                  {argsText}
-                </pre>
-              )}
-              {step.output && !isDuplicateSingleLineSteering && (
-                <pre
-                  className={`text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 max-h-48 overflow-auto whitespace-pre-wrap break-words ${
-                    argsText ? 'pt-2 border-t border-zinc-200/70 dark:border-white/[0.06]' : 'pr-12'
-                  }`}
-                >
-                  {step.output}
-                </pre>
+              {isAskUser && step.askUserQuestions ? (
+                <div data-testid="ask-user-trace-summary" className="space-y-2 pr-12">
+                  {step.askUserQuestions.map((q) => {
+                    const resolved = step.askUserAnswers?.[q.id]?.trim();
+                    return (
+                      <div key={q.id} className="text-[12px] leading-snug space-y-0.5">
+                        <div className="text-zinc-500 dark:text-zinc-400">{q.question}</div>
+                        <div
+                          className={
+                            resolved
+                              ? 'text-zinc-900 dark:text-zinc-100 font-medium'
+                              : 'text-zinc-400 dark:text-zinc-500 italic'
+                          }
+                        >
+                          {resolved ||
+                            (isAwaiting && isStreaming
+                              ? 'Waiting for your response...'
+                              : isAwaiting
+                              ? 'Interrupted before answering'
+                              : 'Skipped')}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <>
+                  {argsText && (
+                    <pre className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 overflow-x-auto whitespace-pre-wrap break-words pr-12">
+                      {argsText}
+                    </pre>
+                  )}
+                  {step.output && !isDuplicateSingleLineSteering && (
+                    <pre
+                      className={`text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 max-h-48 overflow-auto whitespace-pre-wrap break-words ${
+                        argsText ? 'pt-2 border-t border-zinc-200/70 dark:border-white/[0.06]' : 'pr-12'
+                      }`}
+                    >
+                      {step.output}
+                    </pre>
+                  )}
+                </>
               )}
             </div>
           )}

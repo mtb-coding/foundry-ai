@@ -1,0 +1,180 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  clampThinkingLevelForCapability,
+  hasMultiLevelThinkingTemplate,
+  resolveAnthropicThinkingBudget,
+  resolveModelThinkingCapability,
+  resolveOllamaThinkParam,
+  resolveOpenAiReasoningEffort,
+} from './thinkingLevels';
+
+test('non-thinking models resolve to mode=none so no thinking UI or API params are emitted', () => {
+  for (const model of [
+    'qwen2.5-coder:32b',
+    'llama3.3:70b',
+    'gemma3:12b',
+    'gpt-4o',
+    'gpt-4.1',
+    'claude-3-5-haiku-latest',
+    'grok-3',
+    'deepseek-chat',
+    'gemini-3.5-flash-lite',
+  ]) {
+    const cap = resolveModelThinkingCapability({ model });
+    assert.equal(cap.mode, 'none', `expected none for ${model}`);
+    assert.deepEqual(cap.levels, []);
+    assert.equal(resolveOllamaThinkParam(cap, true, 'high'), undefined);
+    assert.equal(resolveOpenAiReasoningEffort(cap, true, 'high'), undefined);
+  }
+});
+
+test('binary thinking models resolve to mode=toggle and never expose multi-level effort options', () => {
+  for (const model of [
+    'deepseek-r1:14b',
+    'deepseek-reasoner',
+    'qwen-qwq-32b',
+    'qwen3-thinking',
+    'deepseek/deepseek-r1',
+  ]) {
+    const cap = resolveModelThinkingCapability({ model });
+    assert.equal(cap.mode, 'toggle', `expected toggle for ${model}`);
+    assert.deepEqual(cap.levels, []);
+    assert.equal(cap.canDisable, true);
+    assert.equal(resolveOllamaThinkParam(cap, true, 'high'), true);
+    assert.equal(resolveOllamaThinkParam(cap, false, 'high'), false);
+    assert.equal(resolveOpenAiReasoningEffort(cap, true, 'high'), undefined);
+  }
+});
+
+test('Ollama /api/show capabilities override works accurately for unknown model names', () => {
+  const supported = resolveModelThinkingCapability({
+    model: 'custom-qwen3:14b',
+    showSupportsThinking: true,
+  });
+  assert.equal(supported.mode, 'toggle');
+
+  const unsupported = resolveModelThinkingCapability({
+    model: 'deepseek-r1-distill-disabled:8b',
+    showSupportsThinking: false,
+  });
+  assert.equal(unsupported.mode, 'none');
+
+  const customMultiLevel = resolveModelThinkingCapability({
+    model: 'my-custom-oss:20b',
+    showSupportsThinking: true,
+    showHasMultiLevelTemplate: true,
+  });
+  assert.equal(customMultiLevel.mode, 'levels');
+  assert.deepEqual(customMultiLevel.levels, ['low', 'medium', 'high']);
+});
+
+test('hasMultiLevelThinkingTemplate detects string-effort templates without false-positiving on boolean templates', () => {
+  assert.equal(
+    hasMultiLevelThinkingTemplate({ template: 'Reasoning: {{ .Think }}\n{{ .Prompt }}' }),
+    true
+  );
+  assert.equal(
+    hasMultiLevelThinkingTemplate({ template: '{{ if eq .Think "high" }}deep{{ end }}' }),
+    true
+  );
+  assert.equal(
+    hasMultiLevelThinkingTemplate({ template: '{{ if .Think }}<think>{{ end }}' }),
+    false
+  );
+  assert.equal(hasMultiLevelThinkingTemplate(null), false);
+});
+
+test('multi-level models expose exact provider-specific levels and disable flags', () => {
+  const gptOss = resolveModelThinkingCapability({ model: 'gpt-oss:20b' });
+  assert.equal(gptOss.mode, 'levels');
+  assert.deepEqual(gptOss.levels, ['low', 'medium', 'high']);
+  assert.equal(gptOss.canDisable, false);
+
+  const gemini4 = resolveModelThinkingCapability({ model: 'gemini-4-hydrogen' });
+  assert.equal(gemini4.mode, 'levels');
+  assert.deepEqual(gemini4.levels, ['low', 'medium', 'high']);
+  assert.equal(gemini4.canDisable, false);
+
+  const gemini3 = resolveModelThinkingCapability({ model: 'gemini-3-pro' });
+  assert.equal(gemini3.mode, 'levels');
+  assert.deepEqual(gemini3.levels, ['minimal', 'low', 'medium', 'high']);
+  assert.equal(gemini3.canDisable, false);
+
+  const o4Mini = resolveModelThinkingCapability({ model: 'o4-mini' });
+  assert.equal(o4Mini.mode, 'levels');
+  assert.deepEqual(o4Mini.levels, ['low', 'medium', 'high']);
+  assert.equal(o4Mini.canDisable, false);
+
+  const gpt5 = resolveModelThinkingCapability({ model: 'gpt-5' });
+  assert.equal(gpt5.mode, 'levels');
+  assert.deepEqual(gpt5.levels, ['minimal', 'low', 'medium', 'high']);
+  assert.equal(gpt5.canDisable, false);
+
+  const grokMini = resolveModelThinkingCapability({ model: 'grok-3-mini' });
+  assert.equal(grokMini.mode, 'levels');
+  assert.deepEqual(grokMini.levels, ['low', 'high']);
+  assert.equal(grokMini.canDisable, false);
+
+  const claude4 = resolveModelThinkingCapability({ model: 'claude-sonnet-4-5' });
+  assert.equal(claude4.mode, 'levels');
+  assert.deepEqual(claude4.levels, ['off', 'low', 'medium', 'high']);
+  assert.equal(claude4.canDisable, true);
+});
+
+test('clampThinkingLevelForCapability clamps gracefully across incompatible models', () => {
+  const gptOss = resolveModelThinkingCapability({ model: 'gpt-oss:20b' });
+  assert.equal(clampThinkingLevelForCapability('off', gptOss), 'low');
+  assert.equal(clampThinkingLevelForCapability('minimal', gptOss), 'low');
+  assert.equal(clampThinkingLevelForCapability('high', gptOss), 'high');
+
+  const grokMini = resolveModelThinkingCapability({ model: 'grok-3-mini' });
+  assert.equal(clampThinkingLevelForCapability('medium', grokMini), 'high');
+  assert.equal(clampThinkingLevelForCapability('low', grokMini), 'low');
+  assert.equal(clampThinkingLevelForCapability('off', grokMini), 'low');
+
+  const claude = resolveModelThinkingCapability({ model: 'claude-sonnet-4-5' });
+  assert.equal(clampThinkingLevelForCapability('off', claude), 'off');
+  assert.equal(clampThinkingLevelForCapability('minimal', claude), 'low');
+});
+
+test('wire resolvers emit exact values for Ollama, OpenAI, and Anthropic', () => {
+  const gptOss = resolveModelThinkingCapability({ model: 'gpt-oss:20b' });
+  assert.equal(resolveOllamaThinkParam(gptOss, true, 'low'), 'low');
+  assert.equal(resolveOllamaThinkParam(gptOss, true, 'medium'), 'medium');
+  assert.equal(resolveOllamaThinkParam(gptOss, true, 'high'), 'high');
+  // gpt-oss cannot disable thinking with false — clamps to 'low'
+  assert.equal(resolveOllamaThinkParam(gptOss, false, 'off'), 'low');
+
+  const o3Mini = resolveModelThinkingCapability({ model: 'o3-mini' });
+  assert.equal(resolveOpenAiReasoningEffort(o3Mini, true, 'high'), 'high');
+  assert.equal(resolveOpenAiReasoningEffort(o3Mini, true, 'minimal'), 'low');
+
+  const grokMini = resolveModelThinkingCapability({ model: 'grok-3-mini' });
+  assert.equal(resolveOpenAiReasoningEffort(grokMini, true, 'medium'), 'high');
+
+  assert.equal(
+    resolveAnthropicThinkingBudget({ thinkEnabled: true, thinkingLevel: 'off', maxTokens: 4096 }),
+    null
+  );
+  assert.equal(
+    resolveAnthropicThinkingBudget({ thinkEnabled: true, thinkingLevel: 'low', maxTokens: 8192 }),
+    1024
+  );
+  assert.equal(
+    resolveAnthropicThinkingBudget({ thinkEnabled: true, thinkingLevel: 'medium', maxTokens: 8192 }),
+    3072
+  );
+  assert.equal(
+    resolveAnthropicThinkingBudget({ thinkEnabled: true, thinkingLevel: 'high', maxTokens: 16384 }),
+    8192
+  );
+  assert.equal(
+    resolveAnthropicThinkingBudget({
+      thinkEnabled: true,
+      thinkingLevel: 'high',
+      maxTokens: 4096,
+    }),
+    4096 - 512
+  );
+});

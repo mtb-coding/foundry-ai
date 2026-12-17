@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AgentRound, AgentToolStep } from '../types/harness';
+import type { AgentRound, AgentToolStep, ChatMessage } from '../types/harness';
 import {
   buildAgentActivityTimeline,
   buildAgentTurnBlocks,
   describeToolStep,
   extractThinkingHeadline,
+  findActiveClarificationStep,
   summarizeAgentActivityHeader,
 } from './agentActivityTimeline';
 
@@ -322,4 +323,72 @@ test('buildAgentTurnBlocks deduplicates currentContent when it momentarily match
   assert.equal(contentBlocks.length, 1);
   assert.equal(contentBlocks[0].kind === 'content' && contentBlocks[0].text, 'Updated the handler.');
 });
+
+test('describeToolStep summarizes ask_user questions and answers cleanly across awaiting, answered, and skipped states', () => {
+  const questions = [
+    { id: 'q1', question: 'Which version?' },
+    { id: 'q2', question: 'Any constraints?' },
+  ];
+
+  const awaiting = describeToolStep({
+    id: 'a1',
+    name: 'ask_user',
+    arguments: { title: 'Setup' },
+    status: 'awaiting_approval',
+    askUserQuestions: questions,
+  });
+  assert.equal(awaiting.label, 'Asked 2 questions');
+  assert.equal(awaiting.detail, 'waiting for your response');
+
+  const answered = describeToolStep({
+    id: 'a2',
+    name: 'ask_user',
+    arguments: { title: 'Setup' },
+    status: 'completed',
+    askUserQuestions: questions,
+    askUserAnswers: { q1: 'v26.3', q2: 'Keep deps minimal' },
+  });
+  assert.equal(answered.label, 'Asked 2 questions');
+  assert.equal(answered.detail, 'received 2 answers');
+
+  const skipped = describeToolStep({
+    id: 'a3',
+    name: 'ask_user',
+    arguments: { title: 'Setup' },
+    status: 'rejected',
+    askUserQuestions: questions,
+  });
+  assert.equal(skipped.label, 'Asked 2 questions');
+  assert.equal(skipped.detail, 'skipped');
+});
+
+test('findActiveClarificationStep detects active awaiting ask_user step only while streaming', () => {
+  const messages: ChatMessage[] = [
+    { id: 'u1', role: 'user', content: 'Ask me questions', createdAt: 1 },
+    {
+      id: 'm1',
+      role: 'assistant',
+      content: '',
+      createdAt: 2,
+      agentSteps: [
+        {
+          id: 'ask-1',
+          name: 'ask_user',
+          arguments: { title: 'Server Update' },
+          status: 'awaiting_approval',
+          askUserQuestions: [{ id: 'ver', question: 'Which version?', options: ['26.3', '26.4'] }],
+        },
+      ],
+    },
+  ];
+
+  const active = findActiveClarificationStep(messages, true);
+  assert.ok(active);
+  assert.equal(active.stepId, 'ask-1');
+  assert.equal(active.title, 'Server Update');
+  assert.equal(active.questions.length, 1);
+
+  assert.equal(findActiveClarificationStep(messages, false), null);
+});
+
 

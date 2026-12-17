@@ -33,6 +33,7 @@ import {
   RotateCcw,
   Sparkles,
   StopCircle,
+  Volume2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ import type {
 } from '../types/harness';
 import { formatCostUsd } from '../utils/costAndCaching';
 import { parseAssistantResponse } from '../utils/harnessParser';
+import { stripStepTags } from '../utils/deepResearchTimeline';
 import { normalizeQuotedText } from '../utils/messageQuotes';
 import {
   downloadDocxDocument,
@@ -120,6 +122,8 @@ interface ChatMessageCardProps {
   isLatestAssistant?: boolean;
   onSelectFollowUp?: (prompt: string) => void;
   highlighted?: boolean;
+  speakingMessageId?: string | null;
+  onToggleSpeakMessage?: (messageId: string, text: string) => void;
 }
 
 function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): boolean {
@@ -309,6 +313,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
   isLatestAssistant = false,
   onSelectFollowUp,
   highlighted = false,
+  speakingMessageId = null,
+  onToggleSpeakMessage,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
@@ -831,9 +837,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               rounds={rounds}
               steps={allSteps}
               liveThinking={thinkingText || undefined}
+              liveContent={message.content}
               isThinkingNow={isThinkingNow}
               isStreaming={isStreaming}
-              hasFinalContent={Boolean(message.content.trim())}
+              hasFinalContent={Boolean(
+                stripStepTags(message.content, { stripIncomplete: isStreaming }).trim()
+              )}
             />
             {pendingApprovalSteps.length > 0 && (
               <AgentActivityTimeline
@@ -1752,6 +1761,31 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               )}
               {plainProse && (
                 <>
+                  {onToggleSpeakMessage && (
+                    <button
+                      type="button"
+                      data-testid="assistant-tts-btn"
+                      onClick={() => onToggleSpeakMessage(message.id, plainProse)}
+                      aria-pressed={speakingMessageId === message.id}
+                      aria-label={
+                        speakingMessageId === message.id
+                          ? 'Stop reading response'
+                          : 'Read response aloud'
+                      }
+                      className={`inline-flex items-center gap-1 text-[11.5px] transition-colors ${
+                        speakingMessageId === message.id
+                          ? 'text-sky-600 dark:text-sky-400 font-medium'
+                          : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {speakingMessageId === message.id ? (
+                        <StopCircle className="w-3 h-3" />
+                      ) : (
+                        <Volume2 className="w-3 h-3" />
+                      )}
+                      {speakingMessageId === message.id ? 'Stop' : 'Listen'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

@@ -2,6 +2,9 @@ import type {
   AgentRound,
   AgentToolStep,
   ArtifactVersion,
+  AskUserAnswerMap,
+  AskUserQuestionItem,
+  AskUserRequest,
   ChatMessage,
   GenerationStats,
   OllamaModelInfo,
@@ -21,6 +24,7 @@ import { extractInvokedSkills, findSkillByTarget } from './skillStore';
 import {
   clipStreamingCodePreview,
   executeWorkspaceTool,
+  formatAskUserAnswersForModel,
   resolveArtifactVersionEntry,
   type ToolExecutionContext,
 } from './agentRunner';
@@ -48,7 +52,31 @@ export const DEMO_LOCAL_MODELS: OllamaModelInfo[] = [
     family: 'qwen2',
     isVision: false,
     isReasoning: true,
+    supportsThinking: true,
+    thinkingCapability: {
+      mode: 'toggle',
+      levels: [],
+      defaultLevel: 'medium',
+      canDisable: true,
+    },
     contextLength: 65536,
+  },
+  {
+    name: 'gpt-oss:20b',
+    sizeBytes: 13780173824,
+    parameterSize: '20.9B',
+    quantization: 'MXFP4',
+    family: 'gptoss',
+    isVision: false,
+    isReasoning: true,
+    supportsThinking: true,
+    thinkingCapability: {
+      mode: 'levels',
+      levels: ['low', 'medium', 'high'],
+      defaultLevel: 'medium',
+      canDisable: false,
+    },
+    contextLength: 131072,
   },
   {
     name: 'llama3.3:70b',
@@ -536,6 +564,7 @@ export async function streamDemoResponse(params: {
   autoVerifyCommand?: string;
   deepResearchMode?: boolean;
   signal: AbortSignal;
+  requestUserClarification?: (req: AskUserRequest) => Promise<AskUserAnswerMap | null>;
   onAttachFile?: (attachment: UploadedAttachment) => void;
   onChunk: (
     accumulatedText: string,
@@ -565,6 +594,7 @@ export async function streamDemoResponse(params: {
     autoVerifyCommand = 'npm test',
     deepResearchMode = false,
     signal,
+    requestUserClarification,
     onAttachFile,
     onChunk,
   } = params;
@@ -714,13 +744,21 @@ This proposal outlines a 6-week phased rollout of **Foundry** paired with local 
   if (deepResearchMode) {
     const topic = prompt || 'Local LLM Architecture & Benchmarks';
     const shortTopic = topic.length > 52 ? `${topic.slice(0, 49).trimEnd()}…` : topic;
+    const cleanSubject = topic
+      .replace(/^(?:please\s+)?(?:compare|research|analyze|investigate|explain|evaluate|review|what\s+is|how\s+does|how\s+do)\s+/i, '')
+      .replace(/[?!.]+$/, '')
+      .trim();
+    const compactSubject =
+      cleanSubject.length > 34 ? `${cleanSubject.slice(0, 31).trimEnd()}…` : cleanSubject || 'target architecture';
 
     const plannedRounds: Array<{
+      text: string;
       thinking: string;
       steps: Array<{ name: string; args: Record<string, unknown>; output: string; durationMs: number }>;
     }> = [
       {
-        thinking: `**Assessing user intent**\n- Breaking down "${shortTopic}" into core architecture, independent benchmarks, and practical trade-offs.\n- Starting with broad authoritative documentation and primary specifications.`,
+        text: `<step>Scoping ${compactSubject}</step>`,
+        thinking: `- Breaking down "${shortTopic}" into core architecture, independent benchmarks, and practical trade-offs.\n- Starting with broad authoritative documentation and primary specifications.`,
         steps: [
           {
             name: 'web_search',
@@ -761,7 +799,8 @@ Use fetch_url(url) to read a full page.`,
         ],
       },
       {
-        thinking: `**Reading primary documentation**\n- Found strong authoritative docs and a 2026 benchmark suite.\n- Fetching the core architecture overview and benchmark methodology directly to verify exact claims rather than relying on snippets.`,
+        text: `<step>Verifying primary docs & benchmarks</step>`,
+        thinking: `- Found strong authoritative docs and a 2026 benchmark suite.\n- Fetching the core architecture overview and benchmark methodology directly to verify exact claims rather than relying on snippets.`,
         steps: [
           {
             name: 'fetch_url',
@@ -782,7 +821,8 @@ On 10M-row analytical aggregations over NVMe, vectorized columnar scans complete
         ],
       },
       {
-        thinking: `**Cross-checking recent field reports**\n- Architecture specs and synthetic benchmarks align cleanly.\n- Running a recency-filtered search to verify current operational caveats, concurrency limits, and recent release updates.`,
+        text: `<step>Cross-checking concurrency & limits</step>`,
+        thinking: `- Architecture specs and synthetic benchmarks align cleanly.\n- Running a recency-filtered search to verify current operational caveats, concurrency limits, and recent release updates.`,
         steps: [
           {
             name: 'web_search',
@@ -834,7 +874,7 @@ Teams increasingly pair transactional storage for state durability with an analy
 
       // Emit live thinking phase briefly before running this round's tools
       onChunk('', undefined, [...steps], [...rounds], {
-        thinking: planned.thinking,
+        thinking: `${planned.text}\n${planned.thinking}`,
         isThinking: true,
       });
       await new Promise((r) => setTimeout(r, 110));
@@ -842,7 +882,7 @@ Teams increasingly pair transactional storage for state durability with an analy
       const roundStepIds: string[] = [];
       const roundObj: AgentRound = {
         thinking: planned.thinking,
-        text: '',
+        text: planned.text,
         stepIds: roundStepIds,
       };
       rounds.push(roundObj);
@@ -868,7 +908,9 @@ Teams increasingly pair transactional storage for state durability with an analy
       }
     }
 
-    fullResponse = `## Executive Summary
+    fullResponse = `<step>Synthesizing ${compactSubject} findings</step>
+
+## Executive Summary
 
 Deep Research Mode completed a 3-stage investigation across 13 sources and 3 primary-page reads for **${topic}** *(simulated Demo Mode—connect Ollama with Web Search enabled for live internet citations)*. Across primary architectural specifications, reproducible benchmarks, and production field studies, the core distinction comes down to data layout and workload shape: row-oriented B-tree engines optimize low-latency point operations and durable transactions, whereas vectorized columnar engines excel at large analytical scans and aggregations.
 
@@ -1226,6 +1268,87 @@ export interface KanbanTask {
       .join('\n');
     fullResponse = `Using semantic context retrieved via **${ragModel || 'embedding model'}**, here are the most relevant sections in your workspace:\n\n${refs}\n\nWhen connected to your local Ollama server, these exact code chunks are automatically injected into the model's context window so it answers accurately without guessing.`;
   } else if (
+    requestUserClarification &&
+    /\b(ask[_\s-]?user|ask\s+(?:me\s+)?(?:a\s+)?(?:couple|few|some|\d+)?\s*(?:clarifying\s+)?questions?|clarifying\s+questions?)\b/i.test(
+      lower
+    )
+  ) {
+    const demoQuestions: AskUserQuestionItem[] = [
+      {
+        id: 'focus',
+        question: 'What would you like me to focus on first?',
+        options: [
+          'Start a new feature or prototype',
+          'Debug or fix an issue in existing code',
+          'Audit architecture and performance',
+        ],
+        allowFreeText: true,
+      },
+      {
+        id: 'constraints',
+        question: 'Which areas should I prioritize?',
+        options: ['Minimal dependencies', 'Mobile responsiveness', 'Unit test coverage'],
+        multiSelect: true,
+        allowFreeText: true,
+      },
+      {
+        id: 'timeline',
+        question: 'Any specific target, deadline, or constraint I should keep in mind?',
+        allowFreeText: true,
+      },
+    ];
+
+    const stepId = `demo-ask-user-${Date.now()}`;
+    const askStep: AgentToolStep = {
+      id: stepId,
+      name: 'ask_user',
+      arguments: {
+        title: 'Project Preferences',
+        questions: demoQuestions,
+      },
+      status: 'awaiting_approval',
+      askUserQuestions: demoQuestions,
+    };
+
+    const roundObj: AgentRound = {
+      thinking: 'Asking a few quick clarifying questions before choosing an approach.',
+      text: "I'll ask you a few quick questions to tailor the next steps.",
+      stepIds: [stepId],
+    };
+    rounds.push(roundObj);
+    steps.push(askStep);
+
+    onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+
+    const startedAt = performance.now();
+    const answers = await requestUserClarification({
+      stepId,
+      title: 'Project Preferences',
+      questions: demoQuestions,
+    });
+
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    const formatted = formatAskUserAnswersForModel(demoQuestions, answers);
+    askStep.askUserAnswers = answers || undefined;
+    askStep.status = formatted.status;
+    askStep.output = formatted.output;
+    askStep.durationMs = Math.max(120, Math.round(performance.now() - startedAt));
+    onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+
+    if (!answers) {
+      fullResponse =
+        'No problem — you skipped the clarifying questions, so I can proceed with sensible defaults whenever you are ready.';
+    } else {
+      const answeredLines = demoQuestions
+        .map((q) => {
+          const a = (answers[q.id] || '').trim();
+          return `- **${q.question}** — ${a || '_skipped_'}`;
+        })
+        .join('\n');
+      fullResponse = `Got it — thanks for clarifying! Here's what I'll work from:\n\n${answeredLines}\n\nLet me know if you'd like me to dive right into implementation.`;
+    }
+  } else if (
     /\b(find something (?:useful|uesful)|multi[- ]step|audit\s+(?:the\s+)?(?:repo|codebase|workspace)|investigate|run\s+all\s+checks)\b/i.test(
       lower
     )
@@ -1295,7 +1418,7 @@ export interface KanbanTask {
       },
       {
         thinking:
-          'Judging whether the cold first render is a real problem\nChecking the first-render timing of the buffer capture.\nOn first capture, decoding the WAV buffer synchronously blocks the frame for ~180ms, whereas pre-warming lazily during idle drops Run 1 under 6ms.',
+          '**Judging whether the cold first render is a real problem**\n\nKey findings from profiling `playCaptureSound()`:\n- Cold run awaits `decodeAudioData()` inline (**186.4ms** vs **120ms** budget)\n- Warm runs finish in `~3.0ms` once decoded\n- Lazily pre-warming the `AudioBuffer` during idle drops Run 1 under `6ms`.',
         steps: [
           {
             name: 'read_file',

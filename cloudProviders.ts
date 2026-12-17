@@ -539,17 +539,22 @@ export function convertOpenAiRequestToAnthropic(reqBody: Record<string, unknown>
     }
   }
 
-  const thinkRequested = reqBody.think === true;
+  const rawLevel = typeof reqBody.thinking_level === 'string' ? reqBody.thinking_level.toLowerCase() : '';
+  const level =
+    rawLevel === 'off' || rawLevel === 'minimal' || rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'high'
+      ? rawLevel
+      : reqBody.think === true
+      ? 'medium'
+      : 'off';
   const supportsExtendedThinking = /claude-(?:3-7|sonnet-4|opus-4)/i.test(model);
-  if (thinkRequested && supportsExtendedThinking && maxTokens >= 1536) {
+  if (level !== 'off' && supportsExtendedThinking && maxTokens >= 1536) {
+    const levelPreset = level === 'minimal' || level === 'low' ? 1024 : level === 'high' ? 8192 : 3072;
     const requestedBudget = Number(reqBody.max_thinking_tokens);
-    const budget = Math.max(
-      1024,
-      Math.min(
-        maxTokens - 512,
-        Number.isFinite(requestedBudget) && requestedBudget > 0 ? Math.round(requestedBudget) : 2048
-      )
-    );
+    const desired =
+      Number.isFinite(requestedBudget) && requestedBudget > 0
+        ? Math.min(levelPreset, Math.round(requestedBudget))
+        : levelPreset;
+    const budget = Math.max(1024, Math.min(maxTokens - 512, desired));
     payload.thinking = { type: 'enabled', budget_tokens: budget };
     // Anthropic disallows temperature overrides other than 1 when extended thinking is enabled.
   } else if (typeof reqBody.temperature === 'number' && Number.isFinite(reqBody.temperature)) {
@@ -820,6 +825,7 @@ export interface GeminiPreparedRequest {
     parameters?: Record<string, unknown>;
   }>;
   thinkEnabled: boolean;
+  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
   isGemini4Series: boolean;
 }
 
@@ -947,13 +953,25 @@ export function convertOpenAiRequestToGemini(reqBody: Record<string, unknown>): 
     }));
 
   const isGemini4Series = /^gemini-4-/i.test(model);
+  const rawLevel =
+    typeof reqBody.thinking_level === 'string' ? reqBody.thinking_level.toLowerCase() : '';
+  const thinkEnabled = rawLevel ? rawLevel !== 'off' : reqBody.think === true;
+  let thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
+  if (rawLevel === 'minimal' || rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'high') {
+    thinkingLevel = isGemini4Series && rawLevel === 'minimal' ? 'low' : rawLevel;
+  } else if (rawLevel === 'off') {
+    thinkingLevel = isGemini4Series ? 'low' : 'minimal';
+  } else {
+    thinkingLevel = thinkEnabled ? 'medium' : isGemini4Series ? 'low' : 'minimal';
+  }
 
   return {
     model,
     contents,
     ...(systemParts.length > 0 ? { systemInstruction: systemParts.join('\n\n') } : {}),
     ...(functionDeclarations.length > 0 ? { functionDeclarations } : {}),
-    thinkEnabled: reqBody.think === true,
+    thinkEnabled,
+    thinkingLevel,
     isGemini4Series,
   };
 }

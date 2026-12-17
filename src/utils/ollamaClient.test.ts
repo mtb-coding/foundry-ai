@@ -82,10 +82,11 @@ test('isVisionModelName identifies vision-capable model families accurately', ()
   assert.equal(isVisionModelName('llama3.3:70b'), false);
 });
 
-test('thinkRequestValue sends think only for supported models', () => {
+test('thinkRequestValue sends think only for supported models and uses effort strings for multi-level models', () => {
   clearThinkingSupportCache();
   const settings = {
     thinkEnabled: true,
+    thinkingLevel: 'medium' as const,
     endpoint: 'http://127.0.0.1:11434',
     transport: 'proxy' as const,
   };
@@ -95,10 +96,18 @@ test('thinkRequestValue sends think only for supported models', () => {
     thinkRequestValue('deepseek-r1:14b', { ...settings, thinkEnabled: false }),
     false
   );
+  assert.equal(thinkRequestValue('gpt-oss:20b', { ...settings, thinkingLevel: 'low' }), 'low');
+  assert.equal(thinkRequestValue('gpt-oss:20b', { ...settings, thinkingLevel: 'medium' }), 'medium');
+  assert.equal(thinkRequestValue('gpt-oss:20b', { ...settings, thinkingLevel: 'high' }), 'high');
+  assert.equal(
+    thinkRequestValue('gpt-oss:20b', { ...settings, thinkEnabled: false, thinkingLevel: 'off' }),
+    'low'
+  );
 });
 
 test('isReasoningModelName matches known reasoning name patterns', () => {
   assert.equal(isReasoningModelName('deepseek-r1:14b'), true);
+  assert.equal(isReasoningModelName('gpt-oss:20b'), true);
   assert.equal(isReasoningModelName('qwen3-thinking'), true);
   assert.equal(isReasoningModelName('llama3.3:70b'), false);
 });

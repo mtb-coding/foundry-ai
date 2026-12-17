@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { playCompletionChime } from '../utils/completionNotify';
 import {
   Check,
@@ -139,6 +139,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ruleToolDraft, setRuleToolDraft] = useState<ApprovalRuleTool>('command');
   const [ruleActionDraft, setRuleActionDraft] = useState<ApprovalRuleAction>('allow');
   const [rulePatternDraft, setRulePatternDraft] = useState('');
+  const [activeNavSection, setActiveNavSection] = useState<string>('settings-sec-provider');
+  const settingsScrollRef = useRef<HTMLDivElement | null>(null);
 
   const refreshCloudProviders = useCallback(async () => {
     setLoadingCloudProviders(true);
@@ -302,6 +304,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const navSections = [
+    { id: 'settings-sec-provider', label: 'Provider' },
+    ...(!settings.demoMode ? [{ id: 'settings-sec-routing', label: 'Routing' }] : []),
+    { id: 'settings-sec-rag', label: 'Embeddings' },
+    { id: 'settings-sec-memory', label: 'Memory' },
+    { id: 'settings-sec-agent', label: 'Agent & Safety' },
+    { id: 'settings-sec-inference', label: 'Inference' },
+    { id: 'settings-sec-profiles', label: 'Profiles' },
+    { id: 'settings-sec-workspace', label: 'Workspace' },
+  ];
+
+  const scrollToSettingsSection = (sectionId: string) => {
+    setActiveNavSection(sectionId);
+    const container = settingsScrollRef.current;
+    const el = container?.querySelector(`#${sectionId}`) as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   const cardClass =
     'p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]';
   const inputClass =
@@ -318,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Ollama & Harness Settings"
-        className="w-full max-w-2xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="flex items-center gap-2.5">
@@ -337,9 +359,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <nav
+            aria-label="Settings sections"
+            data-testid="settings-section-nav"
+            className="hidden sm:flex flex-col w-40 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] p-2.5 space-y-0.5 overflow-y-auto"
+          >
+            {navSections.map((sec) => {
+              const active = activeNavSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => scrollToSettingsSection(sec.id)}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-white dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
+                  }`}
+                >
+                  {sec.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div ref={settingsScrollRef} className="flex-1 min-w-0 overflow-y-auto px-6 py-5 space-y-6">
           {/* Runtime Mode & Provider Switch */}
-          <section className="space-y-3">
+          <section id="settings-sec-provider" className="space-y-3 scroll-mt-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1006,7 +1053,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Task-Based Model Routing */}
           {!settings.demoMode && (
-            <section className="space-y-3" data-testid="model-routing-section">
+            <section id="settings-sec-routing" className="space-y-3 scroll-mt-4" data-testid="model-routing-section">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1114,7 +1161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {/* Embedding Model & Semantic Search (RAG) */}
-          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+          <section id="settings-sec-rag" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
             <div>
               <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                 <Database className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
@@ -1241,7 +1288,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Context Compaction & Persistent Memory */}
-          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+          <section id="settings-sec-memory" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
             <div>
               <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 Context Compaction &amp; Persistent Memory
@@ -1300,7 +1347,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Agent & Surgical Patching */}
-          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+          <section id="settings-sec-agent" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1761,7 +1808,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Sampling & Context Parameters */}
-          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+          <section id="settings-sec-inference" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Inference Parameters
             </h3>
@@ -1866,11 +1913,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value={2048}>2,048 tokens</option>
                 </select>
               </div>
+
+              <div>
+                <label
+                  htmlFor="param-thinking-level"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                >
+                  Default Thinking Effort
+                </label>
+                <select
+                  id="param-thinking-level"
+                  data-testid="settings-thinking-level-select"
+                  value={settings.thinkingLevel || 'medium'}
+                  onChange={(e) => {
+                    const level = e.target.value as 'off' | 'minimal' | 'low' | 'medium' | 'high';
+                    onChange({
+                      ...settings,
+                      thinkingLevel: level,
+                      thinkEnabled: level !== 'off',
+                    });
+                  }}
+                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
+                >
+                  <option value="minimal">Minimal (where supported)</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium (Default)</option>
+                  <option value="high">High</option>
+                  <option value="off">Off (where supported)</option>
+                </select>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                  Used on models supporting multiple thinking levels; clamped automatically to valid options.
+                </p>
+              </div>
             </div>
           </section>
 
           {/* Model Profiles & System Instructions */}
-          <section className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+          <section id="settings-sec-profiles" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -2156,7 +2235,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Workspace Automation */}
-          <section className="space-y-2.5 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07]">
+          <section id="settings-sec-workspace" className="space-y-2.5 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-xs text-zinc-700 dark:text-zinc-300">
                 Auto-apply generated files into workspace tree
@@ -2218,6 +2297,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           </section>
+          </div>
         </div>
 
         <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]/80 flex justify-end">

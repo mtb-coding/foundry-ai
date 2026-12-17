@@ -2050,16 +2050,25 @@ async function startServer() {
           },
         ];
       }
-      // Gemini 4 series: use ThinkingLevel enum; never pass deprecated temperature/topP/topK/thinkingBudget
+      // Gemini 4 & 3 series: map ThinkingLevel enum cleanly; never pass deprecated temperature/topP/topK/thinkingBudget
+      const mapGeminiThinkingLevel = (
+        level: 'minimal' | 'low' | 'medium' | 'high',
+        isGemini4: boolean
+      ): ThinkingLevel => {
+        if (level === 'high') return ThinkingLevel.HIGH;
+        if (level === 'medium') return ThinkingLevel.MEDIUM;
+        if (level === 'minimal' && !isGemini4) return ThinkingLevel.MINIMAL;
+        return ThinkingLevel.LOW;
+      };
       if (prepared.isGemini4Series) {
         config.thinkingConfig = {
-          includeThoughts: prepared.thinkEnabled,
-          thinkingLevel: prepared.thinkEnabled ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+          includeThoughts: true,
+          thinkingLevel: mapGeminiThinkingLevel(prepared.thinkingLevel, true),
         };
-      } else if (/^gemini-3/i.test(prepared.model)) {
+      } else if (/^gemini-3(?:\.0)?-(?:pro|flash(?!-lite))/i.test(prepared.model)) {
         config.thinkingConfig = {
-          includeThoughts: prepared.thinkEnabled,
-          thinkingLevel: prepared.thinkEnabled ? ThinkingLevel.MEDIUM : ThinkingLevel.MINIMAL,
+          includeThoughts: prepared.thinkingLevel !== 'minimal',
+          thinkingLevel: mapGeminiThinkingLevel(prepared.thinkingLevel, false),
         };
       }
 
@@ -2244,9 +2253,14 @@ async function startServer() {
       return;
     }
 
+    const rawThinkingLevel =
+      typeof (req.body as Record<string, unknown> | undefined)?.thinking_level === 'string'
+        ? String((req.body as Record<string, unknown>).thinking_level).toLowerCase()
+        : '';
     const forwardBody: Record<string, unknown> = { ...(req.body || {}) };
     delete forwardBody.cloudProvider;
     delete forwardBody.think;
+    delete forwardBody.thinking_level;
     delete forwardBody.max_thinking_tokens;
     delete forwardBody.prompt_caching;
     // Strip Gemini-specific thought_signature metadata before forwarding to OpenAI-compatible APIs
@@ -2264,9 +2278,13 @@ async function startServer() {
         };
       });
     }
-    // OpenAI reasoning models (o1/o3/o4) reject temperature and use max_completion_tokens
     const modelName = String(forwardBody.model || '');
-    if (providerId === 'openai' && /^o[134](?:$|[-])/i.test(modelName)) {
+    const isOpenAiReasoning = /(?:^|\/)(?:o[134]|gpt-5)(?:$|[-:])/i.test(modelName);
+    const isGrokMini = /(?:^|\/)grok-3-mini(?:$|[-:])/i.test(modelName);
+    const isGptOss = /(?:^|\/)gpt-oss(?:$|[-:])/i.test(modelName);
+
+    // OpenAI reasoning models (o1/o3/o4/gpt-5) reject temperature and use max_completion_tokens
+    if (providerId === 'openai' && isOpenAiReasoning) {
       delete forwardBody.temperature;
       delete forwardBody.top_p;
       if (typeof forwardBody.max_tokens === 'number') {
@@ -2274,6 +2292,30 @@ async function startServer() {
         delete forwardBody.max_tokens;
       }
     }
+
+    // Forward reasoning_effort ONLY for models that support discrete effort levels
+    if (rawThinkingLevel && (isOpenAiReasoning || isGrokMini || isGptOss)) {
+      if (isGrokMini) {
+        forwardBody.reasoning_effort =
+          rawThinkingLevel === 'low' || rawThinkingLevel === 'minimal' || rawThinkingLevel === 'off'
+            ? 'low'
+            : 'high';
+      } else if (/(?:^|\/)gpt-5(?:$|[-:])/i.test(modelName)) {
+        forwardBody.reasoning_effort =
+          rawThinkingLevel === 'minimal' ||
+          rawThinkingLevel === 'low' ||
+          rawThinkingLevel === 'medium' ||
+          rawThinkingLevel === 'high'
+            ? rawThinkingLevel
+            : 'low';
+      } else {
+        forwardBody.reasoning_effort =
+          rawThinkingLevel === 'low' || rawThinkingLevel === 'medium' || rawThinkingLevel === 'high'
+            ? rawThinkingLevel
+            : 'low';
+      }
+    }
+
     if (wantStream && (providerId === 'openai' || providerId === 'groq' || providerId === 'deepseek' || providerId === 'xai')) {
       forwardBody.stream_options = { include_usage: true };
     }

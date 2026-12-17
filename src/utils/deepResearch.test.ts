@@ -24,6 +24,7 @@ test('buildDeepResearchDirective guides single-agent multi-turn search, direct-i
   assert.match(full, /fetch_url/);
   assert.match(full, /get_current_time/);
   assert.match(full, /\[Source Title\]\(exact_url\)/);
+  assert.match(full, /<step>\.\.\.<\/step>/);
 
   const noSubAgents = buildDeepResearchDirective({ webToolsEnabled: true, subAgentsEnabled: false });
   assert.match(noSubAgents, /1-3 targeted web_search calls/);
@@ -32,4 +33,5 @@ test('buildDeepResearchDirective guides single-agent multi-turn search, direct-i
   assert.match(noWeb, /live Web Search tools are currently disabled/i);
   assert.match(noWeb, /do NOT spawn sub-agents/i);
   assert.match(noWeb, /do NOT call write_file or create \.md files/i);
+  assert.match(noWeb, /<step>\.\.\.<\/step>/);
 });

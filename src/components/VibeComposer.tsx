@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
@@ -18,6 +18,7 @@ import {
   Globe,
   Image as ImageIcon,
   ListPlus,
+  MessageSquare,
   Mic,
   MicOff,
   Paperclip,
@@ -28,13 +29,17 @@ import {
   ShieldCheck,
   Sliders,
   Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
   ModelProfile,
+  ModelThinkingCapability,
   OllamaModelInfo,
   QuotedExcerpt,
   SkillEntry,
+  ThinkingEffort,
   UploadedAttachment,
   WorkspaceFile,
 } from '../types/harness';
@@ -42,6 +47,53 @@ import type { QueuedPrompt } from '../utils/promptQueue';
 import type { ContextBudgetSnapshot } from '../utils/contextBudget';
 import { estimateTokens } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
+import {
+  clampThinkingLevelForCapability,
+  NO_THINKING_CAPABILITY,
+  THINKING_LEVEL_META,
+  TOGGLE_THINKING_CAPABILITY,
+} from '../utils/thinkingLevels';
+import {
+  MODE_SLASH_COMMANDS,
+  rankSlashSuggestions,
+  resolveActiveExecutionMode,
+  stripTrailingSlashToken,
+  type ExecutionMode,
+  type ModeSlashCommand,
+} from '../utils/modeSlashCommands';
+import { ModelSelector } from './ModelSelector';
+
+const ThinkingDepthBars: React.FC<{ level: ThinkingEffort; className?: string }> = ({
+  level,
+  className = '',
+}) => {
+  const depth = THINKING_LEVEL_META[level].depth;
+  const filledBars = depth === 0 ? 0 : depth === 1 ? 1 : depth === 2 ? 1 : depth === 3 ? 2 : 3;
+  const mutedFirst = depth === 1;
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex items-end gap-[2px] h-3 shrink-0 ${className}`}
+    >
+      {[0, 1, 2].map((idx) => {
+        const heights = ['h-[5px]', 'h-[8px]', 'h-[11px]'];
+        const active = idx < filledBars;
+        return (
+          <span
+            key={idx}
+            className={`w-[2.5px] rounded-full transition-colors ${heights[idx]} ${
+              active
+                ? mutedFirst
+                  ? 'bg-current opacity-65'
+                  : 'bg-current'
+                : 'bg-current opacity-20'
+            }`}
+          />
+        );
+      })}
+    </span>
+  );
+};
 
 interface VibeComposerProps {
   prompt: string;
@@ -70,11 +122,15 @@ interface VibeComposerProps {
   onTogglePlanMode?: () => void;
   deepResearchMode?: boolean;
   onToggleDeepResearchMode?: () => void;
+  onSelectMode?: (mode: ExecutionMode) => void;
   contextBudget?: ContextBudgetSnapshot | null;
   thinkingSupported: boolean;
+  thinkingCapability?: ModelThinkingCapability;
   visionSupported?: boolean;
   thinkEnabled: boolean;
   onToggleThinkEnabled: () => void;
+  thinkingLevel?: ThinkingEffort;
+  onChangeThinkingLevel?: (level: ThinkingEffort) => void;
   onOpenCommandPalette?: () => void;
   onFetchUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   profiles?: ModelProfile[];
@@ -98,6 +154,10 @@ interface VibeComposerProps {
   onToggleQueuePause?: () => void;
   onClearQueue?: () => void;
   onRunNextQueued?: () => void;
+  ttsEnabled?: boolean;
+  isSpeaking?: boolean;
+  ttsSupported?: boolean;
+  onToggleTts?: () => void;
 }
 
 const VIBE_REFINEMENTS = [
@@ -134,11 +194,15 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onTogglePlanMode,
   deepResearchMode = false,
   onToggleDeepResearchMode,
+  onSelectMode,
   contextBudget = null,
   thinkingSupported,
+  thinkingCapability,
   visionSupported,
   thinkEnabled,
   onToggleThinkEnabled,
+  thinkingLevel,
+  onChangeThinkingLevel,
   onOpenCommandPalette,
   onFetchUrl,
   profiles = [],
@@ -162,6 +226,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onToggleQueuePause,
   onClearQueue,
   onRunNextQueued,
+  ttsEnabled = false,
+  isSpeaking = false,
+  ttsSupported = true,
+  onToggleTts,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -169,6 +237,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
   const [budgetMenuOpen, setBudgetMenuOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [dictationInterim, setDictationInterim] = useState('');
@@ -177,7 +246,41 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const thinkingMenuRef = useRef<HTMLDivElement | null>(null);
   const budgetMenuRef = useRef<HTMLDivElement | null>(null);
+  const modeStripRef = useRef<HTMLDivElement | null>(null);
+  const modeBtnRefs = useRef<Record<'agent' | 'plan' | 'research', HTMLButtonElement | null>>({
+    agent: null,
+    plan: null,
+    research: null,
+  });
+  const [modeCapsule, setModeCapsule] = useState<{
+    left: number;
+    width: number;
+    visible: boolean;
+  }>({ left: 0, width: 0, visible: false });
+  const [modeCapsuleAnimated, setModeCapsuleAnimated] = useState(false);
+
+  const effectiveThinkingCapability: ModelThinkingCapability = useMemo(() => {
+    if (thinkingCapability) return thinkingCapability;
+    return thinkingSupported ? TOGGLE_THINKING_CAPABILITY : NO_THINKING_CAPABILITY;
+  }, [thinkingCapability, thinkingSupported]);
+
+  const activeThinkingLevel: ThinkingEffort = useMemo(
+    () =>
+      clampThinkingLevelForCapability(
+        thinkingLevel,
+        effectiveThinkingCapability,
+        thinkEnabled
+      ),
+    [thinkingLevel, effectiveThinkingCapability, thinkEnabled]
+  );
+
+  useEffect(() => {
+    if (effectiveThinkingCapability.mode !== 'levels' && thinkingMenuOpen) {
+      setThinkingMenuOpen(false);
+    }
+  }, [effectiveThinkingCapability.mode, thinkingMenuOpen]);
   const recognitionRef = useRef<{
     stop: () => void;
     abort?: () => void;
@@ -325,6 +428,24 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   }, [profileMenuOpen]);
 
   useEffect(() => {
+    if (!thinkingMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (thinkingMenuRef.current && !thinkingMenuRef.current.contains(e.target as Node)) {
+        setThinkingMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThinkingMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [thinkingMenuOpen]);
+
+  useEffect(() => {
     if (!budgetMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
       if (budgetMenuRef.current && !budgetMenuRef.current.contains(e.target as Node)) {
@@ -359,24 +480,87 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       .slice(0, 6);
   }, [mentionQuery, mentionUrlCandidate, workspaceFiles]);
 
-  // /skill slash autocomplete detection
-  const rawSlashSkill = useMemo(() => {
+  // /mode & /skill slash autocomplete detection
+  const rawSlashQuery = useMemo(() => {
     const match = prompt.match(/(?:^|\s)\/([a-z0-9-]*)$/i);
     return match ? match[1].toLowerCase() : null;
   }, [prompt]);
 
-  const slashSkillMatches = useMemo(() => {
-    if (rawSlashSkill === null) return [];
-    const enabled = skills.filter((s) => s.enabled);
-    return enabled
-      .filter(
-        (s) =>
-          !rawSlashSkill ||
-          s.slug.toLowerCase().includes(rawSlashSkill) ||
-          s.name.toLowerCase().includes(rawSlashSkill)
-      )
-      .slice(0, 6);
-  }, [rawSlashSkill, skills]);
+  const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
+
+  const activeExecutionMode = resolveActiveExecutionMode({
+    agentMode,
+    planMode,
+    deepResearchMode,
+  });
+
+  // Measure active mode button inside the segmented strip so the sliding capsule glides accurately
+  useLayoutEffect(() => {
+    const strip = modeStripRef.current;
+    if (!strip) return;
+
+    const updateCapsule = () => {
+      if (activeExecutionMode === 'chat') {
+        setModeCapsule((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const btn = modeBtnRefs.current[activeExecutionMode];
+      if (!btn) {
+        setModeCapsule((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const nextLeft = btn.offsetLeft;
+      const nextWidth = btn.offsetWidth;
+      setModeCapsule((prev) =>
+        prev.left === nextLeft && prev.width === nextWidth && prev.visible
+          ? prev
+          : { left: nextLeft, width: nextWidth, visible: true }
+      );
+    };
+
+    updateCapsule();
+    let rafId: number | null = null;
+    if (!modeCapsuleAnimated) {
+      rafId = window.requestAnimationFrame(() => setModeCapsuleAnimated(true));
+    }
+
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateCapsule) : null;
+    observer?.observe(strip);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [activeExecutionMode, Boolean(onTogglePlanMode), Boolean(onToggleDeepResearchMode)]);
+
+  const availableSlashModes = useMemo(
+    () =>
+      MODE_SLASH_COMMANDS.filter((entry) => {
+        if (entry.mode === 'plan' && !onTogglePlanMode && !onSelectMode) return false;
+        if (entry.mode === 'research' && !onToggleDeepResearchMode && !onSelectMode) return false;
+        return true;
+      }),
+    [onTogglePlanMode, onToggleDeepResearchMode, onSelectMode]
+  );
+
+  const rankedSlash = useMemo(() => {
+    if (rawSlashQuery === null || slashDismissedFor === prompt) {
+      return { items: [], totalMatches: 0, remainingCount: 0 };
+    }
+    return rankSlashSuggestions(rawSlashQuery, availableSlashModes, skills, 3);
+  }, [rawSlashQuery, slashDismissedFor, prompt, availableSlashModes, skills]);
+
+  const slashMenuOpen =
+    rankedSlash.items.length > 0 &&
+    mentionMatches.length === 0 &&
+    !mentionUrlCandidate;
+
+  const slashTotalItems = rankedSlash.items.length;
+
+  useEffect(() => {
+    setSlashActiveIndex(0);
+  }, [rawSlashQuery, slashTotalItems]);
 
   const hasImageAttachment = attachments.some((a) => a.kind === 'image');
   const selectedModelInfo = models.find((m) => m.name === selectedModel);
@@ -410,10 +594,38 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     }
   }, [quoteFocusNonce]);
 
+  const applyExecutionMode = (mode: ExecutionMode) => {
+    if (onSelectMode) {
+      onSelectMode(mode);
+      return;
+    }
+    if (mode === 'agent') {
+      if (!agentMode) onToggleAgentMode();
+      if (planMode && onTogglePlanMode) onTogglePlanMode();
+      if (deepResearchMode && onToggleDeepResearchMode) onToggleDeepResearchMode();
+    } else if (mode === 'plan') {
+      if (!planMode && onTogglePlanMode) onTogglePlanMode();
+    } else if (mode === 'research') {
+      if (!deepResearchMode && onToggleDeepResearchMode) onToggleDeepResearchMode();
+    } else {
+      if (agentMode) onToggleAgentMode();
+      if (planMode && onTogglePlanMode) onTogglePlanMode();
+      if (deepResearchMode && onToggleDeepResearchMode) onToggleDeepResearchMode();
+    }
+  };
+
   const handleSelectMention = (file: WorkspaceFile) => {
     onAttachWorkspaceFile(file);
     const cleaned = prompt.replace(/(?:^|\s)@[^\s]*$/, (m) => (m.startsWith(' ') ? ' ' : ''));
     onPromptChange(cleaned);
+    textareaRef.current?.focus();
+  };
+
+  const handleSelectSlashMode = (cmd: ModeSlashCommand) => {
+    applyExecutionMode(cmd.mode);
+    const cleaned = stripTrailingSlashToken(prompt);
+    onPromptChange(cleaned);
+    setSlashDismissedFor(null);
     textareaRef.current?.focus();
   };
 
@@ -422,6 +634,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       m.startsWith(' ') ? ` /${skill.slug} ` : `/${skill.slug} `
     );
     onPromptChange(replaced);
+    setSlashDismissedFor(null);
     textareaRef.current?.focus();
   };
 
@@ -452,6 +665,35 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const canLiveSteer = !demoMode && agentMode;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashMenuOpen && slashTotalItems > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashActiveIndex((idx) => (idx + 1) % slashTotalItems);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashActiveIndex((idx) => (idx - 1 + slashTotalItems) % slashTotalItems);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashDismissedFor(prompt);
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        const clamped = Math.max(0, Math.min(slashActiveIndex, slashTotalItems - 1));
+        const selected = rankedSlash.items[clamped];
+        if (selected?.kind === 'mode') {
+          handleSelectSlashMode(selected.command);
+        } else if (selected?.kind === 'skill') {
+          handleSelectSlashSkill(selected.skill);
+        }
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!hasDraftInput) return;
@@ -694,7 +936,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             onUploadFiles(e.dataTransfer.files);
           }
         }}
-        className={`relative rounded-[22px] border transition-all bg-white dark:bg-[#18181B] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/40 ${
+        className={`@container relative rounded-[22px] border transition-all bg-white dark:bg-[#18181B] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/40 ${
           dragging
             ? 'border-blue-500 ring-2 ring-blue-500/20'
             : 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2]'
@@ -738,48 +980,156 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           </div>
         )}
 
-        {/* / Skill Slash Command Autocomplete Menu */}
-        {slashSkillMatches.length > 0 && mentionMatches.length === 0 && !mentionUrlCandidate && (
+        {/* / Mode & Skill Slash Command Autocomplete Menu (strictly top 3 results) */}
+        {slashMenuOpen && (
           <div
+            role="listbox"
+            aria-label="Slash commands"
             data-testid="composer-skill-menu"
-            className="absolute bottom-full left-3 mb-2 w-96 max-w-[90vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-30"
+            className="absolute bottom-full left-3 mb-2 w-[340px] max-w-[calc(100%-24px)] rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-white/95 dark:bg-[#19191D]/95 backdrop-blur-md shadow-xl shadow-black/15 dark:shadow-black/60 p-1.5 z-30"
           >
-            <div className="px-3.5 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-              <span>Invoke Skill</span>
-              {onOpenSkills && (
-                <button
-                  type="button"
-                  onClick={onOpenSkills}
-                  className="text-blue-500 hover:underline"
-                >
-                  Manage
-                </button>
-              )}
+            <div className="space-y-0.5">
+              {rankedSlash.items.map((item, idx) => {
+                const isHighlighted = idx === slashActiveIndex;
+
+                if (item.kind === 'mode') {
+                  const cmd = item.command;
+                  const isCurrent = activeExecutionMode === cmd.mode;
+                  const iconWellClass =
+                    cmd.mode === 'agent'
+                      ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                      : cmd.mode === 'plan'
+                      ? 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400'
+                      : cmd.mode === 'research'
+                      ? 'bg-cyan-500/12 text-cyan-600 dark:text-cyan-400'
+                      : 'bg-zinc-500/10 text-zinc-500 dark:text-zinc-400';
+                  const iconEl =
+                    cmd.mode === 'agent' ? (
+                      <Bot className="w-3.5 h-3.5" />
+                    ) : cmd.mode === 'plan' ? (
+                      <ClipboardList className="w-3.5 h-3.5" />
+                    ) : cmd.mode === 'research' ? (
+                      <Compass className="w-3.5 h-3.5" />
+                    ) : (
+                      <MessageSquare className="w-3.5 h-3.5" />
+                    );
+
+                  return (
+                    <button
+                      key={`mode-${cmd.mode}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      data-testid={`composer-slash-mode-${cmd.command}`}
+                      onMouseEnter={() => setSlashActiveIndex(idx)}
+                      onClick={() => handleSelectSlashMode(cmd)}
+                      className={`w-full px-2 py-1.5 rounded-xl text-left transition-colors duration-150 flex items-center gap-2.5 cursor-pointer ${
+                        isHighlighted
+                          ? 'bg-zinc-100 dark:bg-white/[0.08]'
+                          : 'hover:bg-zinc-100/70 dark:hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-flex items-center justify-center w-7 h-7 rounded-lg shrink-0 ${iconWellClass}`}
+                      >
+                        {iconEl}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">
+                            /{cmd.command}
+                          </span>
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
+                            {cmd.label}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+                          {cmd.description}
+                        </div>
+                      </div>
+                      <div className="shrink-0 pl-1 flex items-center">
+                        {isCurrent ? (
+                          <Check
+                            className={`w-3.5 h-3.5 ${
+                              cmd.mode === 'plan'
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : cmd.mode === 'research'
+                                ? 'text-cyan-600 dark:text-cyan-400'
+                                : cmd.mode === 'agent'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-zinc-500 dark:text-zinc-400'
+                            }`}
+                          />
+                        ) : isHighlighted ? (
+                          <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                            ↵
+                          </span>
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                }
+
+                const skill = item.skill;
+                return (
+                  <button
+                    key={`skill-${skill.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isHighlighted}
+                    data-testid={`composer-skill-option-${skill.slug}`}
+                    onMouseEnter={() => setSlashActiveIndex(idx)}
+                    onClick={() => handleSelectSlashSkill(skill)}
+                    className={`w-full px-2 py-1.5 rounded-xl text-left transition-colors duration-150 flex items-center gap-2.5 cursor-pointer ${
+                      isHighlighted
+                        ? 'bg-zinc-100 dark:bg-white/[0.08]'
+                        : 'hover:bg-zinc-100/70 dark:hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-blue-500/12 text-blue-600 dark:text-blue-400 shrink-0">
+                      <BookMarked className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          /{skill.slug}
+                        </span>
+                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                          Skill
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+                        {skill.description || skill.name}
+                      </div>
+                    </div>
+                    {isHighlighted && (
+                      <span className="shrink-0 pl-1 text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                        ↵
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            {slashSkillMatches.map((skill) => (
-              <button
-                key={skill.id}
-                type="button"
-                data-testid={`composer-skill-option-${skill.slug}`}
-                onClick={() => handleSelectSlashSkill(skill)}
-                className="w-full px-3.5 py-1.5 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-start gap-2"
-              >
-                <BookMarked className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                      /{skill.slug}
-                    </span>
-                    <span className="text-zinc-600 dark:text-zinc-300 truncate">
-                      {skill.name}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                    {skill.description}
-                  </div>
-                </div>
-              </button>
-            ))}
+
+            {(rankedSlash.remainingCount > 0 || onOpenSkills) && (
+              <div className="mt-1 pt-1 px-2 border-t border-zinc-200/60 dark:border-white/[0.05] flex items-center justify-between gap-2 text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                <span className="truncate">
+                  {rankedSlash.remainingCount > 0
+                    ? `${rankedSlash.remainingCount} more · type to filter`
+                    : 'Tab or Enter to select'}
+                </span>
+                {onOpenSkills && (
+                  <button
+                    type="button"
+                    onClick={onOpenSkills}
+                    className="text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors shrink-0 cursor-pointer"
+                  >
+                    Manage skills
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1016,9 +1366,11 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               ? 'Type a follow-up to queue it while Foundry responds...'
               : deepResearchMode
               ? 'Deep Research: ask a complex question for multi-source search & cited synthesis...'
-              : 'Message Foundry... (@ files, / skills, or drop images & docs)'
+              : planMode
+              ? 'Plan Mode: describe a task to explore read-only and draft an implementation plan...'
+              : 'Message Foundry... (/ modes & skills, @ files, or drop docs)'
           }
-          className="w-full min-h-[56px] max-h-[200px] px-4 pt-3.5 pb-2 bg-transparent text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 resize-none focus:outline-none leading-relaxed"
+          className="w-full min-h-[52px] max-h-[200px] px-4 pt-3.5 pb-1.5 bg-transparent text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 resize-none focus:outline-none leading-relaxed"
         />
 
         {/* Hidden file & folder inputs */}
@@ -1048,200 +1400,179 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           }}
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-y-2 gap-x-2 px-3 pb-2.5 pt-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-0.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Upload files"
-              title="Upload images, PDFs, Word (.docx), or code files"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
+        {/* Row 1: Immediately accessible 3-mode strip (Agent, Plan, Research) + Auto-Verify & session context */}
+        <div
+          data-testid="composer-mode-row"
+          className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2 min-w-0"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div
+              ref={modeStripRef}
+              role="group"
+              aria-label="Execution modes"
+              data-testid="composer-mode-strip"
+              className="relative inline-flex items-center p-0.5 rounded-xl bg-zinc-100/90 dark:bg-white/[0.04] border border-zinc-200/70 dark:border-white/[0.06] shrink-0"
             >
-              <Paperclip className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => folderInputRef.current?.click()}
-              aria-label="Upload folder"
-              title="Import local folder"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
-            >
-              <FolderUp className="w-4 h-4" />
-            </button>
-
-            {onFetchUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  setUrlBarOpen((v) => !v);
-                  setUrlError(null);
+              {/* Sliding active mode capsule */}
+              <span
+                aria-hidden="true"
+                data-testid="composer-mode-capsule"
+                data-active-mode={activeExecutionMode}
+                style={{
+                  width: `${modeCapsule.width}px`,
+                  transform: `translate3d(${modeCapsule.left}px, 0, 0)${
+                    modeCapsule.visible ? '' : ' scale(0.95)'
+                  }`,
                 }}
-                aria-pressed={urlBarOpen}
-                aria-label="Fetch URL"
-                title="Fetch public docs URL as Markdown"
-                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 ${
-                  urlBarOpen
-                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+                className={`pointer-events-none absolute top-0.5 bottom-0.5 left-0 z-0 rounded-[9px] will-change-transform ${
+                  modeCapsuleAnimated
+                    ? 'transition-[transform,width,opacity,background-color,box-shadow] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+                    : ''
+                } ${modeCapsule.visible && modeCapsule.width > 0 ? 'opacity-100' : 'opacity-0'} ${
+                  activeExecutionMode === 'research'
+                    ? 'bg-white dark:bg-cyan-500/18 shadow-xs ring-1 ring-cyan-500/20 dark:ring-cyan-400/30 dark:shadow-[0_1px_8px_-2px_rgba(6,182,212,0.32)]'
+                    : activeExecutionMode === 'plan'
+                    ? 'bg-white dark:bg-indigo-500/20 shadow-xs ring-1 ring-indigo-500/20 dark:ring-indigo-400/30 dark:shadow-[0_1px_8px_-2px_rgba(99,102,241,0.32)]'
+                    : 'bg-white dark:bg-emerald-500/18 shadow-xs ring-1 ring-emerald-500/20 dark:ring-emerald-400/30 dark:shadow-[0_1px_8px_-2px_rgba(16,185,129,0.28)]'
                 }`}
-              >
-                <Globe className="w-4 h-4" />
-              </button>
-            )}
+              />
 
-            <button
-              type="button"
-              data-testid="composer-dictation-btn"
-              onClick={handleToggleDictation}
-              aria-pressed={dictating}
-              aria-label={dictating ? 'Stop voice dictation' : 'Start voice dictation'}
-              title={dictating ? 'Stop voice dictation' : 'Voice dictation'}
-              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 ${
-                dictating
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-              }`}
-            >
-              {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
+              {(() => {
+                const isAgentActive = agentMode && !planMode && !deepResearchMode;
+                return (
+                  <button
+                    ref={(el) => {
+                      modeBtnRefs.current.agent = el;
+                    }}
+                    type="button"
+                    data-testid="composer-agent-mode-toggle"
+                    aria-pressed={isAgentActive}
+                    title={
+                      isAgentActive
+                        ? 'Agent Mode active — click to switch to Direct Chat'
+                        : 'Agent Mode: autonomous tools, commands & workspace edits'
+                    }
+                    onClick={() => {
+                      if (isAgentActive) {
+                        onToggleAgentMode();
+                      } else {
+                        if (!agentMode) onToggleAgentMode();
+                        if (planMode && onTogglePlanMode) onTogglePlanMode();
+                        if (deepResearchMode && onToggleDeepResearchMode) {
+                          onToggleDeepResearchMode();
+                        }
+                      }
+                    }}
+                    className={`relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                      isAgentActive
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    <Bot className="w-3.5 h-3.5 shrink-0" />
+                    <span>Agent</span>
+                  </button>
+                );
+              })()}
 
-            <div className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-1 shrink-0" />
+              {onTogglePlanMode && (
+                <button
+                  ref={(el) => {
+                    modeBtnRefs.current.plan = el;
+                  }}
+                  type="button"
+                  data-testid="composer-plan-mode-toggle"
+                  aria-pressed={planMode}
+                  title={
+                    planMode
+                      ? 'Plan Mode active — click to turn off'
+                      : 'Plan Mode: read-only exploration & editable plan for approval'
+                  }
+                  onClick={onTogglePlanMode}
+                  className={`relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                    planMode
+                      ? 'text-indigo-700 dark:text-indigo-300'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                  <span>Plan</span>
+                </button>
+              )}
 
-            <button
-              type="button"
-              onClick={onToggleAgentMode}
-              aria-pressed={agentMode}
-              title="Toggle autonomous agent tools & surgical patching"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
-                agentMode
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              <Bot className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Agent</span>
-            </button>
+              {onToggleDeepResearchMode && (
+                <button
+                  ref={(el) => {
+                    modeBtnRefs.current.research = el;
+                  }}
+                  type="button"
+                  data-testid="composer-deep-research-toggle"
+                  aria-pressed={deepResearchMode}
+                  title={
+                    deepResearchMode
+                      ? 'Deep Research active — click to turn off'
+                      : 'Deep Research: multi-source search & cited synthesis report'
+                  }
+                  onClick={onToggleDeepResearchMode}
+                  className={`relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                    deepResearchMode
+                      ? 'text-cyan-700 dark:text-cyan-300'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" />
+                  <span>Research</span>
+                </button>
+              )}
+            </div>
 
-            {onTogglePlanMode && (
-              <button
-                type="button"
-                data-testid="composer-plan-mode-toggle"
-                onClick={onTogglePlanMode}
-                aria-pressed={planMode}
-                title={
-                  planMode
-                    ? 'Plan Mode ON — read-only exploration producing an editable plan for approval'
-                    : 'Plan Mode OFF — click to explore read-only and review a plan before executing'
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
-                  planMode
-                    ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Plan</span>
-              </button>
-            )}
-
-            {onToggleDeepResearchMode && (
-              <button
-                type="button"
-                data-testid="composer-deep-research-toggle"
-                onClick={onToggleDeepResearchMode}
-                aria-pressed={deepResearchMode}
-                title={
-                  deepResearchMode
-                    ? 'Deep Research ON — runs multi-step parallel web searches, reads primary sources, and synthesizes a cited report'
-                    : 'Deep Research OFF — click to enable multi-source web research with citations'
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
-                  deepResearchMode
-                    ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <Compass className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Research</span>
-              </button>
-            )}
-
-            {agentMode && onToggleAutoVerify && (
+            {agentMode && !planMode && !deepResearchMode && onToggleAutoVerify && (
               <button
                 type="button"
                 data-testid="composer-autoverify-toggle"
-                onClick={onToggleAutoVerify}
                 aria-pressed={autoVerifyEnabled}
-                aria-label="Toggle auto-verify after edits"
+                aria-label={autoVerifyEnabled ? 'Disable Auto-Verify' : 'Enable Auto-Verify'}
                 title={
                   autoVerifyEnabled
-                    ? `Auto-verify ON (${autoVerifyCommand === 'auto' || !autoVerifyCommand ? 'auto-detect' : autoVerifyCommand}) — verifies changes automatically after code is written`
-                    : `Auto-verify OFF (${autoVerifyCommand === 'auto' || !autoVerifyCommand ? 'auto-detect' : autoVerifyCommand}) — click to auto-verify changes after code is written`
+                    ? `Auto-Verify ON (${autoVerifyCommand && autoVerifyCommand !== 'auto' ? autoVerifyCommand : 'auto-detect build/test'})`
+                    : 'Auto-Verify OFF — click to automatically verify edits'
                 }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors shrink-0 ${
+                onClick={onToggleAutoVerify}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   autoVerifyEnabled
-                    ? 'bg-blue-500/12 text-blue-600 dark:text-blue-400'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                    ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/16'
+                    : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                 }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Verify</span>
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden @[440px]:inline">Verify</span>
               </button>
             )}
+          </div>
 
-            {thinkingSupported && (
-              <button
-                type="button"
-                onClick={onToggleThinkEnabled}
-                aria-pressed={thinkEnabled}
-                aria-label="Thinking"
-                title="Thinking"
-                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 ${
-                  thinkEnabled
-                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <Brain className="w-4 h-4" />
-              </button>
-            )}
-
-            <select
-              aria-label="Active model"
-              value={selectedModel}
-              onChange={(e) => onSelectModel(e.target.value)}
-              className="text-xs font-mono bg-transparent hover:bg-zinc-100 dark:hover:bg-white/[0.06] rounded-xl px-2 py-1.5 text-zinc-700 dark:text-zinc-300 min-w-[90px] max-w-[165px] truncate focus:outline-none focus:bg-zinc-100 dark:focus:bg-white/[0.08] cursor-pointer transition-colors"
-            >
-              {models.map((m) => (
-                <option
-                  key={m.name}
-                  value={m.name}
-                  className="bg-white dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100"
-                >
-                  {m.name}
-                </option>
-              ))}
-            </select>
-
+          <div className="flex items-center gap-1 shrink-0">
             {profiles.length > 0 && onSelectProfile && (
-              <div ref={profileMenuRef} className="relative">
+              <div ref={profileMenuRef} className="relative shrink-0">
                 <button
                   type="button"
                   aria-label="Model profile"
                   aria-haspopup="listbox"
                   aria-expanded={profileMenuOpen}
                   data-testid="composer-profile-select"
+                  title={`Profile: ${activeProfileObj?.name || 'Profile'}`}
                   onClick={() => setProfileMenuOpen((open) => !open)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white transition-colors max-w-[148px] ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[540px]:px-2 py-1 text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors max-w-[136px] cursor-pointer ${
                     profileMenuOpen
                       ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
                       : 'hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   <Sliders className="w-3 h-3 text-zinc-400 shrink-0" />
-                  <span className="truncate">{activeProfileObj?.name || 'Profile'}</span>
+                  <span className="truncate hidden @[540px]:inline">
+                    {activeProfileObj?.name || 'Profile'}
+                  </span>
                   <ChevronDown
-                    className={`w-3 h-3 text-zinc-400 shrink-0 transition-transform ${
+                    className={`hidden @[540px]:inline w-3 h-3 text-zinc-400 shrink-0 transition-transform ${
                       profileMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
@@ -1252,7 +1583,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     role="listbox"
                     aria-label="Model profiles"
                     data-testid="composer-profile-menu"
-                    className="absolute bottom-full left-0 mb-2 w-64 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-40"
+                    className="absolute bottom-full right-0 mb-2 w-64 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-40"
                   >
                     <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                       Persona / Profile
@@ -1297,30 +1628,16 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 )}
               </div>
             )}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-            {onOpenCommandPalette && (
-              <button
-                type="button"
-                onClick={onOpenCommandPalette}
-                aria-label="Open command palette"
-                title="Command Palette (Ctrl+K)"
-                className="hidden md:inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0 transition-colors"
-              >
-                <Command className="w-3 h-3" />K
-              </button>
-            )}
 
             {contextBudget ? (
-              <div ref={budgetMenuRef} className="relative hidden sm:block">
+              <div ref={budgetMenuRef} className="relative hidden @[420px]:block">
                 <button
                   type="button"
                   data-testid="context-budget-btn"
                   onClick={() => setBudgetMenuOpen((v) => !v)}
                   aria-expanded={budgetMenuOpen}
                   title="Inspect per-category context window budget"
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-mono tabular-nums transition-colors ${
+                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
                     contextBudget.status === 'critical'
                       ? 'bg-red-500/12 text-red-600 dark:text-red-400'
                       : contextBudget.status === 'warning'
@@ -1396,8 +1713,266 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               </span>
             ) : null}
 
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                aria-label="Open command palette"
+                title="Command Palette (Ctrl+K)"
+                className="hidden @[620px]:inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[11px] font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0 transition-colors cursor-pointer"
+              >
+                <Command className="w-3 h-3" />K
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Attachments, Voice/TTS, Model Selector, Thinking Control & Primary Send */}
+        <div
+          data-testid="composer-bottom-row"
+          className="flex items-center justify-between gap-1.5 px-3 pt-1.5 pb-2.5 border-t border-zinc-200/60 dark:border-white/[0.05] min-w-0"
+        >
+          <div className="flex items-center gap-0.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Upload files"
+              title="Upload images, PDFs, Word (.docx), or code files"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => folderInputRef.current?.click()}
+              aria-label="Upload folder"
+              title="Import local folder"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
+            >
+              <FolderUp className="w-3.5 h-3.5" />
+            </button>
+
+            {onFetchUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUrlBarOpen((v) => !v);
+                  setUrlError(null);
+                }}
+                aria-pressed={urlBarOpen}
+                aria-label="Fetch URL"
+                title="Fetch public docs URL as Markdown"
+                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 ${
+                  urlBarOpen
+                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="composer-dictation-btn"
+              onClick={handleToggleDictation}
+              aria-pressed={dictating}
+              aria-label={dictating ? 'Stop voice dictation' : 'Start voice dictation'}
+              title={dictating ? 'Stop voice dictation' : 'Voice dictation'}
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 ${
+                dictating
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+              }`}
+            >
+              {dictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            </button>
+
+            {onToggleTts && (
+              <button
+                type="button"
+                data-testid="composer-tts-btn"
+                onClick={onToggleTts}
+                disabled={!ttsSupported}
+                aria-pressed={isSpeaking || ttsEnabled}
+                aria-label={
+                  isSpeaking
+                    ? 'Stop reading aloud'
+                    : ttsEnabled
+                    ? 'Disable read aloud (TTS)'
+                    : 'Read replies aloud (TTS)'
+                }
+                title={
+                  !ttsSupported
+                    ? 'Text-to-speech is not supported in this browser'
+                    : isSpeaking
+                    ? 'Speaking — click to stop'
+                    : ttsEnabled
+                    ? 'Auto-read aloud ON — click to turn off'
+                    : 'Read replies aloud (Text-to-Speech)'
+                }
+                className={`relative inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 disabled:opacity-35 disabled:pointer-events-none ${
+                  isSpeaking
+                    ? 'bg-sky-500/18 text-sky-600 dark:text-sky-400'
+                    : ttsEnabled
+                    ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+                }`}
+              >
+                {isSpeaking ? (
+                  <VolumeX className="w-3.5 h-3.5" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+                {(ttsEnabled || isSpeaking) && (
+                  <span
+                    className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-sky-500 ${
+                      isSpeaking ? 'animate-pulse' : ''
+                    }`}
+                  />
+                )}
+              </button>
+            )}
+
+            <div className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-1 shrink-0" />
+
+            <ModelSelector
+              models={models}
+              selectedModel={selectedModel}
+              onSelectModel={onSelectModel}
+            />
+
+            {/* Model-aware inline Thinking control: hidden when unsupported, binary toggle for toggle-only models, crisp level selector for multi-level models */}
+            {effectiveThinkingCapability.mode === 'toggle' && (
+              <button
+                type="button"
+                data-testid="composer-thinking-quick-btn"
+                data-thinking-mode="toggle"
+                onClick={onToggleThinkEnabled}
+                aria-pressed={thinkEnabled}
+                aria-label={
+                  thinkEnabled ? 'Disable extended thinking' : 'Enable extended thinking'
+                }
+                title={
+                  thinkEnabled
+                    ? 'Extended Thinking ON — click to turn off'
+                    : 'Extended Thinking OFF — click to turn on'
+                }
+                className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[440px]:px-2 py-1 text-xs font-medium transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
+                  thinkEnabled
+                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 hover:bg-blue-500/18'
+                    : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Brain className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden @[440px]:inline">Think</span>
+              </button>
+            )}
+
+            {effectiveThinkingCapability.mode === 'levels' && (
+              <div ref={thinkingMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="composer-thinking-quick-btn"
+                  data-thinking-mode="levels"
+                  data-thinking-level={activeThinkingLevel}
+                  aria-haspopup="menu"
+                  aria-expanded={thinkingMenuOpen}
+                  aria-label={`Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label}`}
+                  title={`Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label} (${THINKING_LEVEL_META[activeThinkingLevel].description})`}
+                  onClick={() => setThinkingMenuOpen((open) => !open)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[420px]:px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    activeThinkingLevel !== 'off'
+                      ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/16'
+                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <ThinkingDepthBars level={activeThinkingLevel} />
+                  <span className="hidden @[420px]:inline">
+                    {THINKING_LEVEL_META[activeThinkingLevel].shortLabel}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-65 shrink-0 transition-transform ${
+                      thinkingMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {thinkingMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Thinking effort levels"
+                    data-testid="composer-thinking-menu"
+                    className="absolute bottom-full left-0 mb-2 w-60 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-1.5 z-40"
+                  >
+                    <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                        Thinking Effort
+                      </span>
+                      <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
+                        {effectiveThinkingCapability.levels.length} levels
+                      </span>
+                    </div>
+                    <div className="space-y-0.5 mt-0.5">
+                      {effectiveThinkingCapability.levels.map((level) => {
+                        const meta = THINKING_LEVEL_META[level];
+                        const selected = activeThinkingLevel === level;
+                        return (
+                          <button
+                            key={level}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            data-testid={`thinking-level-option-${level}`}
+                            onClick={() => {
+                              onChangeThinkingLevel?.(level);
+                              setThinkingMenuOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 ${
+                              selected
+                                ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <ThinkingDepthBars
+                                level={level}
+                                className={`mt-0.5 ${
+                                  selected
+                                    ? 'text-blue-600 dark:text-blue-400'
+                                    : 'text-zinc-400 dark:text-zinc-500'
+                                }`}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium leading-tight">
+                                  {meta.label}
+                                </div>
+                                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                                  {meta.description}
+                                </div>
+                              </div>
+                            </div>
+                            {selected && (
+                              <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!effectiveThinkingCapability.canDisable && (
+                      <div className="mt-1.5 pt-1.5 px-2.5 pb-1 border-t border-zinc-200/70 dark:border-white/[0.06] text-[10.5px] text-zinc-400 dark:text-zinc-500 leading-snug">
+                        Always enabled on this model; choose reasoning depth.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
             {isStreaming ? (
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 {canLiveSteer && onSteerPrompt && (
                   <button
                     type="button"
@@ -1406,10 +1981,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Steer running agent on next step"
                     title="Inject into active agent on next step (Cmd/Ctrl+Enter)"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                   >
                     <CornerDownRight className="w-3.5 h-3.5" />
-                    Steer
+                    <span className="hidden @[500px]:inline">Steer</span>
                   </button>
                 )}
                 {onQueuePrompt && (
@@ -1420,10 +1995,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Queue follow-up prompt"
                     title="Queue follow-up prompt after run (Enter)"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                   >
                     <ListPlus className="w-3.5 h-3.5" />
-                    Queue
+                    <span className="hidden @[500px]:inline">Queue</span>
                   </button>
                 )}
                 <button
@@ -1446,7 +2021,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 disabled={!hasDraftInput}
                 aria-label="Send prompt"
                 title="Send prompt (Enter)"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-25 disabled:pointer-events-none text-white dark:text-zinc-950 transition-all shrink-0"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-25 disabled:pointer-events-none text-white dark:text-zinc-950 transition-all shrink-0 cursor-pointer"
               >
                 <ArrowUp className="w-4 h-4 stroke-[2.25]" />
               </button>

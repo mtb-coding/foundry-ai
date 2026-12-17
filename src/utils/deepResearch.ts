@@ -23,15 +23,16 @@ export function buildDeepResearchDirective(options: {
   if (!webToolsEnabled) {
     return `<deep_research_mode>
 Deep Research Mode is ACTIVE, but live Web Search tools are currently disabled in Settings.
-1. Thoroughly inspect all available workspace files, artifacts, and persistent memories yourself in a focused multi-turn loop (do NOT spawn sub-agents).
-2. Clearly note that live web search is disabled (and that enabling Web Search in Settings unlocks live multi-source web verification).
-3. Present your synthesis directly in chat (do NOT call write_file or create .md files unless the user explicitly asked to save a file). Write a cohesive, prose-first report with clear section headings, substantive paragraphs citing the files/memories you examined, and any open gaps.
+1. Narrate Each Phase with <step> Tags: Before each inspection round and before writing your final synthesis, emit a short, specific milestone title wrapped in <step>...</step> tags (3-7 words matching what you are actually doing, e.g., <step>Auditing local auth middleware</step>, <step>Cross-checking saved architecture memories</step>, <step>Synthesizing workspace findings</step>). Avoid generic labels.
+2. Thoroughly inspect all available workspace files, artifacts, and persistent memories yourself in a focused multi-turn loop (do NOT spawn sub-agents).
+3. Clearly note that live web search is disabled (and that enabling Web Search in Settings unlocks live multi-source web verification).
+4. Present your synthesis directly in chat (do NOT call write_file or create .md files unless the user explicitly asked to save a file). Write a cohesive, prose-first report with clear section headings, substantive paragraphs citing the files/memories you examined, and any open gaps.
 </deep_research_mode>`;
   }
 
   return `<deep_research_mode>
 Deep Research Mode is ACTIVE. Conduct thorough, multi-step research and reasoning directly in a single-agent multi-turn loop before writing your final report (do NOT spawn sub-agents — handle all searches and page reads yourself to keep compute efficient):
-1. Decompose & Narrate Milestones: Break the question into 2-3 research angles scaled to the complexity of the task. Before each tool round, state a short bold milestone heading (e.g., **Assessing user intent**, **Comparing primary benchmarks**, **Cross-checking recent updates**) and 1-2 brief reasoning bullets explaining what you learned and what you are checking next. Call get_current_time first if recency or dates matter.
+1. Decompose & Name Each Step with <step> Tags: Break the question into 2-3 research angles scaled to the complexity of the task. At the start of every research round—and right before your final report—emit a concise, specific step title wrapped in <step>...</step> tags (3-7 words describing what you are actually investigating in that round, e.g., <step>Mapping SQLite WAL vs DuckDB locks</step>, <step>Verifying 2026 NVMe scan benchmarks</step>, <step>Synthesizing local analytics trade-offs</step>), followed by 1-2 brief reasoning bullets explaining what you learned and what you are checking next. Avoid vague labels like "Step 1" or "Researching". Call get_current_time first if recency or dates matter.
 2. Focused Search Rounds: Issue 1-3 targeted web_search calls per round covering distinct angles. For recent developments, pass topic="news" and recency ("day"/"week"/"month").
 3. Read Primary Sources: Use fetch_url on the most authoritative, primary sources (official docs, papers, primary announcements, benchmarks) rather than relying only on short search snippets.
 4. Verify & Cross-Check: Corroborate key facts, dates, and numbers across at least 2 independent sources; note conflicting evidence or uncertainty honestly.

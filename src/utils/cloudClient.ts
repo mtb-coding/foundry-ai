@@ -200,6 +200,7 @@ export async function streamCloudWireTurn(params: {
     top_p: settings.topP,
     max_tokens: settings.maxTokens,
     think: settings.thinkEnabled,
+    thinking_level: settings.thinkingLevel,
     max_thinking_tokens: settings.maxThinkingTokens,
     prompt_caching: settings.promptCachingEnabled !== false,
   };

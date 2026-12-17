@@ -3,14 +3,17 @@ import {
   Archive,
   ArrowDown,
   BookMarked,
+  Bot,
   Brain,
   CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  ClipboardList,
   Code2,
   Columns2,
+  Compass,
   EyeOff,
   FileCode2,
   FileText,
@@ -49,6 +52,7 @@ import type {
   McpToolDescriptor,
   MemoryEntry,
   ModelProfile,
+  ModelThinkingCapability,
   OllamaModelInfo,
   ParsedArtifact,
   ParsedFileOp,
@@ -60,10 +64,19 @@ import type {
   SkillEntry,
   StudioProject,
   StudioSession,
+  ThinkingEffort,
   ToolApprovalRule,
   UploadedAttachment,
   WorkspaceFile,
 } from './types/harness';
+import {
+  NO_THINKING_CAPABILITY,
+  resolveModelThinkingCapability,
+} from './utils/thinkingLevels';
+import {
+  parseLeadingModeSlashCommand,
+  type ExecutionMode,
+} from './utils/modeSlashCommands';
 import { removeApprovalRule, upsertApprovalRule } from './utils/approvalRules';
 import {
   buildHarnessSystemPrompt,
@@ -243,6 +256,8 @@ import { ChatMessageCard } from './components/ChatMessageCard';
 import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
 import { VibeComposer } from './components/VibeComposer';
+import { AskUserCard } from './components/AskUserCard';
+import { findActiveClarificationStep } from './utils/agentActivityTimeline';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { MemoryModal } from './components/MemoryModal';
@@ -258,11 +273,12 @@ import { collectRepoRules } from './utils/repoRules';
 import { fetchDiskRepoRulesApi } from './utils/harnessAdvancedApi';
 import {
   clearDraftForSession,
+  computeScrollFollowState,
   findInChatMatches,
-  isNearScrollBottom,
   loadDraftMap,
   saveDraftForSession,
 } from './utils/chatUX';
+import { isSpeechSynthesisSupported, speakText, stopSpeaking } from './utils/speechSynthesis';
 import { playCompletionChime, setTabCompletionBadge } from './utils/completionNotify';
 import {
   aggregateSessionCost,
@@ -331,6 +347,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   memoryEnabled: true,
   webToolsEnabled: true,
   thinkEnabled: true,
+  thinkingLevel: 'medium',
   maxThinkingTokens: 1024,
   activeProfileId: 'standard',
   provider: 'ollama',
@@ -352,23 +369,131 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   },
 };
 
-const STARTER_CARDS = [
-  {
-    title: 'Sprint Kanban Board',
-    subtitle: 'Multi-file React + TypeScript board with live workspace imports',
-    prompt: 'Build an interactive Sprint Kanban Board app in React with columns, task creation, and search.',
-  },
-  {
-    title: '16-Step Audio Sequencer',
-    subtitle: 'Web Audio drum & bass matrix with live BPM tempo control',
-    prompt: 'Create a 16-step Web Audio synthesizer and drum sequencer with live BPM control.',
-  },
-  {
-    title: 'Architecture Diagram',
-    subtitle: 'Live Mermaid flowchart rendered straight to SVG in Studio',
-    prompt: 'Create a Mermaid architecture diagram showing the local Ollama harness and surgical patch loop.',
-  },
-];
+interface StarterCardItem {
+  title: string;
+  subtitle: string;
+  prompt: string;
+}
+
+function getStarterCardsForMode(opts: {
+  agentMode: boolean;
+  planMode: boolean;
+  deepResearchMode: boolean;
+}): {
+  eyebrow: string;
+  headline: string;
+  description: string;
+  cards: StarterCardItem[];
+} {
+  if (opts.deepResearchMode) {
+    return {
+      eyebrow: 'Deep Research Mode',
+      headline: 'What should we investigate?',
+      description:
+        'Runs parallel web searches, reads primary sources, and synthesizes a structured report with inline citations.',
+      cards: [
+        {
+          title: 'Hybrid OLTP + OLAP Engines',
+          subtitle: 'Compare DuckDB, SQLite, and Postgres analytics patterns with benchmarks',
+          prompt:
+            'Research hybrid OLTP + OLAP local architectures comparing SQLite, DuckDB, and Postgres for desktop apps with tradeoffs and citations.',
+        },
+        {
+          title: 'Local LLM Runtimes 2026',
+          subtitle: 'Ollama vs llama.cpp vs WebGPU memory, quantization, and throughput',
+          prompt:
+            'Compare Ollama, llama.cpp, and WebGPU local inference engines across quantization quality, memory overhead, and tool-calling reliability.',
+        },
+        {
+          title: 'MCP Server Sandboxing',
+          subtitle: 'Security boundaries, least-privilege tool policies, and audit trails',
+          prompt:
+            'Research best practices for sandboxing Model Context Protocol (MCP) servers, command approvals, and prompt-injection defense.',
+        },
+      ],
+    };
+  }
+  if (opts.planMode) {
+    return {
+      eyebrow: 'Plan Mode · Read-Only',
+      headline: 'What shall we design first?',
+      description:
+        'Explores your workspace safely without modifying files, then delivers an editable plan for your approval before execution.',
+      cards: [
+        {
+          title: 'Auth & RBAC Architecture',
+          subtitle: 'Map roles, session storage, and route guards before writing code',
+          prompt:
+            'Explore the current workspace and draft an implementation plan for role-based access control and audit logging.',
+        },
+        {
+          title: 'Zero-Downtime Migration',
+          subtitle: 'Sequence schema changes, dual-writes, and safe rollback steps',
+          prompt:
+            'Create a step-by-step migration plan for moving client state to a versioned SQLite schema with rollback checkpoints.',
+        },
+        {
+          title: 'Performance Refactor Plan',
+          subtitle: 'Identify render bottlenecks and stage incremental optimizations',
+          prompt:
+            'Inspect the project structure and propose a prioritized refactoring plan to reduce bundle size and re-renders.',
+        },
+      ],
+    };
+  }
+  if (opts.agentMode) {
+    return {
+      eyebrow: 'Agent Mode',
+      headline: 'What are we building today?',
+      description:
+        'Autonomous local harness for workspace inspection, surgical code edits, verification commands, and live React artifacts.',
+      cards: [
+        {
+          title: 'Audit Workspace & Fix Issues',
+          subtitle: 'Inspect files, run tests, diagnose regressions, and patch cleanly',
+          prompt: 'find something useful to do and do it',
+        },
+        {
+          title: 'Clarify Scope First',
+          subtitle: 'Ask quick structured questions before scaffolding a feature',
+          prompt: 'Use your ask user tool to ask me a few questions before we start building.',
+        },
+        {
+          title: 'Sprint Kanban Board',
+          subtitle: 'Multi-file React + TypeScript board with live workspace preview',
+          prompt:
+            'Build an interactive Sprint Kanban Board app in React with columns, task creation, and search.',
+        },
+      ],
+    };
+  }
+  return {
+    eyebrow: 'Studio Chat',
+    headline: 'What are we creating today?',
+    description:
+      'Local Ollama studio for live React artifacts, interactive audio/SVG tools, diagrams, and grounded conversations.',
+    cards: [
+      {
+        title: 'Sprint Kanban Board',
+        subtitle: 'Multi-file React + TypeScript board with live workspace imports',
+        prompt:
+          'Build an interactive Sprint Kanban Board app in React with columns, task creation, and search.',
+      },
+      {
+        title: '16-Step Audio Sequencer',
+        subtitle: 'Web Audio drum & bass matrix with live BPM tempo control',
+        prompt:
+          'Create a 16-step Web Audio synthesizer and drum sequencer with live BPM control.',
+      },
+      {
+        title: 'Architecture Diagram',
+        subtitle: 'Live Mermaid flowchart rendered straight to SVG in Studio',
+        prompt:
+          'Create a Mermaid architecture diagram showing the local Ollama harness and surgical patch loop.',
+      },
+    ],
+  };
+}
 
 function createEmptySession(model: string): StudioSession {
   return {
@@ -532,6 +657,30 @@ export default function App() {
   const sessionApprovalRulesRef = useRef<ToolApprovalRule[]>(sessionApprovalRules);
   sessionApprovalRulesRef.current = sessionApprovalRules;
 
+  const handleSelectExecutionMode = useCallback((mode: ExecutionMode) => {
+    if (mode === 'agent') {
+      setPlanMode(false);
+      setDeepResearchMode(false);
+      setSettings((curr) => (curr.agentMode ? curr : { ...curr, agentMode: true }));
+    } else if (mode === 'plan') {
+      setDeepResearchMode(false);
+      setPlanMode(true);
+      setSettings((curr) => (curr.agentMode ? curr : { ...curr, agentMode: true }));
+    } else if (mode === 'research') {
+      setPlanMode(false);
+      setDeepResearchMode(true);
+      setSettings((curr) =>
+        curr.agentMode && curr.webToolsEnabled
+          ? curr
+          : { ...curr, agentMode: true, webToolsEnabled: true }
+      );
+    } else {
+      setPlanMode(false);
+      setDeepResearchMode(false);
+      setSettings((curr) => (curr.agentMode ? { ...curr, agentMode: false } : curr));
+    }
+  }, []);
+
   const handleTogglePlanMode = useCallback(() => {
     setPlanMode((prev) => {
       const next = !prev;
@@ -656,8 +805,111 @@ export default function App() {
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
-  const userScrolledUpRef = useRef(false);
-  userScrolledUpRef.current = userScrolledUp;
+  const autoFollowRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+
+  const ttsSupported = useMemo(() => isSpeechSynthesisSupported(), []);
+  const [ttsAutoRead, setTtsAutoRead] = useState(false);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const lastAutoSpokenIdRef = useRef<string | null>(null);
+
+  const scrollChatToBottom = useCallback((smooth = false) => {
+    const el = chatScrollRef.current;
+    autoFollowRef.current = true;
+    setUserScrolledUp(false);
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      window.setTimeout(() => {
+        if (chatScrollRef.current) {
+          lastScrollTopRef.current = chatScrollRef.current.scrollTop;
+        }
+        programmaticScrollRef.current = false;
+      }, 380);
+    } else {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      requestAnimationFrame(() => {
+        if (chatScrollRef.current) {
+          lastScrollTopRef.current = chatScrollRef.current.scrollTop;
+        }
+        programmaticScrollRef.current = false;
+      });
+    }
+  }, []);
+
+  const handleToggleSpeakMessage = useCallback(
+    (messageId: string, text: string) => {
+      if (speakingMessageId === messageId) {
+        stopSpeaking();
+        setSpeakingMessageId(null);
+        return;
+      }
+      if (!ttsSupported) return;
+      setSpeakingMessageId(messageId);
+      const started = speakText(text, {
+        onEnd: () => {
+          setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
+        },
+        onError: () => {
+          setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
+        },
+      });
+      if (!started) {
+        setSpeakingMessageId(null);
+      }
+    },
+    [speakingMessageId, ttsSupported]
+  );
+
+  const handleComposerTtsToggle = useCallback(() => {
+    if (speakingMessageId) {
+      stopSpeaking();
+      setSpeakingMessageId(null);
+      return;
+    }
+    if (!ttsSupported) return;
+    setTtsAutoRead((prev) => {
+      const next = !prev;
+      if (next) {
+        const latestAssistant = [...activeSessionRef.current.messages]
+          .reverse()
+          .find((m) => m.role === 'assistant' && m.content.trim());
+        if (latestAssistant) {
+          const parsed = parseAssistantResponse(latestAssistant.content);
+          const prose = parsed.segments
+            .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
+            .map((s) => s.text.trim())
+            .filter(Boolean)
+            .join('\n\n')
+            .trim();
+          const speechSource = prose || latestAssistant.content;
+          if (speechSource) {
+            lastAutoSpokenIdRef.current = latestAssistant.id;
+            setSpeakingMessageId(latestAssistant.id);
+            const started = speakText(speechSource, {
+              onEnd: () => {
+                setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
+              },
+              onError: () => {
+                setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
+              },
+            });
+            if (!started) {
+              setSpeakingMessageId(null);
+            }
+          }
+        }
+      } else {
+        stopSpeaking();
+        setSpeakingMessageId(null);
+      }
+      return next;
+    });
+  }, [speakingMessageId, ttsSupported]);
 
   const [promptQueues, setPromptQueues] = useState<SessionPromptQueues>(() => loadPromptQueues());
   const promptQueuesRef = useRef<SessionPromptQueues>(promptQueues);
@@ -683,6 +935,9 @@ export default function App() {
   const [quoteFocusNonce, setQuoteFocusNonce] = useState(0);
   const [isStreaming, setIsStreaming] = useState(false);
   const [thinkingSupported, setThinkingSupported] = useState(false);
+  const [thinkingCapability, setThinkingCapability] = useState<ModelThinkingCapability>(
+    NO_THINKING_CAPABILITY
+  );
   const [visionSupported, setVisionSupported] = useState(false);
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
@@ -756,7 +1011,11 @@ export default function App() {
       setInChatSearchOpen(false);
       setInChatSearchQuery('');
       setInChatSearchIdx(0);
+      autoFollowRef.current = true;
+      lastScrollTopRef.current = 0;
       setUserScrolledUp(false);
+      stopSpeaking();
+      setSpeakingMessageId(null);
       return;
     }
     saveDraftForSession(activeSession.id, prompt);
@@ -795,13 +1054,50 @@ export default function App() {
     };
   }, []);
 
-  // Smart auto-scroll during streaming: follow only if the user hasn't scrolled up
-  const lastMsgLen = activeSession.messages[activeSession.messages.length - 1]?.content?.length || 0;
+  // Smart auto-scroll during streaming: follow only while autoFollowRef stays latched
+  const lastSessionMsg = activeSession.messages[activeSession.messages.length - 1];
+  const lastStepTail =
+    lastSessionMsg?.agentSteps?.[lastSessionMsg.agentSteps.length - 1];
+  const lastMsgScrollSig = lastSessionMsg
+    ? `${lastSessionMsg.id}:${lastSessionMsg.content.length}:${lastSessionMsg.thinking?.length || 0}:${lastSessionMsg.agentSteps?.length || 0}:${lastSessionMsg.agentRounds?.length || 0}:${lastStepTail?.status || ''}:${(lastStepTail?.output?.length || 0) + (lastStepTail?.streamingOutput?.length || 0)}`
+    : '';
   useEffect(() => {
-    if (isStreaming && !userScrolledUpRef.current && chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    if (isStreaming && autoFollowRef.current && chatScrollRef.current) {
+      const el = chatScrollRef.current;
+      programmaticScrollRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      requestAnimationFrame(() => {
+        if (chatScrollRef.current) {
+          lastScrollTopRef.current = chatScrollRef.current.scrollTop;
+        }
+        programmaticScrollRef.current = false;
+      });
     }
-  }, [isStreaming, lastMsgLen]);
+  }, [isStreaming, lastMsgScrollSig]);
+
+  // Auto-read newly completed assistant replies when TTS auto-read is enabled
+  useEffect(() => {
+    if (isStreaming || !ttsAutoRead || !ttsSupported) return;
+    const last = activeSession.messages[activeSession.messages.length - 1];
+    if (!last || last.role !== 'assistant' || !last.content.trim()) return;
+    if (lastAutoSpokenIdRef.current === last.id) return;
+    lastAutoSpokenIdRef.current = last.id;
+    const parsed = parseAssistantResponse(last.content);
+    const prose = parsed.segments
+      .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
+      .map((s) => s.text.trim())
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    handleToggleSpeakMessage(last.id, prose || last.content);
+  }, [isStreaming, ttsAutoRead, ttsSupported, activeSession.messages, handleToggleSpeakMessage]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   // Hydrate persisted state from SQLite (or IndexedDB fallback) on mount with automatic localStorage migration
   useEffect(() => {
@@ -1211,11 +1507,32 @@ export default function App() {
     let cancelled = false;
     const currentInfo = availableModels.find((m) => m.name === activeModel);
     if (settings.demoMode) {
-      setThinkingSupported(Boolean(currentInfo?.isReasoning || currentInfo?.supportsThinking));
+      const demoCap =
+        currentInfo?.thinkingCapability ??
+        resolveModelThinkingCapability({
+          model: activeModel,
+          showSupportsThinking:
+            typeof currentInfo?.supportsThinking === 'boolean'
+              ? currentInfo.supportsThinking
+              : null,
+        });
+      setThinkingCapability(demoCap);
+      setThinkingSupported(demoCap.mode !== 'none');
       setVisionSupported(Boolean(currentInfo?.isVision));
       return;
     }
     if (currentInfo) {
+      const optimisticCap =
+        currentInfo.thinkingCapability ??
+        resolveModelThinkingCapability({
+          model: activeModel,
+          showSupportsThinking:
+            typeof currentInfo.supportsThinking === 'boolean'
+              ? currentInfo.supportsThinking
+              : null,
+        });
+      setThinkingCapability(optimisticCap);
+      setThinkingSupported(optimisticCap.mode !== 'none');
       setVisionSupported(Boolean(currentInfo.isVision));
     }
     resolveModelCapabilities({
@@ -1225,17 +1542,30 @@ export default function App() {
       provider: settings.provider,
     }).then((caps) => {
       if (cancelled) return;
+      setThinkingCapability(caps.thinkingCapability);
       setThinkingSupported(caps.thinking);
       setVisionSupported(caps.vision);
       setLiveModels((prev) => {
         const idx = prev.findIndex((m) => m.name === activeModel);
         if (idx === -1) return prev;
         const target = prev[idx];
-        if (target.isVision === caps.vision && target.supportsThinking === caps.thinking) {
+        const sameCap =
+          target.thinkingCapability?.mode === caps.thinkingCapability.mode &&
+          target.thinkingCapability?.levels.join(',') === caps.thinkingCapability.levels.join(',');
+        if (
+          target.isVision === caps.vision &&
+          target.supportsThinking === caps.thinking &&
+          sameCap
+        ) {
           return prev;
         }
         const next = [...prev];
-        next[idx] = { ...target, isVision: caps.vision, supportsThinking: caps.thinking };
+        next[idx] = {
+          ...target,
+          isVision: caps.vision,
+          supportsThinking: caps.thinking,
+          thinkingCapability: caps.thinkingCapability,
+        };
         return next;
       });
     });
@@ -3387,7 +3717,8 @@ export default function App() {
       overrideModel?: string,
       regenerateModifier?: RegenerateModifierId,
       planModeOverride?: boolean,
-      deepResearchModeOverride?: boolean
+      deepResearchModeOverride?: boolean,
+      agentModeOverride?: boolean
     ) => {
       const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
       const effectiveDeepResearchMode =
@@ -3395,6 +3726,11 @@ export default function App() {
         (deepResearchModeOverride !== undefined
           ? deepResearchModeOverride
           : deepResearchModeRef.current);
+      const effectiveAgentMode =
+        agentModeOverride !== undefined
+          ? agentModeOverride
+          : settings.agentMode || effectiveDeepResearchMode;
+      const effectiveWebToolsEnabled = effectiveDeepResearchMode ? true : settings.webToolsEnabled;
 
       if (!settings.demoMode && settings.provider === 'cloud' && settings.cloudProvidersEnabled) {
         const currentSpend = aggregateSessionCost(activeSessionRef.current.messages).totalCostUsd;
@@ -3452,11 +3788,9 @@ export default function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setTimeout(() => {
-        if (!userScrolledUpRef.current) {
-          chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        }
-      }, 40);
+      requestAnimationFrame(() => {
+        scrollChatToBottom(false);
+      });
 
       let effectiveCompactedSummary = activeSessionRef.current.compactedSummary;
       let effectiveCompactedCount = activeSessionRef.current.compactedMessageCount || 0;
@@ -3596,7 +3930,7 @@ export default function App() {
         sessionId: activeSessionRef.current.id,
         compactedSummary: effectiveCompactedSummary,
         memoryEnabled: effectiveMemoryEnabled,
-        webToolsEnabled: settings.webToolsEnabled,
+        webToolsEnabled: effectiveWebToolsEnabled,
         compactionToolEnabled: true,
         routinesToolEnabled: true,
         findFilesToolEnabled: true,
@@ -3630,7 +3964,7 @@ export default function App() {
             messages: historyForModel,
             workspaceFiles: effectiveWorkspaceFiles,
             artifactVersions: activeSessionRef.current.artifactVersions,
-            agentMode: settings.agentMode,
+            agentMode: effectiveAgentMode,
             ragHits,
             ragModel: activeEmbeddingModel,
             routineActions,
@@ -3640,6 +3974,10 @@ export default function App() {
             autoVerifyCommand: settings.autoVerifyCommand,
             deepResearchMode: effectiveDeepResearchMode,
             signal: controller.signal,
+            requestUserClarification: (req: AskUserRequest) =>
+              new Promise<AskUserAnswerMap | null>((resolve) => {
+                pendingClarificationsRef.current[req.stepId] = resolve;
+              }),
             onAttachFile: (att) => {
               updateActiveSession((sess) => ({
                 ...sess,
@@ -3698,7 +4036,7 @@ export default function App() {
           finalAssistantText = finalDemoText;
           finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
-        } else if (settings.agentMode) {
+        } else if (effectiveAgentMode) {
           const turnCaps = await resolveModelCapabilities({
             model: turnModel,
             endpoint: settings.endpoint,
@@ -3706,10 +4044,12 @@ export default function App() {
             provider: settings.provider,
           });
           const runSessionId = activeSessionRef.current.id;
-          const liveTurnSettings =
-            effectiveDeepResearchMode && turnCaps.thinking
-              ? { ...settings, thinkEnabled: true }
-              : settings;
+          const liveTurnSettings = {
+            ...settings,
+            agentMode: effectiveAgentMode,
+            webToolsEnabled: effectiveWebToolsEnabled,
+            ...(effectiveDeepResearchMode && turnCaps.thinking ? { thinkEnabled: true } : {}),
+          };
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
             messages: historyForModel,
@@ -4243,7 +4583,7 @@ export default function App() {
       }
     ) => {
       const isFromComposer = overridePrompt === undefined && !queuedPayload;
-      const text = (overridePrompt ?? prompt).trim();
+      const rawText = (overridePrompt ?? prompt).trim();
       const pendingAttachments = queuedPayload
         ? [...(queuedPayload.attachments || [])]
         : isFromComposer
@@ -4254,15 +4594,34 @@ export default function App() {
         : isFromComposer && quotes.length > 0
         ? [...quotes]
         : [];
-      if ((!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isStreaming) {
+      if ((!rawText && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isStreaming) {
         return;
       }
 
-      const effectivePlanMode =
+      const leadingModeCommand = parseLeadingModeSlashCommand(rawText);
+      let text = rawText;
+      let effectivePlanMode =
         queuedPayload?.planModeOverride !== undefined
           ? queuedPayload.planModeOverride
           : planModeRef.current;
-      const effectiveDeepResearchMode = !effectivePlanMode && deepResearchModeRef.current;
+      let effectiveDeepResearchMode = !effectivePlanMode && deepResearchModeRef.current;
+      let effectiveAgentModeOverride: boolean | undefined;
+
+      if (leadingModeCommand) {
+        handleSelectExecutionMode(leadingModeCommand.mode);
+        text = leadingModeCommand.remainder;
+        effectivePlanMode = leadingModeCommand.mode === 'plan';
+        effectiveDeepResearchMode = leadingModeCommand.mode === 'research';
+        effectiveAgentModeOverride = leadingModeCommand.mode !== 'chat';
+
+        if (!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) {
+          if (isFromComposer) {
+            setPrompt('');
+            clearDraftForSession(activeSessionRef.current.id);
+          }
+          return;
+        }
+      }
 
       const currentSess = activeSessionRef.current;
       const userMsg: ChatMessage = {
@@ -4321,7 +4680,8 @@ export default function App() {
         undefined,
         undefined,
         effectivePlanMode,
-        effectiveDeepResearchMode
+        effectiveDeepResearchMode,
+        effectiveAgentModeOverride
       );
     },
     [
@@ -5243,6 +5603,10 @@ export default function App() {
       !isStreaming &&
       lastSessionMessage.followUps &&
       lastSessionMessage.followUps.length > 0
+  );
+  const activeClarification = useMemo(
+    () => findActiveClarificationStep(activeSession.messages, isStreaming),
+    [activeSession.messages, isStreaming]
   );
 
   return (
@@ -6294,79 +6658,142 @@ export default function App() {
 
             <div
               ref={chatScrollRef}
+              onWheel={(e) => {
+                if (e.deltaY < 0) {
+                  autoFollowRef.current = false;
+                  programmaticScrollRef.current = false;
+                }
+              }}
+              onTouchStart={(e) => {
+                touchStartYRef.current = e.touches[0]?.clientY ?? null;
+              }}
+              onTouchMove={(e) => {
+                const startY = touchStartYRef.current;
+                const currY = e.touches[0]?.clientY;
+                if (startY !== null && typeof currY === 'number' && currY > startY + 6) {
+                  autoFollowRef.current = false;
+                  programmaticScrollRef.current = false;
+                }
+              }}
+              onTouchEnd={() => {
+                touchStartYRef.current = null;
+              }}
               onScroll={(e) => {
                 const el = e.currentTarget;
-                const nearBottom = isNearScrollBottom(
-                  el.scrollTop,
-                  el.clientHeight,
-                  el.scrollHeight
-                );
-                setUserScrolledUp(!nearBottom);
+                const next = computeScrollFollowState({
+                  scrollTop: el.scrollTop,
+                  prevScrollTop: lastScrollTopRef.current,
+                  clientHeight: el.clientHeight,
+                  scrollHeight: el.scrollHeight,
+                  wasAutoFollowing: autoFollowRef.current,
+                  isProgrammaticScroll: programmaticScrollRef.current,
+                });
+                lastScrollTopRef.current = el.scrollTop;
+                autoFollowRef.current = next.autoFollow;
+                setUserScrolledUp(next.showJumpButton);
               }}
               className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
             >
               {activeSession.messages.length === 0 ? (
-                <div className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-8 py-8">
-                  <div className="space-y-2.5 text-center sm:text-left">
-                    {activeSession.incognito ? (
-                      <>
-                        <div className="text-[13px] font-medium tracking-[-0.01em] text-violet-600 dark:text-violet-400">
-                          Incognito
-                        </div>
-                        <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
-                          Temporary Chat
-                        </h1>
-                        <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
-                          This session stays in memory only and is excluded from local history, backups, and saved Memory.
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        {activeSessionProject && (
-                          <div className="inline-flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                            <span
-                              className={`w-2.5 h-2.5 rounded-full ${
-                                PROJECT_COLOR_DOT_CLASSES[activeSessionProject.color]
-                              }`}
-                            />
-                            <span>{activeSessionProject.name}</span>
-                            {Object.keys(activeSessionProject.files).length > 0 && (
-                              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
-                                · {Object.keys(activeSessionProject.files).length} shared files
-                              </span>
-                            )}
-                          </div>
+                (() => {
+                  const modeEmpty = getStarterCardsForMode({
+                    agentMode: settings.agentMode,
+                    planMode,
+                    deepResearchMode,
+                  });
+                  return (
+                    <div
+                      data-testid="empty-state-hero"
+                      className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-8 py-8"
+                    >
+                      <div className="space-y-2.5 text-center sm:text-left">
+                        {activeSession.incognito ? (
+                          <>
+                            <div className="text-[13px] font-medium tracking-[-0.01em] text-violet-600 dark:text-violet-400">
+                              Incognito
+                            </div>
+                            <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
+                              Temporary Chat
+                            </h1>
+                            <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
+                              This session stays in memory only and is excluded from local history, backups, and saved Memory.
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                              {activeSessionProject && (
+                                <div className="inline-flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                                  <span
+                                    className={`w-2.5 h-2.5 rounded-full ${
+                                      PROJECT_COLOR_DOT_CLASSES[activeSessionProject.color]
+                                    }`}
+                                  />
+                                  <span>{activeSessionProject.name}</span>
+                                  {Object.keys(activeSessionProject.files).length > 0 && (
+                                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                                      · {Object.keys(activeSessionProject.files).length} shared files
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              <div
+                                data-testid="empty-state-mode-badge"
+                                className={`inline-flex items-center gap-1.5 text-[12px] font-medium tracking-[-0.01em] ${
+                                  deepResearchMode
+                                    ? 'text-cyan-600 dark:text-cyan-400'
+                                    : planMode
+                                    ? 'text-indigo-600 dark:text-indigo-400'
+                                    : settings.agentMode
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-zinc-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                {deepResearchMode ? (
+                                  <Compass className="w-3.5 h-3.5" />
+                                ) : planMode ? (
+                                  <ClipboardList className="w-3.5 h-3.5" />
+                                ) : settings.agentMode ? (
+                                  <Bot className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                )}
+                                <span>{modeEmpty.eyebrow}</span>
+                              </div>
+                            </div>
+                            <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
+                              {modeEmpty.headline}
+                            </h1>
+                            <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
+                              {modeEmpty.description}
+                            </p>
+                          </>
                         )}
-                        <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
-                          What are we building today?
-                        </h1>
-                        <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
-                          Local Ollama studio for live React artifacts, surgical code edits, workspace tools, and grounded research.
-                        </p>
-                      </>
-                    )}
-                  </div>
+                      </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {STARTER_CARDS.map((card) => (
-                      <button
-                        key={card.title}
-                        type="button"
-                        onClick={() => handleSubmit(card.prompt)}
-                        className="group text-left p-4 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.025] hover:bg-zinc-50 dark:hover:bg-white/[0.055] hover:border-zinc-300 dark:hover:border-white/[0.15] transition-all space-y-1.5"
-                      >
-                        <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-zinc-950 dark:group-hover:text-white">
-                          {card.title}
-                        </div>
-                        <div className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                          {card.subtitle}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {modeEmpty.cards.map((card) => (
+                          <button
+                            key={card.title}
+                            type="button"
+                            data-testid="empty-starter-card"
+                            onClick={() => handleSubmit(card.prompt)}
+                            className="group text-left p-4 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.025] hover:bg-zinc-50 dark:hover:bg-white/[0.055] hover:border-zinc-300 dark:hover:border-white/[0.15] transition-all space-y-1.5"
+                          >
+                            <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-zinc-950 dark:group-hover:text-white">
+                              {card.title}
+                            </div>
+                            <div className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                              {card.subtitle}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
-                <div className="max-w-[780px] mx-auto space-y-8 pb-12">
+                <div className="max-w-[780px] mx-auto space-y-8 pb-16">
                   {activeSession.compactedSummary && (
                     <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] px-4 py-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
@@ -6454,6 +6881,8 @@ export default function App() {
                         isLatestAssistant={isLatestAssistant}
                         onSelectFollowUp={(q) => void handleSubmit(q)}
                         highlighted={highlightedMessageId === msg.id}
+                        speakingMessageId={speakingMessageId}
+                        onToggleSpeakMessage={ttsSupported ? handleToggleSpeakMessage : undefined}
                       />
                     );
                   })}
@@ -6465,24 +6894,31 @@ export default function App() {
             <div className="relative shrink-0 px-4 sm:px-8 pb-3.5 pt-1 bg-[#FAFAFA] dark:bg-[#111113]">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-full h-8 bg-gradient-to-t from-[#FAFAFA] dark:from-[#111113] to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-full h-10 bg-gradient-to-t from-[#FAFAFA] dark:from-[#111113] to-transparent"
               />
               {userScrolledUp && activeSession.messages.length > 0 && (
-                <button
-                  type="button"
-                  data-testid="scroll-to-bottom-btn"
-                  onClick={() => {
-                    setUserScrolledUp(false);
-                    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-                  }}
-                  aria-label="Jump to latest message"
-                  className="absolute left-1/2 -translate-x-1/2 -top-11 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#1E1E24] border border-zinc-200 dark:border-white/[0.14] text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg hover:bg-zinc-50 dark:hover:bg-[#27272f] transition-all"
-                >
-                  <ArrowDown className="w-3.5 h-3.5" />
-                  <span>Jump to latest</span>
-                </button>
+                <div className="pointer-events-none absolute right-4 sm:right-6 bottom-full mb-3 z-20">
+                  <button
+                    type="button"
+                    data-testid="scroll-to-bottom-btn"
+                    onClick={() => scrollChatToBottom(true)}
+                    aria-label="Jump to latest message"
+                    className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#1E1E24]/95 backdrop-blur-md border border-zinc-200 dark:border-white/[0.14] text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg shadow-black/10 dark:shadow-black/50 hover:bg-zinc-50 dark:hover:bg-[#27272f] transition-all"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                    <span>Jump to latest</span>
+                  </button>
+                </div>
               )}
-              <div className="max-w-[780px] mx-auto space-y-2">
+              <div className="max-w-[780px] mx-auto space-y-2.5">
+                {activeClarification && (
+                  <AskUserCard
+                    stepId={activeClarification.stepId}
+                    title={activeClarification.title}
+                    questions={activeClarification.questions}
+                    onSubmitAnswers={handleAnswerClarification}
+                  />
+                )}
                 <VibeComposer
                   prompt={prompt}
                   onPromptChange={setPrompt}
@@ -6518,12 +6954,22 @@ export default function App() {
                   onTogglePlanMode={handleTogglePlanMode}
                   deepResearchMode={deepResearchMode}
                   onToggleDeepResearchMode={handleToggleDeepResearchMode}
+                  onSelectMode={handleSelectExecutionMode}
                   contextBudget={activeContextBudget}
                   thinkingSupported={thinkingSupported}
+                  thinkingCapability={thinkingCapability}
                   visionSupported={visionSupported}
                   thinkEnabled={settings.thinkEnabled}
                   onToggleThinkEnabled={() =>
                     setSettings((prev) => ({ ...prev, thinkEnabled: !prev.thinkEnabled }))
+                  }
+                  thinkingLevel={settings.thinkingLevel ?? 'medium'}
+                  onChangeThinkingLevel={(level: ThinkingEffort) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      thinkingLevel: level,
+                      thinkEnabled: level !== 'off',
+                    }))
                   }
                   onOpenCommandPalette={() => setPaletteOpen(true)}
                   onFetchUrl={handleFetchUrlAttachment}
@@ -6557,6 +7003,10 @@ export default function App() {
                   onToggleQueuePause={handleToggleQueuePause}
                   onClearQueue={handleClearQueue}
                   onRunNextQueued={handleRunNextQueued}
+                  ttsEnabled={ttsAutoRead}
+                  isSpeaking={Boolean(speakingMessageId)}
+                  ttsSupported={ttsSupported}
+                  onToggleTts={handleComposerTtsToggle}
                 />
 
                 {/* Quiet single-line status micro-footer below composer */}

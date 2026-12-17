@@ -28,6 +28,72 @@ export function isNearScrollBottom(
   return distanceFromBottom <= thresholdPx;
 }
 
+export interface ScrollFollowDecision {
+  autoFollow: boolean;
+  showJumpButton: boolean;
+}
+
+/**
+ * Pure scroll-follow state transition for streaming chat containers.
+ * - Any intentional upward scroll (`scrollTop < prevScrollTop - 2`) immediately
+ *   detaches auto-follow so new streamed tokens never yank the viewport back down.
+ * - Once detached, auto-follow only re-attaches when the user scrolls back
+ *   down within `reattachThresholdPx` (default 24px) of the true bottom.
+ * - `showJumpButton` uses a slightly wider threshold so minor 1-line jitter
+ *   doesn't flicker the Jump to latest button.
+ */
+export function computeScrollFollowState(params: {
+  scrollTop: number;
+  prevScrollTop: number;
+  clientHeight: number;
+  scrollHeight: number;
+  wasAutoFollowing: boolean;
+  isProgrammaticScroll: boolean;
+  reattachThresholdPx?: number;
+  jumpButtonThresholdPx?: number;
+}): ScrollFollowDecision {
+  const {
+    scrollTop,
+    prevScrollTop,
+    clientHeight,
+    scrollHeight,
+    wasAutoFollowing,
+    isProgrammaticScroll,
+    reattachThresholdPx = 24,
+    jumpButtonThresholdPx = 80,
+  } = params;
+
+  const distanceFromBottom = Math.max(0, scrollHeight - (scrollTop + clientHeight));
+  const isAtBottom = distanceFromBottom <= reattachThresholdPx;
+  const scrolledUpward = scrollTop < prevScrollTop - 2;
+
+  if (isProgrammaticScroll) {
+    return {
+      autoFollow: wasAutoFollowing,
+      showJumpButton: !wasAutoFollowing && distanceFromBottom > jumpButtonThresholdPx,
+    };
+  }
+
+  if (scrolledUpward) {
+    return {
+      autoFollow: false,
+      showJumpButton: distanceFromBottom > jumpButtonThresholdPx,
+    };
+  }
+
+  if (isAtBottom) {
+    return {
+      autoFollow: true,
+      showJumpButton: false,
+    };
+  }
+
+  return {
+    autoFollow: wasAutoFollowing && distanceFromBottom <= reattachThresholdPx,
+    showJumpButton: distanceFromBottom > jumpButtonThresholdPx,
+  };
+}
+
 /**
  * Finds all messages inside the active thread containing a case-insensitive
  * match for `query`, returning ordered match descriptors with short context snippets.

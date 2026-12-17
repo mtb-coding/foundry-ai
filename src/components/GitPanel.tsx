@@ -160,10 +160,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({
     const code = mode === 'staged' ? entry.indexStatus : entry.untracked ? 'U' : entry.workTreeStatus;
     const tone =
       code === 'A' || code === 'U'
-        ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+        ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25'
         : code === 'D'
-        ? 'text-red-400 bg-red-500/10 border-red-500/20'
-        : 'text-amber-300 bg-amber-500/10 border-amber-500/20';
+        ? 'text-red-700 dark:text-red-400 bg-red-500/10 border-red-500/25'
+        : 'text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/25';
     return (
       <span className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${tone}`}>
         {code || 'M'}
@@ -173,12 +173,14 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
   if (!effectiveDir) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-6 text-center bg-[#09090b]">
-        <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mb-3.5 text-zinc-400">
+      <div className="h-full flex flex-col items-center justify-center p-6 text-center bg-white dark:bg-[#0E0E11]">
+        <div className="w-11 h-11 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-white/[0.08] flex items-center justify-center mb-3.5 text-zinc-500 dark:text-zinc-400">
           <FolderGit2 className="w-5 h-5" />
         </div>
-        <h3 className="text-sm font-semibold text-zinc-200 mb-1">Git Workflow &amp; Worktrees</h3>
-        <p className="text-xs text-zinc-500 max-w-xs leading-relaxed mb-4">
+        <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-200 mb-1">
+          Git Workflow &amp; Worktrees
+        </h3>
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-xs leading-relaxed mb-4">
           Link a local Git repository folder to inspect live diffs, stage &amp; commit changes, switch branches, and automatically isolate parallel edit sub-agents in separate worktrees.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2">
@@ -186,7 +188,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             <button
               type="button"
               onClick={onRequestBindDisk}
-              className="px-3.5 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold transition-colors"
+              className="px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold transition-colors"
             >
               Link Local Folder
             </button>
@@ -195,7 +197,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             type="button"
             data-testid="git-inspect-cwd-btn"
             onClick={() => setInspectWorkspaceCwd(true)}
-            className="px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium transition-colors"
+            className="px-3.5 py-2 rounded-lg bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-900 dark:hover:bg-zinc-800 border border-zinc-200 dark:border-white/[0.09] text-zinc-800 dark:text-zinc-300 text-xs font-medium transition-colors"
           >
             Inspect Server Repo
           </button>
@@ -205,32 +207,32 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   }
 
   return (
-    <div className="h-full flex flex-col bg-[#09090b] text-zinc-200 overflow-hidden">
+    <div className="h-full flex flex-col bg-white dark:bg-[#0E0E11] text-zinc-900 dark:text-zinc-200 overflow-hidden">
       {/* Branch & Refresh Header */}
-      <div className="px-3.5 py-2.5 border-b border-zinc-800/80 bg-[#0d0d10] flex items-center justify-between gap-2">
+      <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[#FAFAFA] dark:bg-[#121216] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <GitBranch className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <GitBranch className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           {status?.isRepo && (status.branches?.length || 0) > 0 ? (
             <select
               aria-label="Active Git branch"
               value={status.branch || ''}
               disabled={busyAction !== null}
               onChange={(e) => void handleCheckout(e.target.value, false)}
-              className="bg-zinc-900 border border-zinc-800 rounded-md px-2 py-1 text-xs font-mono text-zinc-200 max-w-[170px] truncate focus:outline-none focus:border-zinc-600"
+              className="bg-white dark:bg-[#18181D] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-1 text-xs font-mono text-zinc-800 dark:text-zinc-200 max-w-[170px] truncate focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
             >
               {status.branches!.map((b) => (
-                <option key={b} value={b}>
+                <option key={b} value={b} className="bg-white dark:bg-[#18181B]">
                   {b}
                 </option>
               ))}
             </select>
           ) : (
-            <span className="text-xs font-mono text-zinc-400 truncate">
+            <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
               {status?.branch || 'No repo'}
             </span>
           )}
           {status?.isRepo && ((status.ahead || 0) > 0 || (status.behind || 0) > 0) && (
-            <span className="text-[10px] font-mono text-zinc-400 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800">
+            <span className="text-[10px] font-mono text-zinc-600 dark:text-zinc-400 px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-white/[0.08]">
               ↑{status.ahead || 0} ↓{status.behind || 0}
             </span>
           )}
@@ -242,7 +244,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               type="button"
               onClick={() => setShowBranchCreate((v) => !v)}
               title="Create new branch"
-              className="px-2 py-1 rounded-md text-[11px] bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 flex items-center gap-1 transition-colors"
+              className="px-2 py-1 rounded-md text-[11px] bg-white hover:bg-zinc-100 dark:bg-[#18181D] dark:hover:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-300 flex items-center gap-1 transition-colors"
             >
               <Plus className="w-3 h-3" />
               Branch
@@ -253,7 +255,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             onClick={() => void refreshStatus()}
             disabled={loading}
             title="Refresh Git status"
-            className="p-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
+            className="p-1.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-[#18181D] dark:hover:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.09] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -267,19 +269,19 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             e.preventDefault();
             void handleCheckout(newBranchName, true);
           }}
-          className="px-3.5 py-2 border-b border-zinc-800/80 bg-zinc-950/80 flex items-center gap-2"
+          className="px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#101014] flex items-center gap-2"
         >
           <input
             type="text"
             value={newBranchName}
             onChange={(e) => setNewBranchName(e.target.value)}
             placeholder="feature/my-branch"
-            className="flex-1 bg-zinc-900 border border-zinc-800 rounded-md px-2.5 py-1 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-zinc-600"
+            className="flex-1 bg-white dark:bg-[#18181D] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2.5 py-1 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
           />
           <button
             type="submit"
             disabled={!newBranchName.trim() || busyAction !== null}
-            className="px-2.5 py-1 rounded-md bg-zinc-100 hover:bg-white disabled:opacity-40 text-zinc-950 text-[11px] font-semibold"
+            className="px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 text-[11px] font-semibold"
           >
             Create
           </button>
@@ -288,13 +290,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
       {/* Alerts */}
       {error && (
-        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/25 text-xs text-red-300 flex items-center gap-2">
+        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/25 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">{error}</span>
         </div>
       )}
       {notice && (
-        <div className="mx-3.5 mt-2.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300 flex items-center justify-between gap-2">
+        <div className="mx-3.5 mt-2.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 truncate">
             <Check className="w-3.5 h-3.5 shrink-0" />
             {notice}
@@ -302,7 +304,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-[10px] text-emerald-300/70 hover:text-emerald-200"
+            className="text-[10px] text-emerald-700/75 dark:text-emerald-300/70 hover:text-emerald-900 dark:hover:text-emerald-200"
           >
             Dismiss
           </button>
@@ -311,7 +313,9 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
       {!status?.isRepo ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-          <p className="text-xs text-zinc-400 mb-1">Not a Git repository</p>
+          <p className="text-xs font-medium text-zinc-700 dark:text-zinc-400 mb-1">
+            Not a Git repository
+          </p>
           <p className="text-[11px] text-zinc-500 max-w-xs">
             {status?.error || 'The linked folder does not contain a .git directory.'}
           </p>
@@ -329,17 +333,17 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   ? `Commit message for ${stagedEntries.length} staged file${stagedEntries.length === 1 ? '' : 's'}…`
                   : 'Stage files below, then write a commit message…'
               }
-              className="w-full bg-zinc-900/90 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-600 resize-none"
+              className="w-full bg-zinc-50 dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 resize-none"
             />
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-zinc-500 flex items-center gap-1">
-                <Sparkles className="w-3 h-3 text-zinc-500" />
+                <Sparkles className="w-3 h-3 text-zinc-400 dark:text-zinc-500" />
                 Parallel edit sub-agents auto-use isolated worktrees
               </span>
               <button
                 type="submit"
                 disabled={!commitMsg.trim() || stagedEntries.length === 0 || busyAction !== null}
-                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white disabled:opacity-40 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0"
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0"
               >
                 <GitCommitHorizontal className="w-3.5 h-3.5" />
                 Commit ({stagedEntries.length})
@@ -348,36 +352,42 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           </form>
 
           {/* Staged Changes */}
-          <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
-            <div className="px-3 py-2 border-b border-zinc-800/70 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#121216] overflow-hidden">
+            <div className="px-3 py-2 border-b border-zinc-200/70 dark:border-white/[0.07] flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Staged Changes ({stagedEntries.length})
               </span>
               {stagedEntries.length > 0 && (
                 <button
                   type="button"
                   onClick={() => void handleUnstage(stagedEntries.map((e) => e.path))}
-                  className="text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors"
+                  className="text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
                 >
                   Unstage All
                 </button>
               )}
             </div>
             {stagedEntries.length === 0 ? (
-              <div className="px-3 py-2.5 text-[11px] text-zinc-600">No staged changes</div>
+              <div className="px-3 py-2.5 text-[11px] text-zinc-500 dark:text-zinc-600">
+                No staged changes
+              </div>
             ) : (
-              <div className="divide-y divide-zinc-800/50">
+              <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
                 {stagedEntries.map((entry) => (
                   <div
                     key={`staged-${entry.path}`}
-                    className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs hover:bg-zinc-900/70 cursor-pointer ${
-                      selectedFile?.path === entry.path && selectedFile.staged ? 'bg-zinc-900' : ''
+                    className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs hover:bg-zinc-100/80 dark:hover:bg-white/[0.04] cursor-pointer ${
+                      selectedFile?.path === entry.path && selectedFile.staged
+                        ? 'bg-zinc-200/70 dark:bg-white/[0.07]'
+                        : ''
                     }`}
                     onClick={() => void loadDiff(entry.path, true)}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       {renderBadge(entry, 'staged')}
-                      <span className="font-mono text-[11px] text-zinc-200 truncate">{entry.path}</span>
+                      <span className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
+                        {entry.path}
+                      </span>
                     </div>
                     <button
                       type="button"
@@ -386,7 +396,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                         e.stopPropagation();
                         void handleUnstage([entry.path]);
                       }}
-                      className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 shrink-0"
+                      className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-white/[0.08] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 shrink-0"
                     >
                       <Minus className="w-3 h-3" />
                     </button>
@@ -397,16 +407,16 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           </div>
 
           {/* Unstaged / Untracked Changes */}
-          <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 overflow-hidden">
-            <div className="px-3 py-2 border-b border-zinc-800/70 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#121216] overflow-hidden">
+            <div className="px-3 py-2 border-b border-zinc-200/70 dark:border-white/[0.07] flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Changes ({unstagedEntries.length})
               </span>
               {unstagedEntries.length > 0 && (
                 <button
                   type="button"
                   onClick={() => void handleStage(unstagedEntries.map((e) => e.path))}
-                  className="text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors"
+                  className="text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
                 >
                   Stage All
                 </button>
@@ -415,18 +425,22 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             {unstagedEntries.length === 0 ? (
               <div className="px-3 py-2.5 text-[11px] text-zinc-500">Working tree clean</div>
             ) : (
-              <div className="divide-y divide-zinc-800/50">
+              <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.05]">
                 {unstagedEntries.map((entry) => (
                   <div
                     key={`unstaged-${entry.path}`}
-                    className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs hover:bg-zinc-900/70 cursor-pointer ${
-                      selectedFile?.path === entry.path && !selectedFile.staged ? 'bg-zinc-900' : ''
+                    className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs hover:bg-zinc-100/80 dark:hover:bg-white/[0.04] cursor-pointer ${
+                      selectedFile?.path === entry.path && !selectedFile.staged
+                        ? 'bg-zinc-200/70 dark:bg-white/[0.07]'
+                        : ''
                     }`}
                     onClick={() => void loadDiff(entry.path, false)}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       {renderBadge(entry, 'unstaged')}
-                      <span className="font-mono text-[11px] text-zinc-200 truncate">{entry.path}</span>
+                      <span className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
+                        {entry.path}
+                      </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                       {!entry.untracked && (
@@ -434,7 +448,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleDiscard(entry.path)}
-                            className="px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 text-[10px] font-semibold"
+                            className="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/35 text-red-700 dark:text-red-300 text-[10px] font-semibold"
                           >
                             Confirm?
                           </button>
@@ -443,7 +457,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                             type="button"
                             title="Discard working changes"
                             onClick={() => setConfirmDiscardPath(entry.path)}
-                            className="p-1 rounded hover:bg-zinc-800 text-zinc-500 hover:text-red-300"
+                            className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-white/[0.08] text-zinc-500 hover:text-red-600 dark:hover:text-red-300"
                           >
                             <RotateCcw className="w-3 h-3" />
                           </button>
@@ -453,7 +467,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                         type="button"
                         title="Stage file"
                         onClick={() => void handleStage([entry.path])}
-                        className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-emerald-300"
+                        className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-white/[0.08] text-zinc-500 dark:text-zinc-400 hover:text-emerald-600 dark:hover:text-emerald-300"
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -466,9 +480,9 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
           {/* Diff Viewer */}
           {selectedFile && (
-            <div className="rounded-lg border border-zinc-800 bg-[#0b0b0e] overflow-hidden">
-              <div className="px-3 py-1.5 border-b border-zinc-800 flex items-center justify-between text-[11px]">
-                <span className="font-mono text-zinc-300 truncate">
+            <div className="rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#0B0B0E] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-zinc-200 dark:border-white/[0.07] bg-white dark:bg-[#121216] flex items-center justify-between text-[11px]">
+                <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
                   {selectedFile.path}{' '}
                   <span className="text-zinc-500">({selectedFile.staged ? 'staged' : 'working'})</span>
                 </span>
@@ -478,7 +492,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                     setSelectedFile(null);
                     setDiffText('');
                   }}
-                  className="text-zinc-500 hover:text-zinc-200"
+                  className="text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
                 >
                   Close
                 </button>
@@ -488,12 +502,12 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   ? 'Loading diff…'
                   : diffText.split('\n').map((line, i) => {
                       const cls = line.startsWith('+') && !line.startsWith('+++')
-                        ? 'text-emerald-300 bg-emerald-500/10 block px-1'
+                        ? 'text-emerald-800 dark:text-emerald-300 bg-emerald-500/12 block px-1'
                         : line.startsWith('-') && !line.startsWith('---')
-                        ? 'text-red-300 bg-red-500/10 block px-1'
+                        ? 'text-red-800 dark:text-red-300 bg-red-500/12 block px-1'
                         : line.startsWith('@@')
-                        ? 'text-sky-300 block px-1'
-                        : 'text-zinc-400 block px-1';
+                        ? 'text-sky-700 dark:text-sky-300 block px-1'
+                        : 'text-zinc-600 dark:text-zinc-400 block px-1';
                       return (
                         <span key={i} className={cls}>
                           {line}
@@ -506,11 +520,11 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
           {/* Recent Commits Collapsible */}
           {(status.recentCommits?.length || 0) > 0 && (
-            <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50 overflow-hidden">
+            <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#121216] overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowHistory((v) => !v)}
-                className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-200"
+                className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200"
               >
                 <span className="flex items-center gap-1.5">
                   <History className="w-3.5 h-3.5" />
@@ -519,13 +533,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                 {showHistory ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               </button>
               {showHistory && (
-                <div className="divide-y divide-zinc-800/50 border-t border-zinc-800/70">
+                <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.05] border-t border-zinc-200/70 dark:border-white/[0.07]">
                   {status.recentCommits!.map((c) => (
                     <div key={c.hash} className="px-3 py-2 text-xs flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-zinc-200 truncate">{c.subject}</div>
+                        <div className="text-zinc-800 dark:text-zinc-200 truncate">{c.subject}</div>
                         <div className="text-[10px] text-zinc-500 mt-0.5">
-                          <span className="font-mono text-zinc-400">{c.shortHash}</span> · {c.author}
+                          <span className="font-mono text-zinc-600 dark:text-zinc-400">{c.shortHash}</span> · {c.author}
                         </div>
                       </div>
                       <span className="text-[10px] text-zinc-500 shrink-0">{c.relativeDate}</span>

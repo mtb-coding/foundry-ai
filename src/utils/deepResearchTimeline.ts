@@ -223,17 +223,106 @@ export function parseFetchUrlOutput(
   };
 }
 
+const COMPLETE_STEP_TAG_REGEX = /<step\b[^>]*>([\s\S]*?)<\/step>/gi;
+const TRAILING_INCOMPLETE_STEP_TAG_REGEX = /<step\b[^>]*>([\s\S]*)$/i;
+const TRAILING_PARTIAL_STEP_OPEN_REGEX = /<\/?s(?:t(?:e(?:p(?:\s[^>]*)?)?)?)?$/i;
+
+function normalizeStepTitle(raw: string): string {
+  const cleaned = raw
+    .replace(/\r?\n+/g, ' ')
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^[*_`"'•\-–—]+|[*_`"'•\-–—:;.,]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > 64 ? `${cleaned.slice(0, 61).trimEnd()}…` : cleaned;
+}
+
 /**
- * Turns a round's reasoning or pre-tool narration into concise display bullets
- * and an optional short milestone title for the left timeline rail.
+ * Extracts all AI-generated `<step>...</step>` milestone titles from text.
+ * When `allowPartial` is true (streaming), also extracts an in-progress trailing `<step>...` tag.
  */
-export function extractReasoningSummary(text: string): {
+export function extractStepTags(
+  text: string,
+  options?: { allowPartial?: boolean }
+): string[] {
+  if (!text) return [];
+  const titles: string[] = [];
+
+  for (const match of text.matchAll(COMPLETE_STEP_TAG_REGEX)) {
+    const normalized = normalizeStepTitle(match[1] || '');
+    if (normalized) {
+      titles.push(normalized);
+    }
+  }
+
+  if (options?.allowPartial) {
+    const withoutComplete = text.replace(COMPLETE_STEP_TAG_REGEX, '');
+    const partial = withoutComplete.match(TRAILING_INCOMPLETE_STEP_TAG_REGEX);
+    if (partial) {
+      const rawChunk = (partial[1] || '').split(/[\n<]/)[0] || '';
+      const normalized = normalizeStepTitle(rawChunk);
+      if (normalized.length >= 2) {
+        titles.push(normalized);
+      }
+    }
+  }
+
+  return titles;
+}
+
+/**
+ * Returns the latest `<step>...</step>` milestone title found in text, if any.
+ */
+export function extractLatestStepTag(
+  text: string,
+  options?: { allowPartial?: boolean }
+): string | undefined {
+  const titles = extractStepTags(text, options);
+  return titles.length > 0 ? titles[titles.length - 1] : undefined;
+}
+
+/**
+ * Removes `<step>...</step>` tags (and optional trailing incomplete `<step>...` streaming fragments)
+ * so raw XML step directives never leak into rendered prose or reasoning bullets.
+ */
+export function stripStepTags(
+  text: string,
+  options?: { stripIncomplete?: boolean }
+): string {
+  if (!text) return '';
+  let result = text.replace(COMPLETE_STEP_TAG_REGEX, '');
+  if (options?.stripIncomplete) {
+    result = result.replace(TRAILING_INCOMPLETE_STEP_TAG_REGEX, '');
+    result = result.replace(TRAILING_PARTIAL_STEP_OPEN_REGEX, '');
+  }
+  return result
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Turns a round's reasoning or pre-tool narration into concise display bullets,
+ * an AI-generated `<step>` title (if present), and an optional bold milestone heading fallback.
+ */
+export function extractReasoningSummary(
+  text: string,
+  options?: { allowPartialStepTag?: boolean }
+): {
+  stepTitle?: string;
   heading?: string;
   bullets: string[];
   raw: string;
 } {
-  const raw = (text || '').trim();
-  if (!raw) return { bullets: [], raw: '' };
+  const source = text || '';
+  const stepTitle = extractLatestStepTag(source, {
+    allowPartial: options?.allowPartialStepTag,
+  });
+  const raw = stripStepTags(source, {
+    stripIncomplete: options?.allowPartialStepTag,
+  });
+  if (!raw) return { stepTitle, bullets: [], raw: '' };
 
   const lines = raw
     .split('\n')
@@ -274,7 +363,7 @@ export function extractReasoningSummary(text: string): {
     }
   }
 
-  return { heading, bullets, raw };
+  return { stepTitle, heading, bullets, raw };
 }
 
 function summarizeGenericToolArgs(step: AgentToolStep): string {
@@ -289,9 +378,13 @@ function summarizeGenericToolArgs(step: AgentToolStep): string {
 function derivePhaseTitle(
   roundIndex: number,
   roundSteps: AgentToolStep[],
-  reasoningHeading?: string
+  reasoningHeading?: string,
+  explicitStepTitle?: string
 ): string {
-  if (reasoningHeading && reasoningHeading.length <= 42) {
+  if (explicitStepTitle) {
+    return explicitStepTitle;
+  }
+  if (reasoningHeading && reasoningHeading.length <= 48) {
     return reasoningHeading;
   }
   const hasSearch = roundSteps.some((s) => s.name === 'web_search');
@@ -328,17 +421,26 @@ function derivePhaseTitle(
 
 /**
  * Builds the structured two-pane Deep Research timeline model from agent rounds,
- * tool steps, and live thinking streams.
+ * tool steps, live thinking streams, and optional live content containing `<step>` tags.
  */
 export function buildDeepResearchTimeline(params: {
   rounds?: AgentRound[];
   steps: AgentToolStep[];
   liveThinking?: string;
+  liveContent?: string;
   isThinkingNow?: boolean;
   isStreaming: boolean;
   hasFinalContent: boolean;
 }): ResearchTimelineModel {
-  const { rounds, steps, liveThinking, isThinkingNow, isStreaming, hasFinalContent } = params;
+  const {
+    rounds,
+    steps,
+    liveThinking,
+    liveContent,
+    isThinkingNow,
+    isStreaming,
+    hasFinalContent,
+  } = params;
 
   const phases: ResearchPhase[] = [];
   const events: ResearchEvent[] = [];
@@ -392,6 +494,12 @@ export function buildDeepResearchTimeline(params: {
     isStreaming && liveThinking && liveThinking.trim() && liveThinking.trim() !== lastRoundThinking
       ? liveThinking
       : undefined;
+  const lastRoundText =
+    buckets.length > 0 ? (buckets[buckets.length - 1].text || '').trim() : '';
+  const activeTrailingContent =
+    isStreaming && liveContent && liveContent.trim() && liveContent.trim() !== lastRoundText
+      ? liveContent
+      : undefined;
 
   if (remainingSteps.length > 0) {
     if (buckets.length === 0) {
@@ -413,22 +521,30 @@ export function buildDeepResearchTimeline(params: {
       if (currentGroup.length > 0) {
         buckets.push({ steps: currentGroup });
       }
-      if (buckets.length > 0 && activeTrailingThinking) {
-        buckets[buckets.length - 1].thinking = activeTrailingThinking;
+      if (buckets.length > 0) {
+        if (activeTrailingThinking) buckets[buckets.length - 1].thinking = activeTrailingThinking;
+        if (activeTrailingContent) buckets[buckets.length - 1].text = activeTrailingContent;
       }
     } else {
       buckets.push({
         ...(activeTrailingThinking ? { thinking: activeTrailingThinking } : {}),
+        ...(activeTrailingContent ? { text: activeTrailingContent } : {}),
         steps: remainingSteps,
       });
     }
   }
 
-  // Initial "Thinking" milestone when streaming starts before any tool call lands,
-  // or as the opening phase when round 0 has reasoning.
+  const liveContentStepTitle = extractLatestStepTag(liveContent || '', {
+    allowPartial: isStreaming,
+  });
+
+  // Initial milestone when streaming starts before any tool call lands.
   if (buckets.length === 0) {
     const phaseId = 'phase-thinking';
-    const summary = extractReasoningSummary(liveThinking || '');
+    const summary = extractReasoningSummary(liveThinking || '', {
+      allowPartialStepTag: isStreaming,
+    });
+    const openingStepTitle = liveContentStepTitle || summary.stepTitle;
     if (summary.bullets.length > 0) {
       events.push({
         id: 'evt-live-thinking',
@@ -440,17 +556,24 @@ export function buildDeepResearchTimeline(params: {
     }
     phases.push({
       id: phaseId,
-      title: summary.heading || 'Thinking',
+      title: openingStepTitle || summary.heading || 'Thinking',
       status: isStreaming ? 'active' : 'completed',
       eventCount: summary.bullets.length,
     });
   } else {
     buckets.forEach((bucket, idx) => {
       const phaseId = `phase-${idx}`;
+      const isLastBucket = idx === buckets.length - 1;
+      const allowPartial = isStreaming && isLastBucket;
+      const bucketStepTitle =
+        extractLatestStepTag(bucket.text || '', { allowPartial }) ||
+        extractLatestStepTag(bucket.thinking || '', { allowPartial });
       const combinedReasoning = [bucket.thinking, bucket.text]
         .filter((part): part is string => Boolean(part && part.trim()))
         .join('\n\n');
-      const summary = extractReasoningSummary(combinedReasoning);
+      const summary = extractReasoningSummary(combinedReasoning, {
+        allowPartialStepTag: allowPartial,
+      });
       let phaseEventCount = 0;
 
       if (summary.bullets.length > 0) {
@@ -569,25 +692,33 @@ export function buildDeepResearchTimeline(params: {
       const hasRunningStep = bucket.steps.some(
         (s) => s.status === 'running' || s.status === 'awaiting_approval'
       );
-      const isLastBucket = idx === buckets.length - 1;
       const phaseActive =
         hasRunningStep || (isStreaming && isLastBucket && !hasFinalContent && !isThinkingNow);
 
       phases.push({
         id: phaseId,
-        title: derivePhaseTitle(idx, bucket.steps, summary.heading),
+        title: derivePhaseTitle(idx, bucket.steps, summary.heading, bucketStepTitle || summary.stepTitle),
         status: phaseActive ? 'active' : 'completed',
         eventCount: phaseEventCount,
       });
     });
 
-    // If live thinking is currently streaming for the next synthesis/round (before its tools start)
+    const lastPhaseTitle = phases.length > 0 ? phases[phases.length - 1].title : '';
+    const distinctLiveStepTitle =
+      liveContentStepTitle && liveContentStepTitle !== lastPhaseTitle
+        ? liveContentStepTitle
+        : undefined;
+
+    // If live thinking or a fresh `<step>` tag is currently streaming for the next round (before its tools start)
     if (
       remainingSteps.length === 0 &&
       isStreaming &&
-      (isThinkingNow || (liveThinking && liveThinking.trim() && !hasFinalContent))
+      !hasFinalContent &&
+      (isThinkingNow || Boolean(activeTrailingThinking) || Boolean(distinctLiveStepTitle))
     ) {
-      const synthSummary = extractReasoningSummary(liveThinking || '');
+      const synthSummary = extractReasoningSummary(activeTrailingThinking || liveThinking || '', {
+        allowPartialStepTag: true,
+      });
       const phaseId = 'phase-live-thinking';
       if (synthSummary.bullets.length > 0) {
         events.push({
@@ -604,7 +735,11 @@ export function buildDeepResearchTimeline(params: {
       }
       phases.push({
         id: phaseId,
-        title: synthSummary.heading || 'Synthesizing findings',
+        title:
+          distinctLiveStepTitle ||
+          synthSummary.stepTitle ||
+          synthSummary.heading ||
+          'Synthesizing findings',
         status: 'active',
         eventCount: synthSummary.bullets.length,
       });
@@ -612,14 +747,20 @@ export function buildDeepResearchTimeline(params: {
       !isStreaming ||
       (hasFinalContent && !phases.some((p) => p.status === 'active'))
     ) {
-      // Append a crisp final "Synthesizing report" milestone once active tool steps finish and final output streams/finishes
+      // Append a crisp final synthesis milestone once active tool steps finish and final output streams/finishes
       for (const p of phases) {
         if (p.status === 'active' && !isStreaming) p.status = 'completed';
       }
       if (phases.length > 0 && !phases.some((p) => p.id === 'phase-synthesis')) {
+        const finalStepTitle =
+          distinctLiveStepTitle ||
+          extractLatestStepTag(liveThinking || '', { allowPartial: isStreaming });
+        const useFinalStepTitle =
+          finalStepTitle && finalStepTitle !== lastPhaseTitle ? finalStepTitle : undefined;
         phases.push({
           id: 'phase-synthesis',
-          title: isStreaming ? 'Synthesizing report' : 'Report synthesized',
+          title:
+            useFinalStepTitle || (isStreaming ? 'Synthesizing report' : 'Report synthesized'),
           status: isStreaming ? 'active' : 'completed',
           eventCount: 0,
         });

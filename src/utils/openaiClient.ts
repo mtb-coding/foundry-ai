@@ -13,6 +13,10 @@ import type {
   StreamThinkingMeta,
 } from './ollamaClient';
 import { isReasoningModelName, isVisionModelName } from './ollamaClient';
+import {
+  resolveModelThinkingCapability,
+  resolveOpenAiReasoningEffort,
+} from './thinkingLevels';
 
 export function normalizeOpenAiEndpoint(endpoint: string | undefined): string {
   const raw = (endpoint || '').trim().replace(/\/+$/, '');
@@ -373,6 +377,14 @@ export async function streamOpenAiWireTurn(params: {
     top_p: settings.topP,
     max_tokens: settings.maxTokens,
   };
+  const reasoningEffort = resolveOpenAiReasoningEffort(
+    resolveModelThinkingCapability({ model }),
+    settings.thinkEnabled !== false,
+    settings.thinkingLevel
+  );
+  if (reasoningEffort) {
+    body.reasoning_effort = reasoningEffort;
+  }
   if (tools && tools.length > 0) {
     body.tools = tools;
     body.tool_choice = 'auto';

@@ -298,7 +298,20 @@ export function parseAssistantResponse(
   const plans: ParsedPlan[] = [];
 
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|<(foundry_plan)\b([^>]*)>([\s\S]*?)(<\/\17>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)/g;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|<(foundry_plan)\b([^>]*)>([\s\S]*?)(<\/\17>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)|<(step)\b[^>]*>([\s\S]*?)(<\/step>|$)/gi;
+
+  const pushTextSegment = (rawText: string) => {
+    const cleaned = options?.isFinal
+      ? rawText.trim()
+      : rawText.replace(/<\/?s(?:t(?:e(?:p(?:\s[^>]*)?)?)?)?$/i, '').trim();
+    if (!cleaned) return;
+    const prev = segments[segments.length - 1];
+    if (prev && prev.kind === 'text') {
+      prev.text = `${prev.text}\n\n${cleaned}`;
+    } else {
+      segments.push({ kind: 'text', text: cleaned });
+    }
+  };
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -310,9 +323,7 @@ export function parseAssistantResponse(
     let precedingText = match.index > lastIndex ? body.slice(lastIndex, match.index) : '';
 
     if (match[1]) {
-      if (precedingText.trim()) {
-        segments.push({ kind: 'text', text: precedingText.trim() });
-      }
+      pushTextSegment(precedingText);
       const attrs = parseAttributes(match[2] || '');
       const content = (match[3] || '').replace(/^\n/, '').replace(/\n$/, '');
       const isStreaming = streamFlag(match[4] === '');
@@ -352,9 +363,7 @@ export function parseAssistantResponse(
       artifacts.push(artifact);
       segments.push({ kind: 'artifact', artifact });
     } else if (match[5]) {
-      if (precedingText.trim()) {
-        segments.push({ kind: 'text', text: precedingText.trim() });
-      }
+      pushTextSegment(precedingText);
       const attrs = parseAttributes(match[6] || '');
       const filePath = (attrs.path || attrs.name || 'untitled.txt').replace(/^\/+/, '');
       const content = (match[7] || '').replace(/^\n/, '').replace(/\n$/, '');
@@ -369,9 +378,7 @@ export function parseAssistantResponse(
       files.push(fileOp);
       segments.push({ kind: 'file', file: fileOp });
     } else if (match[9]) {
-      if (precedingText.trim()) {
-        segments.push({ kind: 'text', text: precedingText.trim() });
-      }
+      pushTextSegment(precedingText);
       const tagName = match[9].toLowerCase();
       const attrs = parseAttributes(match[10] || '');
       const rawArtifactAttr = (
@@ -403,9 +410,7 @@ export function parseAssistantResponse(
       patches.push(patchOp);
       segments.push({ kind: 'patch', patch: patchOp });
     } else if (match[13]) {
-      if (precedingText.trim()) {
-        segments.push({ kind: 'text', text: precedingText.trim() });
-      }
+      pushTextSegment(precedingText);
       const attrs = parseAttributes(match[14] || '');
       const content = (match[15] || '').trim();
       const isStreaming = streamFlag(match[16] === '');
@@ -421,9 +426,7 @@ export function parseAssistantResponse(
       memories.push(memoryOp);
       segments.push({ kind: 'memory', memory: memoryOp });
     } else if (match[17]) {
-      if (precedingText.trim()) {
-        segments.push({ kind: 'text', text: precedingText.trim() });
-      }
+      pushTextSegment(precedingText);
       const attrs = parseAttributes(match[18] || '');
       const content = (match[19] || '').replace(/^\n/, '').replace(/\n$/, '');
       const isStreaming = streamFlag(match[20] === '');
@@ -466,9 +469,7 @@ export function parseAssistantResponse(
       }
 
       if (filePath) {
-        if (precedingText.trim()) {
-          segments.push({ kind: 'text', text: precedingText.trim() });
-        }
+        pushTextSegment(precedingText);
         const fileOp: ParsedFileOp = {
           path: filePath,
           language: normalizeLanguage(lang) || inferLanguageFromPath(filePath),
@@ -478,11 +479,11 @@ export function parseAssistantResponse(
         files.push(fileOp);
         segments.push({ kind: 'file', file: fileOp });
       } else {
-        const fullBlockText = (precedingText + match[0]).trim();
-        if (fullBlockText) {
-          segments.push({ kind: 'text', text: fullBlockText });
-        }
+        pushTextSegment(precedingText + match[0]);
       }
+    } else if (match[26]) {
+      // Deep Research `<step>...</step>` directive: consumed silently so raw tags never appear in chat prose.
+      pushTextSegment(precedingText);
     }
 
     lastIndex = match.index + match[0].length;
@@ -493,9 +494,7 @@ export function parseAssistantResponse(
 
   if (lastIndex < body.length) {
     const trailing = body.slice(lastIndex);
-    if (trailing.trim()) {
-      segments.push({ kind: 'text', text: trailing.trim() });
-    }
+    pushTextSegment(trailing);
   }
 
   return {
