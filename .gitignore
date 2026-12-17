@@ -9,3 +9,5 @@ coverage/
 .foundry/
 __pycache__/
 
+screenshots/
+public/assets/aistudio/
