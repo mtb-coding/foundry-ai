@@ -113,8 +113,9 @@ import {
 import { computeContextBudget } from './utils/contextBudget';
 import {
   CLOUD_PROVIDER_LABELS,
-  inferTurnRoutingTask,
-  resolveRoutedModel,
+  decideLocalModelRoute,
+  type RoutingContender,
+  type RoutingDecisionOutcome,
 } from './utils/modelRouting';
 import { discoverMcpTools } from './utils/mcpClient';
 import {
@@ -257,6 +258,7 @@ import { ArtifactStudio } from './components/ArtifactStudio';
 import { WorkspaceExplorer } from './components/WorkspaceExplorer';
 import { VibeComposer } from './components/VibeComposer';
 import { AskUserCard } from './components/AskUserCard';
+import { RoutingDisambiguationCard } from './components/RoutingDisambiguationCard';
 import { findActiveClarificationStep } from './utils/agentActivityTimeline';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
@@ -363,9 +365,14 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   openaiPreset: 'lmstudio',
   modelRouting: {
     enabled: false,
+    decisionModel: '',
     fastModel: '',
     codingModel: '',
+    reasoningModel: '',
     visionModel: '',
+    confidenceThreshold: 0.55,
+    tieMargin: 0.12,
+    ambiguityPolicy: 'ask_user',
   },
 };
 
@@ -709,6 +716,23 @@ export default function App() {
   const [activeView, setActiveView] = useState<'chat' | 'routines'>('chat');
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
+  const [pendingRoutingChoice, setPendingRoutingChoice] = useState<{
+    outcome: RoutingDecisionOutcome;
+    activeModel: string;
+  } | null>(null);
+  const routingResolverRef = useRef<
+    ((choice: RoutingContender | 'default' | 'cancel') => void) | null
+  >(null);
+
+  const resolvePendingRoutingChoice = useCallback(
+    (choice: RoutingContender | 'default' | 'cancel') => {
+      const resolver = routingResolverRef.current;
+      routingResolverRef.current = null;
+      setPendingRoutingChoice(null);
+      resolver?.(choice);
+    },
+    []
+  );
 
   const [memories, setMemories] = useState<MemoryEntry[]>(loadInitialMemories);
   const memoriesRef = useRef<MemoryEntry[]>(memories);
@@ -3754,28 +3778,106 @@ export default function App() {
       }
 
       const latestUserMsg = [...historyForModel].reverse().find((m) => m.role === 'user');
-      const latestUserHasImages = Boolean(
-        latestUserMsg?.attachments?.some((a) => a.kind === 'image')
+      const latestUserImageAtts = (latestUserMsg?.attachments || []).filter(
+        (a) => a.kind === 'image'
       );
-      const routingTask = inferTurnRoutingTask({
-        promptText: latestUserMsg?.content || '',
-        hasImages: latestUserHasImages,
-        planMode: effectivePlanMode,
-      });
-      const routedResolution = overrideModel
-        ? { model: overrideModel, routed: false, task: routingTask }
-        : resolveRoutedModel({
-            task: routingTask,
-            activeModel,
-            settings,
-            availableModels: chatModels,
+      const latestUserHasImages = latestUserImageAtts.length > 0;
+      const turnExecutionMode: 'agent' | 'plan' | 'research' | 'chat' = effectiveDeepResearchMode
+        ? 'research'
+        : effectivePlanMode
+        ? 'plan'
+        : effectiveAgentMode
+        ? 'agent'
+        : 'chat';
+
+      let turnModel = overrideModel || activeModel;
+      let turnRoutingMeta: ChatMessage['routingMeta'] | undefined;
+
+      if (!overrideModel && settings.modelRouting?.enabled) {
+        const routingOutcome = await decideLocalModelRoute({
+          promptText: latestUserMsg?.content || '',
+          hasImages: latestUserHasImages,
+          imagePreviews: latestUserImageAtts
+            .filter((a) => Boolean(a.base64 || a.dataUrl))
+            .slice(0, 2)
+            .map((a) => ({
+              base64: a.base64 || a.dataUrl || '',
+              mimeType: a.mimeType || 'image/png',
+            })),
+          executionMode: turnExecutionMode,
+          activeModel,
+          settings,
+          availableModels: chatModels,
+        });
+
+        if (routingOutcome.status === 'needs_disambiguation') {
+          const picked = await new Promise<RoutingContender | 'default' | 'cancel'>((resolve) => {
+            routingResolverRef.current = resolve;
+            setPendingRoutingChoice({ outcome: routingOutcome, activeModel });
           });
-      const turnModel = routedResolution.model;
-      if (routedResolution.routed) {
+
+          if (picked === 'cancel') {
+            updateActiveSession((sess) => ({
+              ...sess,
+              messages: sess.messages.filter((m) => m.id !== assistantMsgId),
+            }));
+            return;
+          }
+
+          if (picked === 'default') {
+            turnModel = activeModel;
+            turnRoutingMeta = {
+              task: 'chat',
+              targetModel: activeModel,
+              activeModel,
+              decisionModel: routingOutcome.decisionModel,
+              confidence: routingOutcome.confidence,
+              margin: routingOutcome.margin,
+              wasAmbiguous: true,
+              resolution: 'fallback_active',
+              reason: routingOutcome.reason,
+            };
+          } else {
+            turnModel = picked.model;
+            turnRoutingMeta = {
+              task: picked.task,
+              targetModel: picked.model,
+              activeModel,
+              decisionModel: routingOutcome.decisionModel,
+              confidence: picked.probability,
+              margin: routingOutcome.margin,
+              wasAmbiguous: true,
+              resolution: 'user_selected',
+              reason: routingOutcome.reason,
+            };
+          }
+        } else if (routingOutcome.routed || routingOutcome.isAmbiguous) {
+          turnModel = routingOutcome.selectedModel;
+          turnRoutingMeta = {
+            task: routingOutcome.selectedTask,
+            targetModel: routingOutcome.selectedModel,
+            activeModel,
+            decisionModel: routingOutcome.decisionModel,
+            confidence: routingOutcome.confidence,
+            margin: routingOutcome.margin,
+            wasAmbiguous: routingOutcome.isAmbiguous,
+            resolution: routingOutcome.isAmbiguous
+              ? settings.modelRouting.ambiguityPolicy === 'prefer_stronger'
+                ? 'prefer_stronger'
+                : 'fallback_active'
+              : 'confident',
+            reason: routingOutcome.reason,
+          };
+        }
+      }
+
+      if (turnModel !== activeModel || turnRoutingMeta) {
         updateActiveSession((sess) => ({
           ...sess,
           messages: sess.messages.map((m) =>
-            m.id === assistantMsgId ? { ...m, model: turnModel } : m
+            m.id === assistantMsgId
+              ? { ...m, model: turnModel, ...(turnRoutingMeta ? { routingMeta: turnRoutingMeta } : {}) }
+              : m
           ),
         }));
       }
@@ -6840,6 +6942,14 @@ export default function App() {
                       isStreaming && idx === activeSession.messages.length - 1;
                     const isLatestAssistant =
                       msg.role === 'assistant' && idx === activeSession.messages.length - 1;
+                    if (
+                      pendingRoutingChoice &&
+                      isLatestAssistant &&
+                      !msg.content &&
+                      !(msg.agentSteps && msg.agentSteps.length > 0)
+                    ) {
+                      return null;
+                    }
                     return (
                       <ChatMessageCard
                         key={msg.id}
@@ -6911,6 +7021,15 @@ export default function App() {
                 </div>
               )}
               <div className="max-w-[780px] mx-auto space-y-2.5">
+                {pendingRoutingChoice && (
+                  <RoutingDisambiguationCard
+                    outcome={pendingRoutingChoice.outcome}
+                    activeModel={pendingRoutingChoice.activeModel}
+                    onSelectContender={(contender) => resolvePendingRoutingChoice(contender)}
+                    onUseDefault={() => resolvePendingRoutingChoice('default')}
+                    onCancel={() => resolvePendingRoutingChoice('cancel')}
+                  />
+                )}
                 {activeClarification && (
                   <AskUserCard
                     stepId={activeClarification.stepId}
@@ -7348,6 +7467,7 @@ export default function App() {
         onChange={setSettings}
         connectionStatus={connectionStatus}
         onTestConnection={() => testOllamaConnection(false)}
+        activeModel={activeModel}
         models={availableModels}
         memories={memories}
         sessionId={activeSession.id}

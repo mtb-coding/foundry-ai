@@ -273,6 +273,8 @@ export interface ChatMessage {
   deepResearchMode?: boolean;
   /** User-edited plan content and approval state keyed by plan id. */
   planStates?: Record<string, { content: string; status: 'draft' | 'approved' | 'executed' }>;
+  /** Metadata describing how local model routing selected or disambiguated the model for this turn. */
+  routingMeta?: MessageRoutingMeta;
 }
 
 export interface ArtifactVersion {
@@ -367,15 +369,45 @@ export type OpenAiProviderPreset =
   | 'openrouter'
   | 'custom';
 
+export type DecisionModelId =
+  | ''
+  | 'gemini-decision-2'
+  | 'gemini-decision-1'
+  | `ollama:${string}`;
+
+export type RoutingAmbiguityPolicy = 'ask_user' | 'fallback_active' | 'prefer_stronger';
+
+export interface MessageRoutingMeta {
+  task: 'chat' | 'coding' | 'reasoning' | 'fast' | 'vision';
+  targetModel: string;
+  activeModel: string;
+  decisionModel?: DecisionModelId | 'heuristic';
+  confidence?: number;
+  margin?: number;
+  wasAmbiguous?: boolean;
+  resolution?: 'confident' | 'user_selected' | 'fallback_active' | 'prefer_stronger' | 'default';
+  reason?: string;
+}
+
 export interface ModelRoutingConfig {
-  /** Whether task-based model routing is active. */
+  /** Whether local model routing is active. */
   enabled?: boolean;
-  /** Faster/smaller model for background titles, follow-ups, and compaction. */
+  /** Specified decision model (`ollama:<local-model>`, `gemini-decision-2`, `gemini-decision-1`, or `''` for local heuristics). */
+  decisionModel?: DecisionModelId;
+  /** Faster/smaller local model for quick lookups, titles, follow-ups, and compaction. */
   fastModel?: string;
-  /** Specialized coding model for file edits and coding sub-agents. */
+  /** Specialized coding local model for file edits, debugging, and coding sub-agents. */
   codingModel?: string;
-  /** Vision-capable model for `read_image` and image-attached turns. */
+  /** Deep reasoning/analysis local model for math, architecture, and complex analysis. */
+  reasoningModel?: string;
+  /** Vision-capable local model for `read_image` and image-attached turns. */
   visionModel?: string;
+  /** Minimum top probability (0.35-0.90, default 0.55) required to auto-route without ambiguity. */
+  confidenceThreshold?: number;
+  /** Minimum probability gap `p1 - p2` (0.02-0.30, default 0.12) before two options count as tied/ambiguous. */
+  tieMargin?: number;
+  /** How to resolve ties or low-confidence ambiguities cleanly. */
+  ambiguityPolicy?: RoutingAmbiguityPolicy;
 }
 
 export interface ModelProfile {

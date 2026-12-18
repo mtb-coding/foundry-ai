@@ -695,10 +695,34 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         highlighted ? 'rounded-2xl ring-2 ring-blue-500/60 bg-blue-500/5 p-2.5 -m-2.5' : ''
       }`}
     >
-      <div className="flex items-center gap-2 text-xs text-zinc-400 dark:text-zinc-500">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400 dark:text-zinc-500">
         <span className="font-semibold text-zinc-800 dark:text-zinc-200">
           {message.model || 'Ollama Model'}
         </span>
+        {message.routingMeta &&
+          (message.routingMeta.targetModel !== message.routingMeta.activeModel ||
+            message.routingMeta.wasAmbiguous) && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                data-testid="message-routing-meta"
+                title={message.routingMeta.reason || undefined}
+                className="text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums"
+              >
+                {message.routingMeta.resolution === 'user_selected'
+                  ? `Tie resolved · ${message.routingMeta.task}`
+                  : message.routingMeta.resolution === 'prefer_stronger'
+                  ? `Tie → stronger (${message.routingMeta.task})`
+                  : message.routingMeta.resolution === 'fallback_active'
+                  ? 'Tie → kept active'
+                  : `Routed (${message.routingMeta.task}${
+                      typeof message.routingMeta.confidence === 'number'
+                        ? ` · ${Math.round(message.routingMeta.confidence * 100)}%`
+                        : ''
+                    })`}
+              </span>
+            </>
+          )}
         {isStreaming && (
           <>
             <span aria-hidden="true">·</span>

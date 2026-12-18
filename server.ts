@@ -642,6 +642,53 @@ async function startServer() {
     }
   });
 
+  app.post('/api/ollama/systemone', requireFoundryToken, async (req, res) => {
+    const base = normalizeOllamaBase(req.header('x-ollama-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid Ollama URL' });
+      return;
+    }
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const upstream = await fetch(`${base}/v1/systemone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req.body),
+        signal: controller.signal,
+        redirect: 'error',
+      });
+
+      const text = await upstream.text().catch(() => '');
+      if (!upstream.ok) {
+        res.status(upstream.status || 502).json({
+          error: text.trim() || `Ollama /v1/systemone returned HTTP ${upstream.status}`,
+        });
+        return;
+      }
+
+      try {
+        res.json(JSON.parse(text));
+      } catch {
+        res.status(502).json({ error: 'Ollama /v1/systemone returned non-JSON output.' });
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        if (!res.headersSent) res.status(499).end();
+        return;
+      }
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Failed to connect to Ollama /v1/systemone',
+        });
+      }
+    }
+  });
+
   app.post('/api/ollama/pull', requireFoundryToken, async (req, res) => {
     const base = normalizeOllamaBase(req.header('x-ollama-url'));
     if (!base) {
@@ -1790,6 +1837,192 @@ async function startServer() {
       },
     });
   };
+
+  // Dedicated v1beta client for Gemini Decisions API (`gemini-decision-2` / `gemini-decision-1`)
+  const createGeminiDecisionsClient = (): GoogleGenAI | null => {
+    const apiKey = getCloudProviderApiKey('gemini');
+    if (!apiKey) return null;
+    return new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  };
+
+  const ALLOWED_DECISION_MODELS = new Set(['gemini-decision-2', 'gemini-decision-1']);
+
+  app.get('/api/routing/status', requireFoundryToken, (_req, res) => {
+    res.json({
+      ok: true,
+      geminiDecisionAvailable: Boolean(getCloudProviderApiKey('gemini')),
+      supportedDecisionModels: ['gemini-decision-2', 'gemini-decision-1'],
+    });
+  });
+
+  app.post('/api/routing/decide', requireFoundryToken, async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const body = (req.body || {}) as {
+        decisionModel?: string;
+        promptText?: string;
+        executionMode?: string;
+        hasImages?: boolean;
+        images?: Array<{ base64?: string; mimeType?: string }>;
+        candidates?: Array<{
+          key?: string;
+          label?: string;
+          model?: string;
+          description?: string;
+        }>;
+      };
+
+      const modelId = String(body.decisionModel || '').trim();
+      if (!ALLOWED_DECISION_MODELS.has(modelId)) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_DECISION_MODEL',
+          error: 'Decision model must be "gemini-decision-2" or "gemini-decision-1".',
+        });
+        return;
+      }
+
+      const decisionsAi = createGeminiDecisionsClient();
+      if (!decisionsAi) {
+        res.status(503).json({
+          ok: false,
+          code: 'MISSING_API_KEY',
+          error: 'GEMINI_API_KEY is not configured on the server for Decisions API routing.',
+        });
+        return;
+      }
+
+      const rawCandidates = Array.isArray(body.candidates) ? body.candidates : [];
+      const criteria: Record<string, string> = {};
+      for (const item of rawCandidates) {
+        const key = String(item?.key || '')
+          .trim()
+          .replace(/[^A-Za-z0-9_-]/g, '')
+          .slice(0, 64);
+        if (!key || criteria[key] !== undefined) continue;
+        const desc = String(item?.description || item?.label || '')
+          .trim()
+          .slice(0, 400);
+        criteria[key] = desc;
+      }
+
+      const optionKeys = Object.keys(criteria);
+      if (optionKeys.length < 2 || optionKeys.length > 255) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_CANDIDATES',
+          error: 'At least 2 distinct routing candidates are required.',
+        });
+        return;
+      }
+
+      const promptText = String(body.promptText || '').trim().slice(0, 12_000);
+      const executionMode = String(body.executionMode || 'agent').trim().slice(0, 32);
+      const hasImages = Boolean(body.hasImages);
+
+      const inputBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; data: string; mime_type: string; resolution: 'low' }
+      > = [];
+
+      const contextHeader = `Execution mode: ${executionMode}\nAttached images: ${
+        hasImages ? 'yes' : 'no'
+      }\nUser request:\n${promptText || '(image-only request)'}`;
+      inputBlocks.push({ type: 'text', text: contextHeader });
+
+      const rawImages = Array.isArray(body.images) ? body.images.slice(0, 2) : [];
+      for (const img of rawImages) {
+        const rawB64 = String(img?.base64 || '')
+          .replace(/^data:[^;]+;base64,/i, '')
+          .trim();
+        const mimeType = String(img?.mimeType || 'image/png').trim();
+        if (
+          rawB64 &&
+          rawB64.length <= 8_000_000 &&
+          /^image\/(png|jpeg|jpg|webp|gif)$/i.test(mimeType)
+        ) {
+          inputBlocks.push({
+            type: 'image',
+            data: rawB64,
+            mime_type: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+            resolution: 'low',
+          });
+        }
+      }
+
+      const result = await decisionsAi.decisions.create({
+        model: modelId,
+        input: inputBlocks,
+        questions: {
+          route_lane: {
+            type: 'choice',
+            instructions:
+              'Which configured local model lane is the single best match to handle this user request?',
+            criteria,
+          },
+          needs_specialist: {
+            type: 'noul',
+            instructions:
+              'Does this user request clearly benefit from a specialized local model (coding, deep reasoning, vision, or ultra-fast simple lookup) rather than the default general chat model?',
+            criteria: {
+              true_description:
+                'Clearly aligns with a specialized capability such as coding/debugging, deep multi-step reasoning/math, image inspection, or a very simple fast lookup.',
+              false_description:
+                'General open-ended conversation, ambiguous/mixed intent, or fits the active default model equally well.',
+            },
+          },
+        },
+      });
+
+      const laneAnswer = result.answers?.route_lane;
+      const specialistAnswer = result.answers?.needs_specialist;
+
+      if (!laneAnswer || laneAnswer.type !== 'choice' || !laneAnswer.probabilities) {
+        res.status(400).json({
+          ok: false,
+          code: 'DECISION_BLOCKED_OR_EMPTY',
+          error: 'Decision model did not return routing probabilities for this input.',
+          promptFeedback: result.prompt_feedback,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        decisionModel: modelId,
+        choice: laneAnswer.choice,
+        probabilities: laneAnswer.probabilities,
+        confidence: laneAnswer.confidence,
+        needsSpecialistProbability:
+          specialistAnswer?.type === 'noul' ? specialistAnswer.noul : undefined,
+        needsSpecialistConfidence:
+          specialistAnswer?.type === 'noul' ? specialistAnswer.confidence : undefined,
+        latencyMs: Date.now() - startedAt,
+      });
+    } catch (err) {
+      const status =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? (err as { status: number }).status
+          : 502;
+      const safeStatus = status >= 400 && status < 600 ? status : 502;
+      res.status(safeStatus).json({
+        ok: false,
+        code: 'DECISION_API_ERROR',
+        error: sanitizeCloudErrorMessage(
+          err instanceof Error ? err.message : 'Decisions API request failed.'
+        ),
+        latencyMs: Date.now() - startedAt,
+      });
+    }
+  });
 
   const resolveVerifiedCloudBaseUrl = async (
     providerId: CloudProviderId,

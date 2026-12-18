@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { playCompletionChime } from '../utils/completionNotify';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   Cpu,
   Database,
   Download,
+  GitFork,
   KeyRound,
   Pencil,
   Plus,
@@ -23,12 +25,14 @@ import type {
   ApprovalRuleTool,
   CloudProviderId,
   CloudProviderStatus,
+  DecisionModelId,
   InferenceSettings,
   McpToolDescriptor,
   MemoryEntry,
   ModelProfile,
   OllamaModelInfo,
   OpenAiProviderPreset,
+  RoutingAmbiguityPolicy,
   RunningOllamaModel,
   SandboxMode,
   ToolApprovalRule,
@@ -57,9 +61,26 @@ import {
 } from '../utils/embeddings';
 import {
   CLOUD_PROVIDER_LABELS,
+  DECISION_MODEL_OPTIONS,
+  DEFAULT_AMBIGUITY_POLICY,
+  DEFAULT_CONFIDENCE_THRESHOLD,
+  DEFAULT_TIE_MARGIN,
   LOCAL_OPENAI_PRESET_KEYS,
   OPENAI_PROVIDER_PRESETS,
+  decideLocalModelRoute,
+  fetchRoutingStatus,
+  formatOllamaDecisionModelId,
+  isLikelyLocalDecisionModel,
+  isOllamaSystemOneDecisionModel,
+  parseDecisionModelSpec,
+  type RoutingDecisionOutcome,
+  type RoutingStatusResponse,
 } from '../utils/modelRouting';
+import {
+  SettingsSelect,
+  buildLaneModelOptions,
+  type SettingsSelectOption,
+} from './SettingsSelect';
 import { buildHarnessSystemPrompt } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 import { McpServersSection } from './McpServersSection';
@@ -76,6 +97,7 @@ interface SettingsModalProps {
     checking: boolean;
   };
   onTestConnection: () => void;
+  activeModel?: string;
   models?: OllamaModelInfo[];
   memories?: MemoryEntry[];
   sessionId?: string;
@@ -100,6 +122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChange,
   connectionStatus,
   onTestConnection,
+  activeModel = '',
   models = [],
   memories = [],
   sessionId = '',
@@ -118,6 +141,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
+  const [routingStatus, setRoutingStatus] = useState<RoutingStatusResponse | null>(null);
+  const [testRoutePrompt, setTestRoutePrompt] = useState('');
+  const [testRouteLoading, setTestRouteLoading] = useState(false);
+  const [testRouteResult, setTestRouteResult] = useState<RoutingDecisionOutcome | null>(null);
   const [pullStatus, setPullStatus] = useState<string | null>(null);
   const [pullPercent, setPullPercent] = useState<number | null>(null);
   const [runningModels, setRunningModels] = useState<RunningOllamaModel[]>([]);
@@ -162,11 +189,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const cloudEnabled = Boolean(settings.cloudProvidersEnabled);
 
+  const selectedDecisionKind = parseDecisionModelSpec(settings.modelRouting?.decisionModel).kind;
+
   useEffect(() => {
     if (open) {
       fetchSandboxStatus().then((caps) => {
         if (caps) setSandboxCaps(caps);
       });
+      if (cloudEnabled || selectedDecisionKind === 'gemini') {
+        fetchRoutingStatus().then((status) => {
+          setRoutingStatus(status);
+        });
+      } else {
+        setRoutingStatus(null);
+      }
       if (cloudEnabled) {
         refreshCloudProviders();
       } else {
@@ -176,7 +212,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         refreshRunning();
       }
     }
-  }, [open, cloudEnabled, settings.demoMode, settings.provider, refreshRunning, refreshCloudProviders]);
+  }, [
+    open,
+    cloudEnabled,
+    selectedDecisionKind,
+    settings.demoMode,
+    settings.provider,
+    refreshRunning,
+    refreshCloudProviders,
+  ]);
 
   if (!open) return null;
 
@@ -306,7 +350,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const navSections = [
     { id: 'settings-sec-provider', label: 'Provider' },
-    ...(!settings.demoMode ? [{ id: 'settings-sec-routing', label: 'Routing' }] : []),
+    { id: 'settings-sec-routing', label: 'Routing' },
     { id: 'settings-sec-rag', label: 'Embeddings' },
     { id: 'settings-sec-memory', label: 'Memory' },
     { id: 'settings-sec-agent', label: 'Agent & Safety' },
@@ -791,15 +835,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Transport
                     </label>
-                    <select
+                    <SettingsSelect
                       id="openai-transport"
+                      ariaLabel="OpenAI transport"
                       value={settings.transport}
-                      onChange={(e) => update('transport', e.target.value as 'proxy' | 'direct')}
-                      className={inputClass}
-                    >
-                      <option value="proxy">Server Proxy (/api/openai)</option>
-                      <option value="direct">Direct Browser Fetch</option>
-                    </select>
+                      onChange={(val) => update('transport', val as 'proxy' | 'direct')}
+                      options={[
+                        { value: 'proxy', label: 'Server Proxy (/api/openai)' },
+                        { value: 'direct', label: 'Direct Browser Fetch' },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -864,15 +909,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Transport
                     </label>
-                    <select
+                    <SettingsSelect
                       id="ollama-transport"
+                      ariaLabel="Ollama transport"
                       value={settings.transport}
-                      onChange={(e) => update('transport', e.target.value as 'proxy' | 'direct')}
-                      className={inputClass}
-                    >
-                      <option value="proxy">Server Proxy (/api/ollama)</option>
-                      <option value="direct">Direct Browser Fetch</option>
-                    </select>
+                      onChange={(val) => update('transport', val as 'proxy' | 'direct')}
+                      options={[
+                        { value: 'proxy', label: 'Server Proxy (/api/ollama)' },
+                        { value: 'direct', label: 'Direct Browser Fetch' },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -1051,114 +1097,629 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </section>
 
-          {/* Task-Based Model Routing */}
-          {!settings.demoMode && (
-            <section id="settings-sec-routing" className="space-y-3 scroll-mt-4" data-testid="model-routing-section">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                    Task-Based Model Routing <span className="text-xs font-normal text-zinc-400">(Optional)</span>
-                  </h3>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Off by default. Optionally route lightweight tasks (titles, compaction, follow-ups), coding edits, or visual inspection to specialized models; leave any field blank to use your active model.
-                  </p>
-                </div>
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    data-testid="model-routing-toggle"
-                    checked={Boolean(settings.modelRouting?.enabled)}
-                    onChange={(e) =>
-                      update('modelRouting', {
-                        enabled: e.target.checked,
-                        fastModel: settings.modelRouting?.fastModel || '',
-                        codingModel: settings.modelRouting?.codingModel || '',
-                        visionModel: settings.modelRouting?.visionModel || '',
-                      })
-                    }
-                    className="rounded border-zinc-300 dark:border-white/20"
-                  />
-                  Enable Routing
-                </label>
+          {/* Local Model Routing & Decision Model */}
+          <section id="settings-sec-routing" className="space-y-3 scroll-mt-4" data-testid="model-routing-section">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                  <GitFork className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
+                  Local Model Routing <span className="text-xs font-normal text-zinc-400">(Optional)</span>
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Route prompts across your local specialist models using a specified decision model (if any) or local heuristics, with explicit tie &amp; ambiguity handling.
+                </p>
               </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  data-testid="model-routing-toggle"
+                  checked={Boolean(settings.modelRouting?.enabled)}
+                  onChange={(e) =>
+                    update('modelRouting', {
+                      enabled: e.target.checked,
+                      decisionModel: settings.modelRouting?.decisionModel ?? '',
+                      fastModel: settings.modelRouting?.fastModel || '',
+                      codingModel: settings.modelRouting?.codingModel || '',
+                      reasoningModel: settings.modelRouting?.reasoningModel || '',
+                      visionModel: settings.modelRouting?.visionModel || '',
+                      confidenceThreshold:
+                        settings.modelRouting?.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD,
+                      tieMargin: settings.modelRouting?.tieMargin ?? DEFAULT_TIE_MARGIN,
+                      ambiguityPolicy:
+                        settings.modelRouting?.ambiguityPolicy ?? DEFAULT_AMBIGUITY_POLICY,
+                    })
+                  }
+                  className="rounded border-zinc-300 dark:border-white/20"
+                />
+                Enable Routing
+              </label>
+            </div>
 
-              {settings.modelRouting?.enabled && (
-                <div className={`${cardClass} grid grid-cols-1 sm:grid-cols-3 gap-3`}>
-                  <datalist id="foundry-available-models-list">
-                    {nonEmbeddingModels.map((m) => (
-                      <option key={m.name} value={m.name} />
-                    ))}
-                  </datalist>
-                  <div>
-                    <label
-                      htmlFor="routing-fast-model"
-                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
-                    >
-                      Fast Model
-                    </label>
-                    <input
-                      id="routing-fast-model"
-                      list="foundry-available-models-list"
-                      value={settings.modelRouting?.fastModel || ''}
-                      onChange={(e) =>
-                        update('modelRouting', {
-                          ...settings.modelRouting,
-                          enabled: true,
-                          fastModel: e.target.value,
-                        })
-                      }
-                      placeholder="Titles, follow-ups, compaction"
-                      className={`${inputClass} font-mono`}
+            {settings.modelRouting?.enabled && (() => {
+              const routing = settings.modelRouting;
+              const selectedDecisionModel: DecisionModelId = routing?.decisionModel ?? '';
+              const decisionSpec = parseDecisionModelSpec(selectedDecisionModel);
+              const isSelectedSystemOne =
+                decisionSpec.kind === 'ollama' &&
+                isOllamaSystemOneDecisionModel(decisionSpec.model);
+              const activeTieMargin = routing?.tieMargin ?? DEFAULT_TIE_MARGIN;
+              const activeConfidence = routing?.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
+              const activePolicy: RoutingAmbiguityPolicy =
+                routing?.ambiguityPolicy ?? DEFAULT_AMBIGUITY_POLICY;
+              const effectiveActiveModel = activeModel || nonEmbeddingModels[0]?.name || '';
+
+              const sortedOllamaDecisionModels = [...nonEmbeddingModels].sort((a, b) => {
+                const rank = (m: OllamaModelInfo) => {
+                  const tag = isLikelyLocalDecisionModel(m);
+                  if (tag === 'systemone') return 0;
+                  if (tag === 'dedicated') return 1;
+                  if (tag === 'lightweight') return 2;
+                  return 3;
+                };
+                const rDiff = rank(a) - rank(b);
+                if (rDiff !== 0) return rDiff;
+                return (a.sizeBytes || Infinity) - (b.sizeBytes || Infinity);
+              });
+
+              const selectValue =
+                decisionSpec.kind === 'ollama'
+                  ? formatOllamaDecisionModelId(decisionSpec.model)
+                  : selectedDecisionModel;
+              const showCloudDecisionOptions = cloudEnabled || decisionSpec.kind === 'gemini';
+
+              const decisionSelectOptions: SettingsSelectOption[] = [
+                {
+                  value: '',
+                  label: 'None (Local heuristics)',
+                  group: 'Local Heuristics',
+                  description: 'Zero model calls · deterministic signal scoring with tie detection',
+                },
+                ...sortedOllamaDecisionModels.map((m): SettingsSelectOption => {
+                  const hint = isLikelyLocalDecisionModel(m);
+                  const group =
+                    hint === 'systemone'
+                      ? 'Local Ollama — System One (/v1/systemone)'
+                      : hint === 'dedicated' || hint === 'lightweight'
+                      ? 'Local Ollama — Decision & Lightweight'
+                      : 'Local Ollama — Installed Models';
+                  return {
+                    value: formatOllamaDecisionModelId(m.name),
+                    label: m.name,
+                    group,
+                    meta:
+                      hint === 'systemone'
+                        ? m.parameterSize || 'System One'
+                        : m.parameterSize || undefined,
+                    description:
+                      hint === 'systemone'
+                        ? 'Native single-pass /v1/systemone decision classifier'
+                        : hint === 'dedicated'
+                        ? 'Dedicated local router / classifier model'
+                        : hint === 'lightweight'
+                        ? 'Fast lightweight local classifier'
+                        : undefined,
+                    badge:
+                      hint === 'systemone'
+                        ? 'systemone'
+                        : m.isVision
+                        ? 'vision'
+                        : m.isReasoning
+                        ? 'reasoning'
+                        : undefined,
+                  };
+                }),
+                ...(showCloudDecisionOptions
+                  ? DECISION_MODEL_OPTIONS.filter((opt) => opt.id !== '').map(
+                      (opt): SettingsSelectOption => ({
+                        value: opt.id,
+                        label: opt.id,
+                        group: 'Cloud Decisions API (Optional)',
+                        meta: 'Cloud',
+                        description: opt.description,
+                      })
+                    )
+                  : []),
+              ];
+
+              const patchRouting = (partial: Partial<NonNullable<InferenceSettings['modelRouting']>>) => {
+                update('modelRouting', {
+                  ...settings.modelRouting,
+                  enabled: true,
+                  ...partial,
+                });
+              };
+
+              const handleAutoAssignLanes = () => {
+                const systemOnePick =
+                  sortedOllamaDecisionModels.find(
+                    (m) => isLikelyLocalDecisionModel(m) === 'systemone'
+                  )?.name || '';
+                const dedicatedDecisionPick =
+                  systemOnePick ||
+                  sortedOllamaDecisionModels.find(
+                    (m) => isLikelyLocalDecisionModel(m) === 'dedicated'
+                  )?.name ||
+                  '';
+                const codingPick =
+                  nonEmbeddingModels.find((m) => /coder|code|devstral|starcoder/i.test(m.name))?.name ||
+                  nonEmbeddingModels[0]?.name ||
+                  '';
+                const reasoningPick =
+                  nonEmbeddingModels.find(
+                    (m) => (m.isReasoning || /r1|qwq|gpt-oss|think/i.test(m.name)) && m.name !== codingPick
+                  )?.name || '';
+                const visionPick =
+                  nonEmbeddingModels.find((m) => m.isVision || /llava|vl|vision|gemma3|minicpm/i.test(m.name))
+                    ?.name || '';
+                const fastPick =
+                  [...nonEmbeddingModels]
+                    .sort((a, b) => (a.sizeBytes || Infinity) - (b.sizeBytes || Infinity))
+                    .find((m) => m.name !== codingPick && m.name !== reasoningPick)?.name || '';
+                patchRouting({
+                  ...(!routing?.decisionModel && dedicatedDecisionPick
+                    ? { decisionModel: formatOllamaDecisionModelId(dedicatedDecisionPick) }
+                    : {}),
+                  codingModel: routing?.codingModel || codingPick,
+                  reasoningModel: routing?.reasoningModel || reasoningPick,
+                  visionModel: routing?.visionModel || visionPick,
+                  fastModel: routing?.fastModel || fastPick,
+                });
+              };
+
+              const handleRunRouteTest = async (samplePrompt?: string) => {
+                const text = (samplePrompt ?? testRoutePrompt).trim();
+                if (!text || testRouteLoading) return;
+                if (samplePrompt !== undefined) setTestRoutePrompt(samplePrompt);
+                setTestRouteLoading(true);
+                try {
+                  const outcome = await decideLocalModelRoute({
+                    promptText: text,
+                    hasImages: false,
+                    executionMode: 'agent',
+                    activeModel: effectiveActiveModel,
+                    settings,
+                    availableModels: nonEmbeddingModels,
+                  });
+                  setTestRouteResult(outcome);
+                } finally {
+                  setTestRouteLoading(false);
+                }
+              };
+
+              const codingLaneOptions = buildLaneModelOptions(nonEmbeddingModels, 'coding');
+              const reasoningLaneOptions = buildLaneModelOptions(nonEmbeddingModels, 'reasoning');
+              const fastLaneOptions = buildLaneModelOptions(nonEmbeddingModels, 'fast');
+              const visionLaneOptions = buildLaneModelOptions(nonEmbeddingModels, 'vision');
+
+              return (
+                <div className={`${cardClass} space-y-4`}>
+                  {/* Decision Model Selector */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="routing-decision-model"
+                        className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                      >
+                        Decision Model
+                      </label>
+                      {decisionSpec.kind === 'heuristic' ? (
+                        <span
+                          data-testid="routing-decision-status"
+                          className="text-[11px] text-zinc-500 dark:text-zinc-400"
+                        >
+                          Local heuristics · zero model calls
+                        </span>
+                      ) : decisionSpec.kind === 'ollama' ? (
+                        <span
+                          data-testid="routing-decision-status"
+                          className={`text-[11px] font-medium ${
+                            settings.demoMode
+                              ? 'text-zinc-500 dark:text-zinc-400'
+                              : connectionStatus.ok
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {settings.demoMode
+                            ? isSelectedSystemOne
+                              ? 'Ollama System One (Demo simulation)'
+                              : 'Local Ollama (Demo simulation)'
+                            : connectionStatus.ok
+                            ? isSelectedSystemOne
+                              ? 'Local Ollama · /v1/systemone ready'
+                              : 'Local Ollama ready'
+                            : 'Ollama offline — check Connection'}
+                        </span>
+                      ) : (
+                        routingStatus && (
+                          <span
+                            data-testid="routing-decision-status"
+                            className={`text-[11px] font-medium ${
+                              routingStatus.geminiDecisionAvailable
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {routingStatus.geminiDecisionAvailable
+                              ? 'Cloud Decisions API ready'
+                              : 'Requires GEMINI_API_KEY in server secrets'}
+                          </span>
+                        )
+                      )}
+                    </div>
+                    <SettingsSelect
+                      id="routing-decision-model"
+                      testId="routing-decision-model-select"
+                      ariaLabel="Decision model"
+                      mono
+                      searchable
+                      allowCustom
+                      customValuePrefix="ollama:"
+                      customLabelPrefix="Use Ollama model"
+                      searchPlaceholder="Filter installed or type e.g. d3:2b, arch-router:1.5b…"
+                      value={selectValue}
+                      onChange={(val) => {
+                        setTestRouteResult(null);
+                        patchRouting({ decisionModel: val as DecisionModelId });
+                      }}
+                      options={decisionSelectOptions}
                     />
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                      {decisionSpec.kind === 'ollama'
+                        ? isSelectedSystemOne
+                          ? `Runs 100% locally via Ollama System One (/v1/systemone) using ${decisionSpec.model} for single-pass calibrated lane probabilities and tie detection.`
+                          : `Runs 100% locally via Ollama (${decisionSpec.model}) to score each configured lane and surface ties before running your turn.`
+                        : decisionSpec.kind === 'gemini'
+                        ? DECISION_MODEL_OPTIONS.find((o) => o.id === selectedDecisionModel)
+                            ?.description
+                        : 'Zero model calls — deterministic local signal scoring with tie detection. Pick any installed Ollama model or type a native decision model tag like d3:2b above.'}
+                    </p>
                   </div>
-                  <div>
-                    <label
-                      htmlFor="routing-coding-model"
-                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
-                    >
-                      Coding Model
-                    </label>
-                    <input
-                      id="routing-coding-model"
-                      list="foundry-available-models-list"
-                      value={settings.modelRouting?.codingModel || ''}
-                      onChange={(e) =>
-                        update('modelRouting', {
-                          ...settings.modelRouting,
-                          enabled: true,
-                          codingModel: e.target.value,
-                        })
-                      }
-                      placeholder="Code edits & edit sub-agents"
-                      className={`${inputClass} font-mono`}
-                    />
+
+                  {/* Specialist Local Model Lanes */}
+                  <div className="pt-3 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Local Specialist Lanes
+                      </span>
+                      {nonEmbeddingModels.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="routing-auto-assign-btn"
+                          onClick={handleAutoAssignLanes}
+                          className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          Auto-fill from installed models
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="routing-coding-model"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                        >
+                          Coding Model
+                        </label>
+                        <SettingsSelect
+                          id="routing-coding-model"
+                          testId="routing-coding-model-input"
+                          ariaLabel="Coding model"
+                          mono
+                          searchable
+                          allowCustom
+                          clearable
+                          clearLabel="Use active default"
+                          placeholder="Code edits, debugging, tests"
+                          searchPlaceholder="Filter or enter coding model…"
+                          value={routing?.codingModel || ''}
+                          onChange={(val) => patchRouting({ codingModel: val })}
+                          options={codingLaneOptions}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="routing-reasoning-model"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                        >
+                          Reasoning Model
+                        </label>
+                        <SettingsSelect
+                          id="routing-reasoning-model"
+                          testId="routing-reasoning-model-input"
+                          ariaLabel="Reasoning model"
+                          mono
+                          searchable
+                          allowCustom
+                          clearable
+                          clearLabel="Use active default"
+                          placeholder="Math, proofs, deep architecture"
+                          searchPlaceholder="Filter or enter reasoning model…"
+                          value={routing?.reasoningModel || ''}
+                          onChange={(val) => patchRouting({ reasoningModel: val })}
+                          options={reasoningLaneOptions}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="routing-fast-model"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                        >
+                          Fast Model
+                        </label>
+                        <SettingsSelect
+                          id="routing-fast-model"
+                          testId="routing-fast-model-input"
+                          ariaLabel="Fast model"
+                          mono
+                          searchable
+                          allowCustom
+                          clearable
+                          clearLabel="Use active default"
+                          placeholder="Quick lookups, titles, compaction"
+                          searchPlaceholder="Filter or enter fast model…"
+                          value={routing?.fastModel || ''}
+                          onChange={(val) => patchRouting({ fastModel: val })}
+                          options={fastLaneOptions}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="routing-vision-model"
+                          className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
+                        >
+                          Vision Model
+                        </label>
+                        <SettingsSelect
+                          id="routing-vision-model"
+                          testId="routing-vision-model-input"
+                          ariaLabel="Vision model"
+                          mono
+                          searchable
+                          allowCustom
+                          clearable
+                          clearLabel="Use active default"
+                          placeholder="read_image & image uploads"
+                          searchPlaceholder="Filter or enter vision model…"
+                          value={routing?.visionModel || ''}
+                          onChange={(val) => patchRouting({ visionModel: val })}
+                          options={visionLaneOptions}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label
-                      htmlFor="routing-vision-model"
-                      className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1"
-                    >
-                      Vision Model
-                    </label>
-                    <input
-                      id="routing-vision-model"
-                      list="foundry-available-models-list"
-                      value={settings.modelRouting?.visionModel || ''}
-                      onChange={(e) =>
-                        update('modelRouting', {
-                          ...settings.modelRouting,
-                          enabled: true,
-                          visionModel: e.target.value,
-                        })
-                      }
-                      placeholder="read_image & image uploads"
-                      className={`${inputClass} font-mono`}
-                    />
+
+                  {/* Ambiguity & Tie Resolution */}
+                  <div className="pt-3 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-2.5">
+                    <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Ambiguity &amp; Tie Handling
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor="routing-ambiguity-policy"
+                          className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                        >
+                          When options tie or are close
+                        </label>
+                        <SettingsSelect
+                          id="routing-ambiguity-policy"
+                          testId="routing-ambiguity-policy-select"
+                          ariaLabel="Ambiguity resolution policy"
+                          value={activePolicy}
+                          onChange={(val) =>
+                            patchRouting({ ambiguityPolicy: val as RoutingAmbiguityPolicy })
+                          }
+                          options={[
+                            {
+                              value: 'ask_user',
+                              label: 'Ask me to pick',
+                              description: 'Show quick tie-breaker card above composer',
+                            },
+                            {
+                              value: 'fallback_active',
+                              label: 'Keep active model',
+                              description: 'Stay on your currently selected model',
+                            },
+                            {
+                              value: 'prefer_stronger',
+                              label: 'Prefer stronger',
+                              description: 'Pick larger / higher-capability tied model',
+                            },
+                          ]}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="routing-tie-margin"
+                          className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                        >
+                          Tie margin ({Math.round(activeTieMargin * 100)}%)
+                        </label>
+                        <SettingsSelect
+                          id="routing-tie-margin"
+                          testId="routing-tie-margin-select"
+                          ariaLabel="Tie margin"
+                          mono
+                          value={String(activeTieMargin)}
+                          onChange={(val) => patchRouting({ tieMargin: Number(val) })}
+                          options={[
+                            { value: '0.05', label: '5% (Strict)' },
+                            { value: '0.12', label: '12% (Balanced)' },
+                            { value: '0.2', label: '20% (Cautious)' },
+                          ]}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="routing-min-confidence"
+                          className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                        >
+                          Min confidence ({Math.round(activeConfidence * 100)}%)
+                        </label>
+                        <SettingsSelect
+                          id="routing-min-confidence"
+                          testId="routing-min-confidence-select"
+                          ariaLabel="Minimum confidence"
+                          mono
+                          value={String(activeConfidence)}
+                          onChange={(val) => patchRouting({ confidenceThreshold: Number(val) })}
+                          options={[
+                            { value: '0.45', label: '45% (Permissive)' },
+                            { value: '0.55', label: '55% (Balanced)' },
+                            { value: '0.7', label: '70% (High certainty)' },
+                          ]}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Interactive Route Tester */}
+                  <div className="pt-3 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        Test Route
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRunRouteTest(
+                              'Refactor src/App.tsx to fix the React useEffect stale closure bug and add unit tests'
+                            )
+                          }
+                          className="hover:text-zinc-900 dark:hover:text-zinc-100 underline-offset-2 hover:underline cursor-pointer"
+                        >
+                          Try coding
+                        </button>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          data-testid="routing-try-tie-btn"
+                          onClick={() =>
+                            handleRunRouteTest(
+                              'Debug this TypeScript concurrency race condition in queue.ts and formally prove its asymptotic time complexity and linearizability trade-offs'
+                            )
+                          }
+                          className="hover:text-zinc-900 dark:hover:text-zinc-100 underline-offset-2 hover:underline cursor-pointer"
+                        >
+                          Try ambiguous tie
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        aria-label="Sample prompt to test routing"
+                        data-testid="routing-test-prompt-input"
+                        value={testRoutePrompt}
+                        onChange={(e) => setTestRoutePrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleRunRouteTest();
+                          }
+                        }}
+                        placeholder="Enter a sample prompt to preview model probabilities & tie handling..."
+                        className="flex-1 px-3 py-1.5 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="routing-test-run-btn"
+                        disabled={testRouteLoading || !testRoutePrompt.trim()}
+                        onClick={() => void handleRunRouteTest()}
+                        className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-40 text-white dark:text-zinc-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {testRouteLoading ? 'Testing...' : 'Test Route'}
+                      </button>
+                    </div>
+
+                    {testRouteResult && (
+                      <div
+                        data-testid="routing-test-result"
+                        className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] p-3 space-y-2.5 text-xs"
+                      >
+                        {testRouteResult.decisionError ? (
+                          <div className="flex items-start gap-2 text-amber-600 dark:text-amber-400">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                              <div className="font-medium">Decision model error</div>
+                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {testRouteResult.decisionError}
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                                {testRouteResult.status === 'needs_disambiguation'
+                                  ? 'Ambiguous tie — will prompt you to pick'
+                                  : `Selected: ${testRouteResult.selectedModel}`}
+                              </div>
+                              <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                                {parseDecisionModelSpec(testRouteResult.decisionModel).displayLabel}
+                                {typeof testRouteResult.latencyMs === 'number'
+                                  ? ` · ${testRouteResult.latencyMs}ms`
+                                  : ''}
+                              </div>
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                              {testRouteResult.reason}
+                            </div>
+                            {testRouteResult.contenders.length > 0 && (
+                              <div className="space-y-1.5 pt-1">
+                                {testRouteResult.contenders.map((c) => {
+                                  const pct = Math.round(c.probability * 100);
+                                  const isTied = testRouteResult.tiedContenders.some(
+                                    (t) => t.model === c.model
+                                  );
+                                  const isWinner =
+                                    testRouteResult.status !== 'needs_disambiguation' &&
+                                    testRouteResult.selectedModel === c.model;
+                                  return (
+                                    <div key={`${c.key}-${c.model}`} className="space-y-0.5">
+                                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="truncate text-zinc-700 dark:text-zinc-200">
+                                          <span className="font-medium">{c.label}</span>
+                                          <span className="text-zinc-400 dark:text-zinc-500"> · </span>
+                                          <span className="font-mono">{c.model}</span>
+                                          {isTied && (
+                                            <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-medium">
+                                              (tied)
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="font-mono tabular-nums text-zinc-600 dark:text-zinc-300 shrink-0">
+                                          {pct}%
+                                        </span>
+                                      </div>
+                                      <div className="h-1 w-full rounded-full bg-zinc-200/80 dark:bg-white/[0.06] overflow-hidden">
+                                        <div
+                                          style={{ width: `${Math.max(2, pct)}%` }}
+                                          className={`h-full rounded-full ${
+                                            isTied
+                                              ? 'bg-amber-500'
+                                              : isWinner
+                                              ? 'bg-emerald-500'
+                                              : 'bg-zinc-400/70 dark:bg-zinc-500/70'
+                                          }`}
+                                        />
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
-              )}
-            </section>
-          )}
+              );
+            })()}
+          </section>
 
           {/* Embedding Model & Semantic Search (RAG) */}
           <section id="settings-sec-rag" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
@@ -1182,36 +1743,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     Embedding Model
                   </label>
-                  <select
+                  <SettingsSelect
                     id="embedding-model-select"
-                    aria-label="Embedding model"
+                    ariaLabel="Embedding model"
+                    mono
+                    searchable
                     value={settings.embeddingModel}
-                    onChange={(e) => update('embeddingModel', e.target.value)}
-                    className={`${inputClass} font-mono`}
-                  >
-                    <option value="auto">
-                      Auto ({resolvedEmbedding ? `using ${resolvedEmbedding}` : 'no embedding model installed'})
-                    </option>
-                    <option value="disabled">Disabled (Keyword search only)</option>
-                    {embeddingModels.length > 0 && (
-                      <optgroup label="Installed Embedding Models">
-                        {embeddingModels.map((m) => (
-                          <option key={m.name} value={m.name}>
-                            {m.name} ({m.parameterSize})
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {nonEmbeddingModels.length > 0 && (
-                      <optgroup label="Other Installed Models">
-                        {nonEmbeddingModels.map((m) => (
-                          <option key={m.name} value={m.name}>
-                            {m.name} ({m.parameterSize})
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    onChange={(val) => update('embeddingModel', val)}
+                    options={[
+                      {
+                        value: 'auto',
+                        label: `Auto (${resolvedEmbedding ? `using ${resolvedEmbedding}` : 'no embedding model'})`,
+                        group: 'Mode',
+                      },
+                      {
+                        value: 'disabled',
+                        label: 'Disabled (Keyword search only)',
+                        group: 'Mode',
+                      },
+                      ...embeddingModels.map((m) => ({
+                        value: m.name,
+                        label: m.name,
+                        group: 'Installed Embedding Models',
+                        meta: m.parameterSize || undefined,
+                      })),
+                      ...nonEmbeddingModels.map((m) => ({
+                        value: m.name,
+                        label: m.name,
+                        group: 'Other Installed Models',
+                        meta: m.parameterSize || undefined,
+                      })),
+                    ]}
+                  />
                 </div>
 
                 <div>
@@ -1221,17 +1784,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     Retrieved Chunks
                   </label>
-                  <select
+                  <SettingsSelect
                     id="rag-topk-select"
-                    value={settings.ragTopK}
-                    onChange={(e) => update('ragTopK', Number(e.target.value))}
-                    className={`${inputClass} font-mono`}
-                  >
-                    <option value={3}>Top 3 chunks</option>
-                    <option value={4}>Top 4 chunks</option>
-                    <option value={6}>Top 6 chunks</option>
-                    <option value={8}>Top 8 chunks</option>
-                  </select>
+                    ariaLabel="Retrieved chunks"
+                    mono
+                    value={String(settings.ragTopK)}
+                    onChange={(val) => update('ragTopK', Number(val))}
+                    options={[
+                      { value: '3', label: 'Top 3 chunks' },
+                      { value: '4', label: 'Top 4 chunks' },
+                      { value: '6', label: 'Top 6 chunks' },
+                      { value: '8', label: 'Top 8 chunks' },
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -1319,16 +1884,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     Auto-compaction threshold
                   </label>
-                  <select
+                  <SettingsSelect
                     id="compact-threshold-select"
-                    value={settings.compactThresholdRatio}
-                    onChange={(e) => update('compactThresholdRatio', Number(e.target.value))}
-                    className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-zinc-100"
-                  >
-                    <option value={0.6}>60% of num_ctx</option>
-                    <option value={0.72}>72% of num_ctx (Recommended)</option>
-                    <option value={0.85}>85% of num_ctx</option>
-                  </select>
+                    ariaLabel="Auto-compaction threshold"
+                    mono
+                    compact
+                    value={String(settings.compactThresholdRatio)}
+                    onChange={(val) => update('compactThresholdRatio', Number(val))}
+                    className="w-52 shrink-0"
+                    options={[
+                      { value: '0.6', label: '60% of num_ctx' },
+                      { value: '0.72', label: '72% of num_ctx (Recommended)' },
+                      { value: '0.85', label: '85% of num_ctx' },
+                    ]}
+                  />
                 </div>
               )}
 
@@ -1357,16 +1926,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Allow models to inspect files, search code, run commands, and apply surgical diffs.
                 </p>
               </div>
-              <select
-                aria-label="Max agent steps"
-                value={settings.maxAgentSteps}
-                onChange={(e) => update('maxAgentSteps', Number(e.target.value))}
-                className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-zinc-100 shrink-0"
-              >
-                <option value={3}>Max 3 steps</option>
-                <option value={6}>Max 6 steps</option>
-                <option value={10}>Max 10 steps</option>
-              </select>
+              <SettingsSelect
+                ariaLabel="Max agent steps"
+                mono
+                compact
+                value={String(settings.maxAgentSteps)}
+                onChange={(val) => update('maxAgentSteps', Number(val))}
+                className="w-36 shrink-0"
+                options={[
+                  { value: '3', label: 'Max 3 steps' },
+                  { value: '6', label: 'Max 6 steps' },
+                  { value: '10', label: 'Max 10 steps' },
+                ]}
+              />
             </div>
 
             <div className="space-y-2.5">
@@ -1481,19 +2053,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Tool
                     </label>
-                    <select
+                    <SettingsSelect
                       id="approval-rule-tool"
-                      data-testid="approval-rule-tool-select"
+                      testId="approval-rule-tool-select"
+                      ariaLabel="Approval rule tool"
                       value={ruleToolDraft}
-                      onChange={(e) => setRuleToolDraft(e.target.value as ApprovalRuleTool)}
-                      className={inputClass}
-                    >
-                      <option value="command">Command</option>
-                      <option value="patch">Patch</option>
-                      <option value="delete">Delete</option>
-                      <option value="mcp">MCP Tool</option>
-                      <option value="browser">Browser</option>
-                    </select>
+                      onChange={(val) => setRuleToolDraft(val as ApprovalRuleTool)}
+                      options={[
+                        { value: 'command', label: 'Command' },
+                        { value: 'patch', label: 'Patch' },
+                        { value: 'delete', label: 'Delete' },
+                        { value: 'mcp', label: 'MCP Tool' },
+                        { value: 'browser', label: 'Browser' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label
@@ -1502,16 +2075,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Action
                     </label>
-                    <select
+                    <SettingsSelect
                       id="approval-rule-action"
-                      data-testid="approval-rule-action-select"
+                      testId="approval-rule-action-select"
+                      ariaLabel="Approval rule action"
                       value={ruleActionDraft}
-                      onChange={(e) => setRuleActionDraft(e.target.value as ApprovalRuleAction)}
-                      className={inputClass}
-                    >
-                      <option value="allow">Allow</option>
-                      <option value="deny">Deny</option>
-                    </select>
+                      onChange={(val) => setRuleActionDraft(val as ApprovalRuleAction)}
+                      options={[
+                        { value: 'allow', label: 'Allow' },
+                        { value: 'deny', label: 'Deny' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label
@@ -1674,17 +2248,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Sandbox Mode
                     </label>
-                    <select
+                    <SettingsSelect
                       id="sandbox-mode-select"
-                      data-testid="sandbox-mode-select"
+                      testId="sandbox-mode-select"
+                      ariaLabel="Sandbox mode"
+                      compact
                       value={settings.sandboxMode || 'off'}
-                      onChange={(e) => update('sandboxMode', e.target.value as SandboxMode)}
-                      className={`${inputClass} py-1.5`}
-                    >
-                      <option value="off">Off (host workspace directory)</option>
-                      <option value="workspace-write">Workspace-Write (isolated outside repo)</option>
-                      <option value="read-only">Read-Only (blocks writes)</option>
-                    </select>
+                      onChange={(val) => update('sandboxMode', val as SandboxMode)}
+                      options={[
+                        { value: 'off', label: 'Off (host workspace directory)' },
+                        { value: 'workspace-write', label: 'Workspace-Write (isolated outside repo)' },
+                        { value: 'read-only', label: 'Read-Only (blocks writes)' },
+                      ]}
+                    />
                   </div>
 
                   <label className="flex items-center gap-2 cursor-pointer pt-4 sm:pt-5">
@@ -1753,17 +2329,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Max Auto-Fix Retries
                     </label>
-                    <select
+                    <SettingsSelect
                       id="auto-verify-retries"
-                      data-testid="settings-autoverify-retries"
-                      value={settings.autoVerifyMaxRetries}
-                      onChange={(e) => update('autoVerifyMaxRetries', Number(e.target.value))}
-                      className={`${inputClass} font-mono py-1.5`}
-                    >
-                      <option value={1}>1 retry</option>
-                      <option value={2}>2 retries</option>
-                      <option value={3}>3 retries</option>
-                    </select>
+                      testId="settings-autoverify-retries"
+                      ariaLabel="Max auto-fix retries"
+                      mono
+                      compact
+                      value={String(settings.autoVerifyMaxRetries)}
+                      onChange={(val) => update('autoVerifyMaxRetries', Number(val))}
+                      options={[
+                        { value: '1', label: '1 retry' },
+                        { value: '2', label: '2 retries' },
+                        { value: '3', label: '3 retries' },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -1858,19 +2437,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Context Window (num_ctx)
                 </label>
-                <select
+                <SettingsSelect
                   id="param-ctx"
-                  value={settings.numCtx}
-                  onChange={(e) => update('numCtx', Number(e.target.value))}
-                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
-                >
-                  <option value={4096}>4,096 tokens</option>
-                  <option value={8192}>8,192 tokens</option>
-                  <option value={16384}>16,384 tokens</option>
-                  <option value={32768}>32,768 tokens</option>
-                  <option value={65536}>65,536 tokens</option>
-                  <option value={131072}>131,072 tokens</option>
-                </select>
+                  ariaLabel="Context window"
+                  mono
+                  value={String(settings.numCtx)}
+                  onChange={(val) => update('numCtx', Number(val))}
+                  options={[
+                    { value: '4096', label: '4,096 tokens' },
+                    { value: '8192', label: '8,192 tokens' },
+                    { value: '16384', label: '16,384 tokens' },
+                    { value: '32768', label: '32,768 tokens' },
+                    { value: '65536', label: '65,536 tokens' },
+                    { value: '131072', label: '131,072 tokens' },
+                  ]}
+                />
               </div>
 
               <div>
@@ -1880,17 +2461,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Max Output Tokens
                 </label>
-                <select
+                <SettingsSelect
                   id="param-max-tokens"
-                  value={settings.maxTokens}
-                  onChange={(e) => update('maxTokens', Number(e.target.value))}
-                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
-                >
-                  <option value={2048}>2,048 tokens</option>
-                  <option value={4096}>4,096 tokens</option>
-                  <option value={8192}>8,192 tokens</option>
-                  <option value={16384}>16,384 tokens</option>
-                </select>
+                  ariaLabel="Max output tokens"
+                  mono
+                  value={String(settings.maxTokens)}
+                  onChange={(val) => update('maxTokens', Number(val))}
+                  options={[
+                    { value: '2048', label: '2,048 tokens' },
+                    { value: '4096', label: '4,096 tokens' },
+                    { value: '8192', label: '8,192 tokens' },
+                    { value: '16384', label: '16,384 tokens' },
+                  ]}
+                />
               </div>
 
               <div>
@@ -1900,18 +2483,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Max Thinking Tokens
                 </label>
-                <select
+                <SettingsSelect
                   id="param-max-thinking"
-                  value={settings.maxThinkingTokens}
-                  onChange={(e) => update('maxThinkingTokens', Number(e.target.value))}
-                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
-                >
-                  <option value={0}>Unlimited</option>
-                  <option value={256}>256 tokens</option>
-                  <option value={512}>512 tokens</option>
-                  <option value={1024}>1,024 tokens</option>
-                  <option value={2048}>2,048 tokens</option>
-                </select>
+                  ariaLabel="Max thinking tokens"
+                  mono
+                  value={String(settings.maxThinkingTokens)}
+                  onChange={(val) => update('maxThinkingTokens', Number(val))}
+                  options={[
+                    { value: '0', label: 'Unlimited' },
+                    { value: '256', label: '256 tokens' },
+                    { value: '512', label: '512 tokens' },
+                    { value: '1024', label: '1,024 tokens' },
+                    { value: '2048', label: '2,048 tokens' },
+                  ]}
+                />
               </div>
 
               <div>
@@ -1921,26 +2506,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   Default Thinking Effort
                 </label>
-                <select
+                <SettingsSelect
                   id="param-thinking-level"
-                  data-testid="settings-thinking-level-select"
+                  testId="settings-thinking-level-select"
+                  ariaLabel="Default thinking effort"
+                  mono
                   value={settings.thinkingLevel || 'medium'}
-                  onChange={(e) => {
-                    const level = e.target.value as 'off' | 'minimal' | 'low' | 'medium' | 'high';
+                  onChange={(val) => {
+                    const level = val as 'off' | 'minimal' | 'low' | 'medium' | 'high';
                     onChange({
                       ...settings,
                       thinkingLevel: level,
                       thinkEnabled: level !== 'off',
                     });
                   }}
-                  className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
-                >
-                  <option value="minimal">Minimal (where supported)</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium (Default)</option>
-                  <option value="high">High</option>
-                  <option value="off">Off (where supported)</option>
-                </select>
+                  options={[
+                    { value: 'minimal', label: 'Minimal (where supported)' },
+                    { value: 'low', label: 'Low' },
+                    { value: 'medium', label: 'Medium (Default)' },
+                    { value: 'high', label: 'High' },
+                    { value: 'off', label: 'Off (where supported)' },
+                  ]}
+                />
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
                   Used on models supporting multiple thinking levels; clamped automatically to valid options.
                 </p>
@@ -2099,19 +2686,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       Default Model (Optional)
                     </label>
-                    <select
+                    <SettingsSelect
                       id="profile-model-select"
+                      ariaLabel="Profile default model"
+                      mono
+                      compact
+                      searchable
+                      clearable
+                      clearLabel="Keep current session model"
+                      placeholder="Keep current session model"
                       value={profileModel}
-                      onChange={(e) => setProfileModel(e.target.value)}
-                      className={`${inputClass} font-mono py-1.5`}
-                    >
-                      <option value="">Keep current session model</option>
-                      {nonEmbeddingModels.map((m) => (
-                        <option key={m.name} value={m.name}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setProfileModel(val)}
+                      options={nonEmbeddingModels.map((m) => ({
+                        value: m.name,
+                        label: m.name,
+                        meta: m.parameterSize || undefined,
+                        badge: m.isVision ? 'vision' : m.isReasoning ? 'reasoning' : undefined,
+                      }))}
+                    />
                   </div>
                 </div>
 
