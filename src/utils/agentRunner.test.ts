@@ -693,6 +693,52 @@ test('runLiveOllamaAgentLoop reports max_steps interruption when tool rounds hit
   assert.match(result.interruption?.reason || '', /2 tool-calling rounds/i);
 });
 
+test('runLiveOllamaAgentLoop supports optional endless steps (maxAgentSteps: 0) beyond 14 tool rounds until completion', async () => {
+  const files: Record<string, WorkspaceFile> = {};
+  for (let i = 1; i <= 15; i += 1) {
+    files[`src/file_${i}.ts`] = {
+      path: `src/file_${i}.ts`,
+      content: `export const step${i} = ${i};`,
+      language: 'ts',
+      updatedAt: 1,
+      createdBy: 'user',
+    };
+  }
+
+  let turn = 0;
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'm1', role: 'user', content: 'Read all 15 files then summarize', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, maxAgentSteps: 0 },
+    workspaceFiles: files,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    streamTurn: async () => {
+      turn += 1;
+      if (turn <= 15) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [{ function: { name: 'read_file', arguments: { path: `src/file_${turn}.ts` } } }],
+          stats: {},
+        };
+      }
+      return {
+        text: 'Completed reading all 15 files cleanly in endless mode.',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+
+  assert.equal(result.steps.length, 15);
+  assert.equal(result.interruption, undefined);
+  assert.match(result.text, /all 15 files cleanly/i);
+});
+
 test('runLiveOllamaAgentLoop propagates stream interruption from the final turn', async () => {
   const result = await runLiveOllamaAgentLoop({
     model: 'fake',
@@ -2253,6 +2299,145 @@ test('runLiveOllamaAgentLoop persists completed write_artifact/write_file tag st
   assert.equal(result.steps[0].status, 'completed');
   assert.equal(result.steps[1].name, 'write_file');
   assert.equal(result.steps[1].status, 'completed');
+});
+
+test('runLiveOllamaAgentLoop stops further Deep Research tool calls and synthesizes with tools:[] when shouldSynthesizeNow triggers', async () => {
+  let synthesizeRequested = false;
+  let searchExecutions = 0;
+  let turnCount = 0;
+  const seenToolCounts: number[] = [];
+  let sawSynthesisDirective = false;
+  let sawMatchedSkippedToolId = false;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-dr', role: 'user', content: 'Research local vector databases', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, webToolsEnabled: true, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    deepResearchMode: true,
+    shouldSynthesizeNow: () => synthesizeRequested,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    webActions: {
+      search: async (query) => {
+        searchExecutions += 1;
+        synthesizeRequested = true;
+        return {
+          ok: true,
+          query,
+          results: [
+            {
+              title: 'Local Vector DB Benchmarks',
+              url: 'https://example.org/vector-bench',
+              snippet: 'HNSW vs IVF-PQ local latency benchmarks.',
+            },
+          ],
+        };
+      },
+      fetchUrl: async (url) => ({
+        ok: true,
+        url,
+        finalUrl: url,
+        title: 'Benchmarks',
+        markdown: 'Full benchmark details.',
+        truncated: false,
+      }),
+    },
+    streamTurn: async ({ wireMessages, tools }) => {
+      turnCount += 1;
+      seenToolCounts.push((tools || []).length);
+      if (turnCount === 1) {
+        return {
+          text: '',
+          thinking: 'Searching benchmarks first.',
+          toolCalls: [
+            {
+              id: 'call_search_1',
+              function: { name: 'web_search', arguments: { query: 'local vector db benchmarks' } },
+            },
+          ],
+          stats: {},
+        };
+      }
+      if (turnCount === 2) {
+        sawSynthesisDirective = wireMessages.some(
+          (m) => m.role === 'user' && m.content.includes('Synthesize now')
+        );
+        return {
+          text: '## Early Synthesis\n\nBased on Local Vector DB Benchmarks, HNSW gives low-latency local recall.',
+          thinking: '',
+          toolCalls: [],
+          stats: {},
+        };
+      }
+      throw new Error(`Unexpected extra turn ${turnCount}`);
+    },
+  });
+
+  assert.equal(searchExecutions, 1);
+  assert.equal(turnCount, 2);
+  assert.ok(seenToolCounts[0] > 0, 'First turn should expose research tools');
+  assert.equal(seenToolCounts[1], 0, 'Forced synthesis turn must pass tools: []');
+  assert.equal(sawSynthesisDirective, true);
+  assert.equal(result.interruption, undefined);
+  assert.match(result.text, /Early Synthesis/);
+  assert.ok(result.steps.some((s) => s.name === 'synthesize_now'));
+
+  // Trigger mid-turn BEFORE a batch executes: unexecuted tool_call_id must receive a paired tool response
+  let midTurnCount = 0;
+  let skippedExecCount = 0;
+  const midResult = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-dr2', role: 'user', content: 'Compare SQLite and DuckDB', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, webToolsEnabled: true, autoVerifyEnabled: false },
+    workspaceFiles: {},
+    deepResearchMode: true,
+    shouldSynthesizeNow: () => midTurnCount >= 1,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    webActions: {
+      search: async (query) => {
+        skippedExecCount += 1;
+        return { ok: true, query, results: [] };
+      },
+      fetchUrl: async (url) => ({ ok: true, url, finalUrl: url, title: '', markdown: '', truncated: false }),
+    },
+    streamTurn: async ({ wireMessages, tools }) => {
+      midTurnCount += 1;
+      if (midTurnCount === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              id: 'call_skipped_99',
+              function: { name: 'web_search', arguments: { query: 'SQLite vs DuckDB' } },
+            },
+          ],
+          stats: {},
+        };
+      }
+      sawMatchedSkippedToolId = wireMessages.some(
+        (m) => m.role === 'tool' && m.tool_call_id === 'call_skipped_99'
+      );
+      assert.equal((tools || []).length, 0);
+      return {
+        text: 'Synthesized immediately without running skipped search.',
+        thinking: '',
+        toolCalls: [],
+        stats: {},
+      };
+    },
+  });
+
+  assert.equal(skippedExecCount, 0);
+  assert.equal(sawMatchedSkippedToolId, true);
+  assert.equal(midResult.interruption, undefined);
+  assert.match(midResult.text, /Synthesized immediately/);
 });
 
 

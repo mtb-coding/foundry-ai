@@ -28,6 +28,7 @@ import {
   Quote,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -158,6 +159,9 @@ interface VibeComposerProps {
   isSpeaking?: boolean;
   ttsSupported?: boolean;
   onToggleTts?: () => void;
+  canSynthesizeNow?: boolean;
+  synthesizeNowPending?: boolean;
+  onSynthesizeNow?: () => void;
 }
 
 const VIBE_REFINEMENTS = [
@@ -230,6 +234,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   isSpeaking = false,
   ttsSupported = true,
   onToggleTts,
+  canSynthesizeNow = false,
+  synthesizeNowPending = false,
+  onSynthesizeNow,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -1999,6 +2006,24 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   >
                     <ListPlus className="w-3.5 h-3.5" />
                     <span className="hidden @[500px]:inline">Queue</span>
+                  </button>
+                )}
+                {canSynthesizeNow && onSynthesizeNow && (
+                  <button
+                    type="button"
+                    data-testid="composer-synthesize-now-btn"
+                    onClick={onSynthesizeNow}
+                    disabled={synthesizeNowPending}
+                    aria-label="Stop researching and synthesize final answer now"
+                    title="Stop searching where it is and write the final answer from everything gathered so far"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      synthesizeNowPending
+                        ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 opacity-80 cursor-default'
+                        : 'bg-cyan-600/12 hover:bg-cyan-600/20 dark:bg-cyan-500/18 dark:hover:bg-cyan-500/28 text-cyan-700 dark:text-cyan-300'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>{synthesizeNowPending ? 'Synthesizing…' : 'Synthesize now'}</span>
                   </button>
                 )}
                 <button

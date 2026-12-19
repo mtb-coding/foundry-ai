@@ -1,13 +1,59 @@
 export const DEEP_RESEARCH_MIN_STEPS = 10;
 export const DEEP_RESEARCH_MAX_STEPS = 14;
+export const AGENT_STEPS_UNLIMITED = 0;
+
+/**
+ * Returns true when the configured maxAgentSteps represents optional endless / unlimited
+ * agentic execution (`0`), allowing the agent loop to run until the model completes cleanly
+ * or the user clicks Stop.
+ */
+export function isUnlimitedAgentSteps(maxAgentSteps?: number): boolean {
+  return maxAgentSteps === AGENT_STEPS_UNLIMITED;
+}
 
 /**
  * Computes an expanded agent step budget for Deep Research runs so multi-hop
  * query decomposition, parallel source fetching, verification, and synthesis complete cleanly.
+ * When `baseMaxSteps === 0` (endless), returns `Infinity` so Deep Research stays unbounded.
  */
 export function resolveDeepResearchMaxSteps(baseMaxSteps: number): number {
+  if (isUnlimitedAgentSteps(baseMaxSteps)) return Number.POSITIVE_INFINITY;
   const safeBase = Number.isFinite(baseMaxSteps) ? Math.max(1, Math.round(baseMaxSteps)) : 6;
   return Math.min(DEEP_RESEARCH_MAX_STEPS, Math.max(safeBase, DEEP_RESEARCH_MIN_STEPS));
+}
+
+/**
+ * Resolves the effective loop step limit for `runLiveOllamaAgentLoop`, honoring optional
+ * endless mode (`maxAgentSteps === 0`), finite step caps (up to 20), Deep Research boost,
+ * and auto-verify retry headroom.
+ */
+export function resolveEffectiveAgentMaxSteps(params: {
+  maxAgentSteps?: number;
+  deepResearchMode?: boolean;
+  autoVerifyActive?: boolean;
+  autoVerifyMaxRetries?: number;
+}): { maxSteps: number; isUnlimited: boolean } {
+  const {
+    maxAgentSteps,
+    deepResearchMode = false,
+    autoVerifyActive = false,
+    autoVerifyMaxRetries = 2,
+  } = params;
+
+  if (isUnlimitedAgentSteps(maxAgentSteps)) {
+    return { maxSteps: Number.POSITIVE_INFINITY, isUnlimited: true };
+  }
+
+  const rawBase = Math.max(
+    1,
+    Math.min(20, Number.isFinite(maxAgentSteps) ? Math.round(maxAgentSteps as number) : 6)
+  );
+  const baseMaxSteps = deepResearchMode ? resolveDeepResearchMaxSteps(rawBase) : rawBase;
+  const safeRetries = Math.max(1, Math.min(3, Number(autoVerifyMaxRetries || 2)));
+  const maxSteps = autoVerifyActive
+    ? Math.min(Math.max(14, rawBase + safeRetries), baseMaxSteps + safeRetries)
+    : baseMaxSteps;
+  return { maxSteps, isUnlimited: false };
 }
 
 /**

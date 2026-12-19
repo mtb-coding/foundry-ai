@@ -37,3 +37,13 @@ test('stripMarkdownForSpeech handles empty or whitespace-only input', () => {
   assert.equal(stripMarkdownForSpeech(''), '');
   assert.equal(stripMarkdownForSpeech('   \n\n  '), '');
 });
+
+test('stripMarkdownForSpeech strips <step> narration and internal foundry tags', () => {
+  const input = `<step>Searching workspace files</step>
+<foundry_memory action="save">remember this</foundry_memory>
+Here is the spoken answer for the user.`;
+  const spoken = stripMarkdownForSpeech(input);
+  assert.equal(spoken.includes('Searching workspace'), false);
+  assert.equal(spoken.includes('remember this'), false);
+  assert.equal(spoken, 'Here is the spoken answer for the user.');
+});

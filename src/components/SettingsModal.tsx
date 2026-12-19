@@ -11,13 +11,17 @@ import {
   Download,
   GitFork,
   KeyRound,
+  Mic,
   Pencil,
+  Play,
   Plus,
   PowerOff,
   RefreshCw,
   Server,
   Shield,
+  Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -27,6 +31,8 @@ import type {
   CloudProviderStatus,
   DecisionModelId,
   InferenceSettings,
+  LocalSttPreset,
+  LocalTtsPreset,
   McpToolDescriptor,
   MemoryEntry,
   ModelProfile,
@@ -36,6 +42,9 @@ import type {
   RunningOllamaModel,
   SandboxMode,
   ToolApprovalRule,
+  VoiceSettings,
+  VoiceSttProvider,
+  VoiceTtsProvider,
   WorkspaceFile,
 } from '../types/harness';
 import {
@@ -84,6 +93,19 @@ import {
 import { buildHarnessSystemPrompt } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
 import { McpServersSection } from './McpServersSection';
+import {
+  LOCAL_STT_PRESETS,
+  LOCAL_TTS_PRESETS,
+  RECOMMENDED_OLLAMA_VOICE_MODELS,
+  checkLocalVoiceServer,
+  deriveOllamaVoiceEndpoint,
+  isLikelyOllamaVoiceModel,
+  resolveVoiceSettings,
+  speakWithLocalVoice,
+  stopLocalVoicePlayback,
+  type LocalVoiceHealthResult,
+} from '../utils/localVoice';
+import { getBrowserSpeechVoices } from '../utils/speechSynthesis';
 
 interface SettingsModalProps {
   open: boolean;
@@ -113,6 +135,7 @@ interface SettingsModalProps {
   sessionApprovalRules?: ToolApprovalRule[];
   onRemoveSessionApprovalRule?: (id: string) => void;
   onClearSessionApprovalRules?: () => void;
+  initialSection?: string;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -138,6 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   sessionApprovalRules = [],
   onRemoveSessionApprovalRule,
   onClearSessionApprovalRules,
+  initialSection,
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -168,6 +192,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [rulePatternDraft, setRulePatternDraft] = useState('');
   const [activeNavSection, setActiveNavSection] = useState<string>('settings-sec-provider');
   const settingsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [ttsHealth, setTtsHealth] = useState<LocalVoiceHealthResult | null>(null);
+  const [checkingTtsHealth, setCheckingTtsHealth] = useState(false);
+  const [sttHealth, setSttHealth] = useState<LocalVoiceHealthResult | null>(null);
+  const [checkingSttHealth, setCheckingSttHealth] = useState(false);
+  const [previewSpeaking, setPreviewSpeaking] = useState(false);
+  const [previewNotice, setPreviewNotice] = useState<string | null>(null);
+  const [browserVoices, setBrowserVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   const refreshCloudProviders = useCallback(async () => {
     setLoadingCloudProviders(true);
@@ -222,10 +253,96 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     refreshCloudProviders,
   ]);
 
+  useEffect(() => {
+    if (!open) {
+      stopLocalVoicePlayback();
+      setPreviewSpeaking(false);
+      return;
+    }
+    setBrowserVoices(getBrowserSpeechVoices());
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const handleVoicesChanged = () => setBrowserVoices(getBrowserSpeechVoices());
+      window.speechSynthesis.addEventListener?.('voiceschanged', handleVoicesChanged);
+      return () => {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', handleVoicesChanged);
+      };
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !initialSection) return;
+    setActiveNavSection(initialSection);
+    const raf = window.requestAnimationFrame(() => {
+      const container = settingsScrollRef.current;
+      const el = container?.querySelector(`#${initialSection}`) as HTMLElement | null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, initialSection]);
+
   if (!open) return null;
 
   const update = <K extends keyof InferenceSettings>(key: K, val: InferenceSettings[K]) => {
     onChange({ ...settings, [key]: val });
+  };
+
+  const voiceConfig = resolveVoiceSettings(settings.voice);
+  const updateVoice = (patch: Partial<VoiceSettings>) => {
+    onChange({
+      ...settings,
+      voice: {
+        ...voiceConfig,
+        ...patch,
+      },
+    });
+  };
+
+  const handleCheckTtsServer = async () => {
+    setCheckingTtsHealth(true);
+    setPreviewNotice(null);
+    const res = await checkLocalVoiceServer(voiceConfig.ttsEndpoint);
+    setTtsHealth(res);
+    setCheckingTtsHealth(false);
+  };
+
+  const handleCheckSttServer = async () => {
+    setCheckingSttHealth(true);
+    const res = await checkLocalVoiceServer(voiceConfig.sttEndpoint);
+    setSttHealth(res);
+    setCheckingSttHealth(false);
+  };
+
+  const handleToggleVoicePreview = () => {
+    if (previewSpeaking) {
+      stopLocalVoicePlayback();
+      setPreviewSpeaking(false);
+      return;
+    }
+    setPreviewNotice(null);
+    setPreviewSpeaking(true);
+    const started = speakWithLocalVoice(
+      'Foundry local voice is ready. You can listen to model responses or start a hands-free voice chat anytime.',
+      {
+        voiceSettings: voiceConfig,
+        demoMode: settings.demoMode,
+        onStart: (_engine, fallbackNotice) => {
+          if (fallbackNotice) setPreviewNotice(fallbackNotice);
+        },
+        onEnd: () => {
+          setPreviewSpeaking(false);
+        },
+        onError: (err) => {
+          setPreviewSpeaking(false);
+          setPreviewNotice(err);
+        },
+      }
+    );
+    if (!started) {
+      setPreviewSpeaking(false);
+      setPreviewNotice('No audio playback engine is available in this browser.');
+    }
   };
 
   const runPullModel = async (targetName: string) => {
@@ -354,6 +471,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'settings-sec-rag', label: 'Embeddings' },
     { id: 'settings-sec-memory', label: 'Memory' },
     { id: 'settings-sec-agent', label: 'Agent & Safety' },
+    { id: 'settings-sec-voice', label: 'Voice' },
     { id: 'settings-sec-inference', label: 'Inference' },
     { id: 'settings-sec-profiles', label: 'Profiles' },
     { id: 'settings-sec-workspace', label: 'Workspace' },
@@ -1928,18 +2046,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <SettingsSelect
                 ariaLabel="Max agent steps"
+                testId="settings-max-agent-steps"
                 mono
                 compact
                 value={String(settings.maxAgentSteps)}
                 onChange={(val) => update('maxAgentSteps', Number(val))}
-                className="w-36 shrink-0"
+                className="w-52 shrink-0"
                 options={[
                   { value: '3', label: 'Max 3 steps' },
                   { value: '6', label: 'Max 6 steps' },
                   { value: '10', label: 'Max 10 steps' },
+                  { value: '20', label: 'Max 20 steps' },
+                  { value: '0', label: 'Endless (until done)' },
                 ]}
               />
             </div>
+
+            {settings.maxAgentSteps === 0 && (
+              <p
+                data-testid="settings-endless-steps-note"
+                className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03] leading-relaxed"
+              >
+                Endless steps enabled — the agent keeps iterating until the task finishes cleanly or you click Stop. Loop protection remains active to break out of repetitive tool calls.
+              </p>
+            )}
 
             <div className="space-y-2.5">
               <label className="flex items-center justify-between cursor-pointer">
@@ -2382,6 +2512,523 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChangeServers={(next) => update('mcpServers', next)}
                   onRefreshTools={onRefreshMcpTools}
                 />
+              </div>
+            </div>
+          </section>
+
+          {/* Local Voice & Voice Chat */}
+          <section
+            id="settings-sec-voice"
+            data-testid="settings-voice-section"
+            className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Local Voice &amp; Voice Chat
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Read model replies aloud with Ollama voice models (lfm3-audio, Phonon) or local OpenAI-compatible servers (Kokoro, Speaches, Orpheus, Piper, MLX-Audio).
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-voice-preview-btn"
+                onClick={handleToggleVoicePreview}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 ${
+                  previewSpeaking
+                    ? 'border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                    : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1A1A20] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                {previewSpeaking ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" />
+                    Stop Preview
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 fill-current" />
+                    Preview Voice
+                  </>
+                )}
+              </button>
+            </div>
+
+            {previewNotice && (
+              <p
+                data-testid="settings-voice-preview-notice"
+                className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03]"
+              >
+                {previewNotice}
+              </p>
+            )}
+
+            {/* Speech Output (TTS) */}
+            <div className={`${cardClass} space-y-3`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Volume2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                  Speech Output (Text-to-Speech)
+                </div>
+                <SettingsSelect
+                  ariaLabel="Speech output engine"
+                  testId="settings-voice-tts-provider"
+                  compact
+                  value={voiceConfig.ttsProvider}
+                  onChange={(val) => {
+                    setTtsHealth(null);
+                    setPreviewNotice(null);
+                    updateVoice({ ttsProvider: val as VoiceTtsProvider });
+                  }}
+                  className="w-56 shrink-0"
+                  options={[
+                    {
+                      value: 'local',
+                      label: 'Local Voice Server',
+                      description: 'OpenAI-compatible /v1/audio/speech',
+                    },
+                    {
+                      value: 'browser',
+                      label: 'Browser Speech (Built-in)',
+                      description: 'Uses system Web Speech voices',
+                    },
+                  ]}
+                />
+              </div>
+
+              {voiceConfig.ttsProvider === 'local' ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        Voice Server Preset
+                      </label>
+                      <SettingsSelect
+                        ariaLabel="Local TTS server preset"
+                        testId="settings-voice-tts-preset"
+                        compact
+                        value={voiceConfig.ttsPreset}
+                        onChange={(val) => {
+                          const presetKey = val as LocalTtsPreset;
+                          const preset = LOCAL_TTS_PRESETS[presetKey];
+                          setTtsHealth(null);
+                          setPreviewNotice(null);
+                          updateVoice({
+                            ttsPreset: presetKey,
+                            ttsEndpoint:
+                              presetKey === 'ollama'
+                                ? deriveOllamaVoiceEndpoint(settings.endpoint)
+                                : preset.defaultEndpoint,
+                            ttsModel: preset.defaultModel,
+                            ttsVoice: preset.defaultVoice,
+                          });
+                        }}
+                        options={(Object.keys(LOCAL_TTS_PRESETS) as LocalTtsPreset[]).map((key) => ({
+                          value: key,
+                          label: LOCAL_TTS_PRESETS[key].label,
+                          description: LOCAL_TTS_PRESETS[key].description,
+                        }))}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        Server Endpoint
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          aria-label="Local TTS endpoint URL"
+                          data-testid="settings-voice-tts-endpoint"
+                          value={voiceConfig.ttsEndpoint}
+                          onChange={(e) => {
+                            setTtsHealth(null);
+                            updateVoice({ ttsEndpoint: e.target.value });
+                          }}
+                          placeholder="http://127.0.0.1:8880/v1"
+                          className={`${inputClass} font-mono`}
+                        />
+                        <button
+                          type="button"
+                          data-testid="settings-voice-check-tts-btn"
+                          disabled={checkingTtsHealth}
+                          onClick={handleCheckTtsServer}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingTtsHealth ? 'animate-spin' : ''}`} />
+                          Check
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {ttsHealth && (
+                    <div
+                      data-testid="settings-voice-tts-health"
+                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                        ttsHealth.ok
+                          ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {ttsHealth.ok
+                        ? `Connected · ${ttsHealth.voices.length} voice${ttsHealth.voices.length === 1 ? '' : 's'}, ${ttsHealth.models.length} model${ttsHealth.models.length === 1 ? '' : 's'} discovered`
+                        : ttsHealth.error || 'Voice server unreachable'}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        Voice
+                      </label>
+                      <SettingsSelect
+                        ariaLabel="Local TTS voice"
+                        testId="settings-voice-tts-voice"
+                        mono
+                        compact
+                        searchable
+                        allowCustom
+                        searchPlaceholder="Filter or enter voice ID…"
+                        customLabelPrefix="Use voice"
+                        value={voiceConfig.ttsVoice}
+                        onChange={(val) => updateVoice({ ttsVoice: val })}
+                        options={(() => {
+                          const presetVoices =
+                            LOCAL_TTS_PRESETS[voiceConfig.ttsPreset]?.suggestedVoices || [];
+                          const seen = new Set<string>();
+                          const merged: SettingsSelectOption[] = [];
+                          for (const v of ttsHealth?.voices || []) {
+                            if (seen.has(v)) continue;
+                            seen.add(v);
+                            merged.push({ value: v, label: v, group: 'Server Voices' });
+                          }
+                          for (const pv of presetVoices) {
+                            if (seen.has(pv.value)) continue;
+                            seen.add(pv.value);
+                            merged.push({
+                              value: pv.value,
+                              label: pv.label,
+                              meta: pv.value,
+                              description: pv.description,
+                              group: 'Preset Voices',
+                            });
+                          }
+                          if (voiceConfig.ttsVoice && !seen.has(voiceConfig.ttsVoice)) {
+                            merged.unshift({
+                              value: voiceConfig.ttsVoice,
+                              label: voiceConfig.ttsVoice,
+                              group: 'Current',
+                            });
+                          }
+                          return merged;
+                        })()}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                          Model ID
+                        </label>
+                        {voiceConfig.ttsPreset === 'ollama' &&
+                          !settings.demoMode &&
+                          connectionStatus.ok &&
+                          !models.some((m) => isLikelyOllamaVoiceModel(m.name)) && (
+                            <button
+                              type="button"
+                              disabled={pulling}
+                              onClick={() => void runPullModel('lfm3-audio')}
+                              className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline underline-offset-2 disabled:opacity-50"
+                            >
+                              {pulling ? 'Pulling…' : 'Pull lfm3-audio'}
+                            </button>
+                          )}
+                      </div>
+                      <SettingsSelect
+                        ariaLabel="Local TTS model"
+                        testId="settings-voice-tts-model"
+                        mono
+                        compact
+                        searchable
+                        allowCustom
+                        searchPlaceholder="Filter or enter model ID (e.g. lfm3-audio)…"
+                        customLabelPrefix="Use model"
+                        value={voiceConfig.ttsModel}
+                        onChange={(val) => updateVoice({ ttsModel: val })}
+                        options={(() => {
+                          const seen = new Set<string>();
+                          const merged: SettingsSelectOption[] = [];
+                          if (voiceConfig.ttsPreset === 'ollama') {
+                            for (const m of models) {
+                              if (!isLikelyOllamaVoiceModel(m.name) || seen.has(m.name)) continue;
+                              seen.add(m.name);
+                              merged.push({
+                                value: m.name,
+                                label: m.name,
+                                group: 'Installed Ollama Voice Models',
+                              });
+                            }
+                            for (const rec of RECOMMENDED_OLLAMA_VOICE_MODELS) {
+                              if (seen.has(rec)) continue;
+                              seen.add(rec);
+                              merged.push({
+                                value: rec,
+                                label: rec,
+                                description:
+                                  rec === 'lfm3-audio'
+                                    ? 'Liquid AI multimodal audio/voice model in Ollama'
+                                    : rec === 'phonon'
+                                    ? 'Ollama native fast neural TTS model'
+                                    : 'Liquid AI LFM2.5-Audio model in Ollama',
+                                group: 'Recommended Ollama Voice Models',
+                              });
+                            }
+                          }
+                          for (const m of ttsHealth?.models || []) {
+                            if (seen.has(m)) continue;
+                            seen.add(m);
+                            merged.push({ value: m, label: m, group: 'Server Models' });
+                          }
+                          const presetDefault =
+                            LOCAL_TTS_PRESETS[voiceConfig.ttsPreset]?.defaultModel;
+                          if (presetDefault && !seen.has(presetDefault)) {
+                            seen.add(presetDefault);
+                            merged.push({
+                              value: presetDefault,
+                              label: presetDefault,
+                              group: 'Preset Default',
+                            });
+                          }
+                          if (voiceConfig.ttsModel && !seen.has(voiceConfig.ttsModel)) {
+                            merged.unshift({
+                              value: voiceConfig.ttsModel,
+                              label: voiceConfig.ttsModel,
+                              group: 'Current',
+                            });
+                          }
+                          return merged;
+                        })()}
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between cursor-pointer pt-1">
+                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Fall back to Browser Speech if the local voice server is offline
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-voice-fallback-toggle"
+                      checked={voiceConfig.fallbackToBrowserTts}
+                      onChange={(e) => updateVoice({ fallbackToBrowserTts: e.target.checked })}
+                      className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                    Browser Voice
+                  </label>
+                  <SettingsSelect
+                    ariaLabel="Browser speech voice"
+                    testId="settings-voice-browser-voice"
+                    compact
+                    searchable
+                    searchPlaceholder="Filter system voices…"
+                    value={voiceConfig.browserVoiceName ?? ''}
+                    onChange={(val) => updateVoice({ browserVoiceName: val })}
+                    options={[
+                      { value: '', label: 'System Default Voice' },
+                      ...browserVoices.map((v) => ({
+                        value: v.name,
+                        label: v.name,
+                        meta: v.lang,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
+
+              {/* Speaking Speed */}
+              <div className="pt-1">
+                <div className="flex items-center justify-between text-xs mb-1">
+                  <label htmlFor="voice-tts-speed" className="text-zinc-600 dark:text-zinc-300">
+                    Speaking Speed
+                  </label>
+                  <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                    {voiceConfig.ttsSpeed.toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  id="voice-tts-speed"
+                  data-testid="settings-voice-speed"
+                  type="range"
+                  min="0.75"
+                  max="1.5"
+                  step="0.05"
+                  value={voiceConfig.ttsSpeed}
+                  onChange={(e) => updateVoice({ ttsSpeed: parseFloat(e.target.value) })}
+                  className="w-full accent-zinc-900 dark:accent-zinc-100"
+                />
+              </div>
+            </div>
+
+            {/* Speech Input (STT) & Voice Chat Behavior */}
+            <div className={`${cardClass} space-y-3`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Mic className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                  Voice Chat Input (Speech-to-Text)
+                </div>
+                <SettingsSelect
+                  ariaLabel="Speech input engine"
+                  testId="settings-voice-stt-provider"
+                  compact
+                  value={voiceConfig.sttProvider}
+                  onChange={(val) => {
+                    setSttHealth(null);
+                    updateVoice({ sttProvider: val as VoiceSttProvider });
+                  }}
+                  className="w-56 shrink-0"
+                  options={[
+                    {
+                      value: 'browser',
+                      label: 'Browser Web Speech',
+                      description: 'Instant built-in mic recognition',
+                    },
+                    {
+                      value: 'local',
+                      label: 'Local Whisper / STT Server',
+                      description: 'OpenAI-compatible /v1/audio/transcriptions',
+                    },
+                  ]}
+                />
+              </div>
+
+              {voiceConfig.sttProvider === 'local' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        STT Server Preset
+                      </label>
+                      <SettingsSelect
+                        ariaLabel="Local STT server preset"
+                        testId="settings-voice-stt-preset"
+                        compact
+                        value={voiceConfig.sttPreset}
+                        onChange={(val) => {
+                          const presetKey = val as LocalSttPreset;
+                          const preset = LOCAL_STT_PRESETS[presetKey];
+                          setSttHealth(null);
+                          updateVoice({
+                            sttPreset: presetKey,
+                            sttEndpoint:
+                              presetKey === 'ollama'
+                                ? deriveOllamaVoiceEndpoint(settings.endpoint)
+                                : preset.defaultEndpoint,
+                            sttModel: preset.defaultModel,
+                          });
+                        }}
+                        options={(Object.keys(LOCAL_STT_PRESETS) as LocalSttPreset[]).map((key) => ({
+                          value: key,
+                          label: LOCAL_STT_PRESETS[key].label,
+                          description: LOCAL_STT_PRESETS[key].description,
+                        }))}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        STT Endpoint
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          aria-label="Local STT endpoint URL"
+                          data-testid="settings-voice-stt-endpoint"
+                          value={voiceConfig.sttEndpoint}
+                          onChange={(e) => {
+                            setSttHealth(null);
+                            updateVoice({ sttEndpoint: e.target.value });
+                          }}
+                          placeholder="http://127.0.0.1:8000/v1"
+                          className={`${inputClass} font-mono`}
+                        />
+                        <button
+                          type="button"
+                          data-testid="settings-voice-check-stt-btn"
+                          disabled={checkingSttHealth}
+                          onClick={handleCheckSttServer}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingSttHealth ? 'animate-spin' : ''}`} />
+                          Check
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {sttHealth && (
+                    <div
+                      data-testid="settings-voice-stt-health"
+                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                        sttHealth.ok
+                          ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {sttHealth.ok
+                        ? `Connected · ${sttHealth.models.length} model${sttHealth.models.length === 1 ? '' : 's'} discovered`
+                        : sttHealth.error || 'STT server unreachable'}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                      Whisper / STT Model
+                    </label>
+                    <input
+                      type="text"
+                      aria-label="Local STT model"
+                      data-testid="settings-voice-stt-model"
+                      value={voiceConfig.sttModel}
+                      onChange={(e) => updateVoice({ sttModel: e.target.value })}
+                      placeholder="Systran/faster-whisper-small"
+                      className={`${inputClass} font-mono`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2 pt-1 border-t border-zinc-200/80 dark:border-white/[0.06]">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Hands-free auto-listen after assistant finishes speaking
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-autolisten-toggle"
+                    checked={voiceConfig.voiceChatAutoListen}
+                    onChange={(e) => updateVoice({ voiceChatAutoListen: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                  />
+                </label>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Keep Voice Chat replies concise and conversational
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-concise-toggle"
+                    checked={voiceConfig.voiceChatConciseReplies}
+                    onChange={(e) => updateVoice({ voiceChatConciseReplies: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                  />
+                </label>
               </div>
             </div>
           </section>

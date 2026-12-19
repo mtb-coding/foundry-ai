@@ -557,6 +557,15 @@ export function describeToolStep(step: AgentToolStep): {
       };
     }
 
+    case 'synthesize_now': {
+      return {
+        category: 'steering',
+        label: 'Synthesizing early',
+        detail: 'Stopped research on user request',
+        liveProgress,
+      };
+    }
+
     case 'preparing_tool_call': {
       return {
         category: 'other',

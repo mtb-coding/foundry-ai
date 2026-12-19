@@ -563,6 +563,7 @@ export async function streamDemoResponse(params: {
   autoVerifyEnabled?: boolean;
   autoVerifyCommand?: string;
   deepResearchMode?: boolean;
+  shouldSynthesizeNow?: () => boolean;
   signal: AbortSignal;
   requestUserClarification?: (req: AskUserRequest) => Promise<AskUserAnswerMap | null>;
   onAttachFile?: (attachment: UploadedAttachment) => void;
@@ -593,6 +594,7 @@ export async function streamDemoResponse(params: {
     autoVerifyEnabled = false,
     autoVerifyCommand = 'npm test',
     deepResearchMode = false,
+    shouldSynthesizeNow,
     signal,
     requestUserClarification,
     onAttachFile,
@@ -868,8 +870,15 @@ Teams increasingly pair transactional storage for state durability with an analy
       },
     ];
 
+    let synthesizedEarly = false;
+    let completedStepsCount = 0;
+
     for (let rIdx = 0; rIdx < plannedRounds.length; rIdx++) {
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (shouldSynthesizeNow?.()) {
+        synthesizedEarly = true;
+        break;
+      }
       const planned = plannedRounds[rIdx];
 
       // Emit live thinking phase briefly before running this round's tools
@@ -877,7 +886,11 @@ Teams increasingly pair transactional storage for state durability with an analy
         thinking: `${planned.text}\n${planned.thinking}`,
         isThinking: true,
       });
-      await new Promise((r) => setTimeout(r, 110));
+      await new Promise((r) => setTimeout(r, 240));
+      if (shouldSynthesizeNow?.()) {
+        synthesizedEarly = true;
+        break;
+      }
 
       const roundStepIds: string[] = [];
       const roundObj: AgentRound = {
@@ -889,6 +902,10 @@ Teams increasingly pair transactional storage for state durability with an analy
 
       for (let sIdx = 0; sIdx < planned.steps.length; sIdx++) {
         if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (shouldSynthesizeNow?.()) {
+          synthesizedEarly = true;
+          break;
+        }
         const item = planned.steps[sIdx];
         const stepId = `demo-research-${Date.now()}-${rIdx}-${sIdx}`;
         const step: AgentToolStep = {
@@ -900,15 +917,55 @@ Teams increasingly pair transactional storage for state durability with an analy
         steps.push(step);
         roundStepIds.push(stepId);
         onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
-        await new Promise((r) => setTimeout(r, 110));
+        await new Promise((r) => setTimeout(r, 240));
         step.status = 'completed';
         step.durationMs = item.durationMs;
         step.output = item.output;
+        completedStepsCount += 1;
         onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+        if (shouldSynthesizeNow?.()) {
+          synthesizedEarly = true;
+          break;
+        }
       }
+      if (synthesizedEarly) break;
     }
 
-    fullResponse = `<step>Synthesizing ${compactSubject} findings</step>
+    if (synthesizedEarly) {
+      const synthStepId = `demo-research-synth-${Date.now()}`;
+      steps.push({
+        id: synthStepId,
+        name: 'synthesize_now',
+        arguments: { reason: 'user_requested', completedSteps: completedStepsCount },
+        status: 'completed',
+        durationMs: 12,
+        output: `Stopped research early after ${completedStepsCount} completed step${completedStepsCount === 1 ? '' : 's'} and synthesized findings collected so far.`,
+      });
+      onChunk('', undefined, [...steps], [...rounds], { isThinking: false });
+
+      const gatheredSources = steps
+        .filter((s) => s.name === 'fetch_url' && typeof s.arguments?.url === 'string')
+        .map((s) => String(s.arguments.url));
+      const sourcesList =
+        gatheredSources.length > 0
+          ? gatheredSources.map((u) => `- [${u}](${u})`).join('\n')
+          : '- [Architecture & Core Design Specification](https://docs.foundation-db.org/architecture/overview)\n- [2026 Independent Local Engine Benchmarks](https://benchmarks.systems-lab.org/reports/2026-local-engines)';
+
+      fullResponse = `<step>Synthesizing early findings for ${compactSubject}</step>
+
+## Executive Summary (Synthesized Early)
+
+Research was stopped early on your request after **${rounds.length} stage${rounds.length === 1 ? '' : 's'}** (${completedStepsCount} completed research step${completedStepsCount === 1 ? '' : 's'}) and synthesized directly from the evidence gathered up to that point for **${topic}** *(simulated Demo Mode)*.
+
+### Key Findings Gathered So Far
+
+Based on the sources collected before stopping, the central architectural distinction is workload shape and data layout: in-process row-oriented B-tree engines minimize point-lookup latency and transactional overhead, whereas vectorized columnar engines accelerate large analytical scans and Parquet aggregations by an order of magnitude.
+
+${completedStepsCount < 5 ? '> **Note:** Later verification stages (concurrency caveats and recency cross-checks) were skipped because you requested immediate synthesis. Resume or run a focused follow-up if you want those areas verified.\n' : ''}
+### Sources Collected Before Stopping
+${sourcesList}`;
+    } else {
+      fullResponse = `<step>Synthesizing ${compactSubject} findings</step>
 
 ## Executive Summary
 
@@ -938,6 +995,7 @@ Field deployments show that teams increasingly avoid forcing a single engine to 
 - [2026 Independent Local Engine Benchmarks](https://benchmarks.systems-lab.org/reports/2026-local-engines)
 - [Field Study: Hybrid OLTP + OLAP Local Architectures](https://research.cloud-edge.org/hybrid-local-analytics)
 - [Production Engineering Notes: Concurrency & Locking](https://engineering.scale-notes.io/concurrency-locking-2026)`;
+    }
   } else if (mentionsRoutine && routineActions) {
     const toolCtx: ToolExecutionContext = {
       files: workspaceFiles,

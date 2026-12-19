@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
   ArrowDown,
+  AudioLines,
   BookMarked,
   Bot,
   Brain,
@@ -280,7 +281,14 @@ import {
   loadDraftMap,
   saveDraftForSession,
 } from './utils/chatUX';
-import { isSpeechSynthesisSupported, speakText, stopSpeaking } from './utils/speechSynthesis';
+import {
+  DEFAULT_VOICE_SETTINGS,
+  isAnyVoiceTtsAvailable,
+  resolveVoiceSettings,
+  speakWithLocalVoice,
+  stopLocalVoicePlayback,
+} from './utils/localVoice';
+import { VoiceChatView } from './components/VoiceChatView';
 import { playCompletionChime, setTabCompletionBadge } from './utils/completionNotify';
 import {
   aggregateSessionCost,
@@ -374,6 +382,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
     tieMargin: 0.12,
     ambiguityPolicy: 'ask_user',
   },
+  voice: DEFAULT_VOICE_SETTINGS,
 };
 
 interface StarterCardItem {
@@ -535,6 +544,7 @@ function loadInitialSettings(): InferenceSettings {
         requirePatchApproval: !autoApprovePatches,
         approvalRules: Array.isArray(parsed.approvalRules) ? parsed.approvalRules : [],
         systemPreset: parsed.systemPreset === 'custom' ? 'custom' : 'standard',
+        voice: resolveVoiceSettings(parsed.voice),
       };
     }
   } catch {
@@ -646,6 +656,7 @@ export default function App() {
   const [splitPercent, setSplitPercent] = useState(DEFAULT_SPLIT_PERCENT);
   const [isResizing, setIsResizing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<string | undefined>(undefined);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryInitialTab, setMemoryInitialTab] = useState<'saved' | 'import'>('saved');
@@ -660,6 +671,9 @@ export default function App() {
   const [deepResearchMode, setDeepResearchMode] = useState(false);
   const deepResearchModeRef = useRef(deepResearchMode);
   deepResearchModeRef.current = deepResearchMode;
+  const [activeTurnDeepResearch, setActiveTurnDeepResearch] = useState(false);
+  const [synthesizeNowRequested, setSynthesizeNowRequested] = useState(false);
+  const synthesizeNowRequestedRef = useRef(false);
   const [sessionApprovalRules, setSessionApprovalRules] = useState<ToolApprovalRule[]>([]);
   const sessionApprovalRulesRef = useRef<ToolApprovalRule[]>(sessionApprovalRules);
   sessionApprovalRulesRef.current = sessionApprovalRules;
@@ -713,7 +727,7 @@ export default function App() {
     });
   }, []);
   const storageHydratedRef = useRef(false);
-  const [activeView, setActiveView] = useState<'chat' | 'routines'>('chat');
+  const [activeView, setActiveView] = useState<'chat' | 'routines' | 'voice'>('chat');
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
   const [pendingRoutingChoice, setPendingRoutingChoice] = useState<{
@@ -834,7 +848,10 @@ export default function App() {
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
 
-  const ttsSupported = useMemo(() => isSpeechSynthesisSupported(), []);
+  const ttsSupported = useMemo(
+    () => isAnyVoiceTtsAvailable(settings.voice),
+    [settings.voice]
+  );
   const [ttsAutoRead, setTtsAutoRead] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const lastAutoSpokenIdRef = useRef<string | null>(null);
@@ -868,13 +885,15 @@ export default function App() {
   const handleToggleSpeakMessage = useCallback(
     (messageId: string, text: string) => {
       if (speakingMessageId === messageId) {
-        stopSpeaking();
+        stopLocalVoicePlayback();
         setSpeakingMessageId(null);
         return;
       }
       if (!ttsSupported) return;
       setSpeakingMessageId(messageId);
-      const started = speakText(text, {
+      const started = speakWithLocalVoice(text, {
+        voiceSettings: settings.voice,
+        demoMode: settings.demoMode,
         onEnd: () => {
           setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
         },
@@ -886,12 +905,12 @@ export default function App() {
         setSpeakingMessageId(null);
       }
     },
-    [speakingMessageId, ttsSupported]
+    [speakingMessageId, ttsSupported, settings.voice, settings.demoMode]
   );
 
   const handleComposerTtsToggle = useCallback(() => {
     if (speakingMessageId) {
-      stopSpeaking();
+      stopLocalVoicePlayback();
       setSpeakingMessageId(null);
       return;
     }
@@ -914,7 +933,9 @@ export default function App() {
           if (speechSource) {
             lastAutoSpokenIdRef.current = latestAssistant.id;
             setSpeakingMessageId(latestAssistant.id);
-            const started = speakText(speechSource, {
+            const started = speakWithLocalVoice(speechSource, {
+              voiceSettings: settings.voice,
+              demoMode: settings.demoMode,
               onEnd: () => {
                 setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
               },
@@ -928,12 +949,12 @@ export default function App() {
           }
         }
       } else {
-        stopSpeaking();
+        stopLocalVoicePlayback();
         setSpeakingMessageId(null);
       }
       return next;
     });
-  }, [speakingMessageId, ttsSupported]);
+  }, [speakingMessageId, ttsSupported, settings.voice, settings.demoMode]);
 
   const [promptQueues, setPromptQueues] = useState<SessionPromptQueues>(() => loadPromptQueues());
   const promptQueuesRef = useRef<SessionPromptQueues>(promptQueues);
@@ -1038,7 +1059,7 @@ export default function App() {
       autoFollowRef.current = true;
       lastScrollTopRef.current = 0;
       setUserScrolledUp(false);
-      stopSpeaking();
+      stopLocalVoicePlayback();
       setSpeakingMessageId(null);
       return;
     }
@@ -1102,7 +1123,7 @@ export default function App() {
 
   // Auto-read newly completed assistant replies when TTS auto-read is enabled
   useEffect(() => {
-    if (isStreaming || !ttsAutoRead || !ttsSupported) return;
+    if (isStreaming || !ttsAutoRead || !ttsSupported || activeView === 'voice') return;
     const last = activeSession.messages[activeSession.messages.length - 1];
     if (!last || last.role !== 'assistant' || !last.content.trim()) return;
     if (lastAutoSpokenIdRef.current === last.id) return;
@@ -1115,11 +1136,18 @@ export default function App() {
       .join('\n\n')
       .trim();
     handleToggleSpeakMessage(last.id, prose || last.content);
-  }, [isStreaming, ttsAutoRead, ttsSupported, activeSession.messages, handleToggleSpeakMessage]);
+  }, [
+    isStreaming,
+    ttsAutoRead,
+    ttsSupported,
+    activeView,
+    activeSession.messages,
+    handleToggleSpeakMessage,
+  ]);
 
   useEffect(() => {
     return () => {
-      stopSpeaking();
+      stopLocalVoicePlayback();
     };
   }, []);
 
@@ -1147,6 +1175,9 @@ export default function App() {
           ...prev,
           ...(cleanHydrated as Partial<InferenceSettings>),
           cloudProvidersEnabled: hydratedCloudEnabled,
+          voice: resolveVoiceSettings(
+            (cleanHydrated.voice as Partial<InferenceSettings['voice']> | undefined) ?? prev.voice
+          ),
         }));
       }
       if (hydrated.memories) setMemories(hydrated.memories);
@@ -3742,8 +3773,9 @@ export default function App() {
       regenerateModifier?: RegenerateModifierId,
       planModeOverride?: boolean,
       deepResearchModeOverride?: boolean,
-      agentModeOverride?: boolean
-    ) => {
+      agentModeOverride?: boolean,
+      extraTurnDirective?: string
+    ): Promise<string> => {
       const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
       const effectiveDeepResearchMode =
         !effectivePlanMode &&
@@ -3773,7 +3805,7 @@ export default function App() {
                 : m
             ),
           }));
-          return;
+          return '';
         }
       }
 
@@ -3821,7 +3853,7 @@ export default function App() {
               ...sess,
               messages: sess.messages.filter((m) => m.id !== assistantMsgId),
             }));
-            return;
+            return '';
           }
 
           if (picked === 'default') {
@@ -3886,6 +3918,9 @@ export default function App() {
       }
       const turnWorkspaceBefore = cloneWorkspaceSnapshot(workspaceSnapshot);
       setIsStreaming(true);
+      setActiveTurnDeepResearch(effectiveDeepResearchMode);
+      synthesizeNowRequestedRef.current = false;
+      setSynthesizeNowRequested(false);
       userStoppedRef.current = false;
       const controller = new AbortController();
       abortRef.current = controller;
@@ -4045,7 +4080,8 @@ export default function App() {
         profileInstructions: combinedProfileInstructions,
         skills: skillsRef.current,
         invokedSkillIds: invokedSkills.map((s) => s.id),
-        turnDirective: regenerateDirective || undefined,
+        turnDirective:
+          [regenerateDirective, extraTurnDirective].filter(Boolean).join('\n\n') || undefined,
         planMode: effectivePlanMode,
         deepResearchMode: effectiveDeepResearchMode,
         workspaceReadOnly: effectivePlanMode,
@@ -4075,6 +4111,7 @@ export default function App() {
             autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
             autoVerifyCommand: settings.autoVerifyCommand,
             deepResearchMode: effectiveDeepResearchMode,
+            shouldSynthesizeNow: () => synthesizeNowRequestedRef.current,
             signal: controller.signal,
             requestUserClarification: (req: AskUserRequest) =>
               new Promise<AskUserAnswerMap | null>((resolve) => {
@@ -4150,7 +4187,12 @@ export default function App() {
             ...settings,
             agentMode: effectiveAgentMode,
             webToolsEnabled: effectiveWebToolsEnabled,
-            ...(effectiveDeepResearchMode && turnCaps.thinking ? { thinkEnabled: true } : {}),
+            ...(effectiveDeepResearchMode && turnCaps.thinking
+              ? {
+                  thinkEnabled: true,
+                  ...(settings.thinkingLevel === 'off' ? { thinkingLevel: 'medium' as const } : {}),
+                }
+              : {}),
           };
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
@@ -4185,6 +4227,7 @@ export default function App() {
               setPromptQueues(nextQueues);
               return items.map(formatSteeringPromptText).filter(Boolean);
             },
+            shouldSynthesizeNow: () => synthesizeNowRequestedRef.current,
             signal: controller.signal,
             onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?, rounds?: AgentRound[]) => {
               updateActiveSession((sess) => ({
@@ -4265,7 +4308,7 @@ export default function App() {
                   )
               : undefined,
             memoryActions: effectiveMemoryEnabled ? memoryActions : undefined,
-            webActions: settings.webToolsEnabled
+            webActions: effectiveWebToolsEnabled
               ? {
                   search: (q, maxResults, options) =>
                     searchWeb(q, maxResults, controller.signal, options),
@@ -4583,9 +4626,13 @@ export default function App() {
           autoDrainSessionRef.current = turnSessionId;
         }
         setIsStreaming(false);
+        setActiveTurnDeepResearch(false);
+        synthesizeNowRequestedRef.current = false;
+        setSynthesizeNowRequested(false);
         abortRef.current = null;
         userStoppedRef.current = false;
       }
+      return finalAssistantText;
     },
     [
       activeEmbeddingModel,
@@ -4682,6 +4729,7 @@ export default function App() {
         attachments?: UploadedAttachment[];
         quotes?: QuotedExcerpt[];
         planModeOverride?: boolean;
+        deepResearchModeOverride?: boolean;
       }
     ) => {
       const isFromComposer = overridePrompt === undefined && !queuedPayload;
@@ -4706,7 +4754,11 @@ export default function App() {
         queuedPayload?.planModeOverride !== undefined
           ? queuedPayload.planModeOverride
           : planModeRef.current;
-      let effectiveDeepResearchMode = !effectivePlanMode && deepResearchModeRef.current;
+      let effectiveDeepResearchMode =
+        !effectivePlanMode &&
+        (queuedPayload?.deepResearchModeOverride !== undefined
+          ? queuedPayload.deepResearchModeOverride
+          : deepResearchModeRef.current);
       let effectiveAgentModeOverride: boolean | undefined;
 
       if (leadingModeCommand) {
@@ -4797,6 +4849,61 @@ export default function App() {
     ]
   );
 
+  const handleVoiceChatTurn = useCallback(
+    async (spokenText: string): Promise<{ messageId: string; text: string } | null> => {
+      const trimmed = spokenText.trim();
+      if (!trimmed || isStreaming) return null;
+
+      const currentSess = activeSessionRef.current;
+      const userMsg: ChatMessage = {
+        id: `msg-u-${Date.now()}`,
+        role: 'user',
+        content: trimmed,
+        createdAt: Date.now(),
+      };
+      const assistantMsgId = `msg-a-${Date.now() + 1}`;
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        model: activeModel,
+      };
+      const nextTitle =
+        currentSess.messages.length === 0 ? trimmed.slice(0, 36) || 'Voice Chat' : currentSess.title;
+      const historyForModel = [...currentSess.messages, userMsg];
+
+      updateActiveSession((sess) => ({
+        ...sess,
+        title: nextTitle,
+        updatedAt: Date.now(),
+        messages: [...sess.messages, userMsg, assistantPlaceholder],
+      }));
+
+      const resolvedVoice = resolveVoiceSettings(settings.voice);
+      const voiceDirective = resolvedVoice.voiceChatConciseReplies
+        ? 'Live Voice Chat turn: respond naturally in clear, concise spoken prose (2–4 sentences unless more detail is explicitly requested). Avoid raw markdown tables or boilerplate.'
+        : 'Live Voice Chat turn: respond in clear spoken prose suitable for reading aloud.';
+
+      const replyText = await executeAssistantTurn(
+        historyForModel,
+        assistantMsgId,
+        currentSess.files,
+        currentSess.diskRoot,
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        voiceDirective
+      );
+
+      if (!replyText.trim()) return null;
+      return { messageId: assistantMsgId, text: replyText };
+    },
+    [activeModel, executeAssistantTurn, isStreaming, settings.voice, updateActiveSession]
+  );
+
   const handleApprovePlan = useCallback(
     (messageId: string, planId: string, editedPlan: string, planTitle: string) => {
       if (isStreaming) return;
@@ -4817,7 +4924,7 @@ export default function App() {
       setPlanMode(false);
       planModeRef.current = false;
       const execPrompt = `Execute the approved plan "${planTitle}":\n\n${editedPlan}`;
-      void handleSubmit(execPrompt, { planModeOverride: false });
+      void handleSubmit(execPrompt, { planModeOverride: false, deepResearchModeOverride: false });
     },
     [isStreaming, updateActiveSession, handleSubmit]
   );
@@ -5098,6 +5205,19 @@ export default function App() {
         content: newContent,
         createdAt: now,
       };
+      const nextAssistant = activeSession.messages[idx + 1];
+      const targetPlanMode =
+        nextAssistant?.role === 'assistant' && nextAssistant.planMode
+          ? true
+          : nextAssistant?.role === 'assistant' && nextAssistant.deepResearchMode
+          ? false
+          : planModeRef.current;
+      const targetDeepResearchMode =
+        !targetPlanMode &&
+        (nextAssistant?.role === 'assistant' && nextAssistant.deepResearchMode
+          ? true
+          : deepResearchModeRef.current);
+
       const historyPrefix = [...activeSession.messages.slice(0, idx), editedUserMsg];
       const assistantMsgId = `msg-a-${now + 1}`;
       const assistantPlaceholder: ChatMessage = {
@@ -5106,6 +5226,8 @@ export default function App() {
         content: '',
         createdAt: now + 1,
         model: activeModel,
+        ...(targetPlanMode ? { planMode: true } : {}),
+        ...(targetDeepResearchMode ? { deepResearchMode: true } : {}),
       };
 
       updateActiveSession((sess) => {
@@ -5127,7 +5249,11 @@ export default function App() {
         historyPrefix,
         assistantMsgId,
         activeSession.files,
-        activeSession.diskRoot
+        activeSession.diskRoot,
+        undefined,
+        undefined,
+        targetPlanMode,
+        targetDeepResearchMode
       );
     },
     [
@@ -5152,6 +5278,16 @@ export default function App() {
       if (idx <= 0) return;
       if (activeSession.messages[idx].role !== 'assistant') return;
 
+      const originalAssistant = activeSession.messages[idx];
+      const targetPlanMode = originalAssistant.planMode
+        ? true
+        : originalAssistant.deepResearchMode
+        ? false
+        : planModeRef.current;
+      const targetDeepResearchMode =
+        !targetPlanMode &&
+        (originalAssistant.deepResearchMode ? true : deepResearchModeRef.current);
+
       const now = Date.now();
       const historyPrefix = activeSession.messages.slice(0, idx);
       const targetModel = overrideModel || activeModel;
@@ -5162,6 +5298,8 @@ export default function App() {
         content: '',
         createdAt: now + 1,
         model: targetModel,
+        ...(targetPlanMode ? { planMode: true } : {}),
+        ...(targetDeepResearchMode ? { deepResearchMode: true } : {}),
       };
 
       updateActiveSession((sess) => {
@@ -5186,7 +5324,9 @@ export default function App() {
         activeSession.files,
         activeSession.diskRoot,
         targetModel,
-        modifier
+        modifier,
+        targetPlanMode,
+        targetDeepResearchMode
       );
     },
     [
@@ -5338,6 +5478,9 @@ export default function App() {
 
   const handleStop = () => {
     userStoppedRef.current = true;
+    synthesizeNowRequestedRef.current = false;
+    setSynthesizeNowRequested(false);
+    setActiveTurnDeepResearch(false);
     autoDrainSessionRef.current = null;
     const sid = activeSessionRef.current.id;
     if (getSessionQueue(promptQueuesRef.current, sid).length > 0) {
@@ -5355,6 +5498,18 @@ export default function App() {
     abortRef.current?.abort();
     setIsStreaming(false);
   };
+
+  const handleSynthesizeNow = useCallback(() => {
+    if (!isStreaming || !activeTurnDeepResearch) return;
+    synthesizeNowRequestedRef.current = true;
+    setSynthesizeNowRequested(true);
+  }, [activeTurnDeepResearch, isStreaming]);
+
+  const handleToggleVoiceChat = useCallback(() => {
+    stopLocalVoicePlayback();
+    setSpeakingMessageId(null);
+    setActiveView((prev) => (prev === 'voice' ? 'chat' : 'voice'));
+  }, []);
 
   const handleNewSession = () => {
     const fresh: StudioSession = {
@@ -5730,6 +5885,21 @@ export default function App() {
               Foundry
             </span>
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                data-testid="sidebar-voice-chat-btn"
+                onClick={handleToggleVoiceChat}
+                aria-pressed={activeView === 'voice'}
+                aria-label={activeView === 'voice' ? 'Exit voice chat' : 'Open voice chat'}
+                title={activeView === 'voice' ? 'Return to text chat' : 'Voice chat'}
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg transition-all duration-200 shrink-0 cursor-pointer ${
+                  activeView === 'voice'
+                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                    : 'text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.07]'
+                }`}
+              >
+                <AudioLines className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 data-testid="new-incognito-btn"
@@ -6223,7 +6393,8 @@ export default function App() {
         {/* Top Bar (airy 3-zone header) */}
         <header
           className={`relative z-30 h-14 shrink-0 px-4 sm:px-5 bg-[#FAFAFA]/85 dark:bg-[#111113]/85 backdrop-blur-md flex items-center justify-between gap-4 border-b transition-colors ${
-            layoutMode === 'chat' && activeView === 'chat' && activeSession.messages.length === 0
+            (layoutMode === 'chat' && activeView === 'chat' && activeSession.messages.length === 0) ||
+            (activeView === 'voice' && activeSession.messages.length === 0)
               ? 'border-transparent'
               : 'border-zinc-200/70 dark:border-white/[0.06]'
           }`}
@@ -6242,6 +6413,21 @@ export default function App() {
                 <span className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
                   Foundry
                 </span>
+                <button
+                  type="button"
+                  data-testid="header-voice-chat-toggle"
+                  onClick={handleToggleVoiceChat}
+                  aria-pressed={activeView === 'voice'}
+                  aria-label={activeView === 'voice' ? 'Exit voice chat' : 'Open voice chat'}
+                  title={activeView === 'voice' ? 'Return to text chat' : 'Voice chat'}
+                  className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-all duration-200 shrink-0 cursor-pointer ${
+                    activeView === 'voice'
+                      ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                      : 'text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <AudioLines className="w-3.5 h-3.5" />
+                </button>
                 <button
                   type="button"
                   data-testid="header-incognito-toggle"
@@ -6267,6 +6453,20 @@ export default function App() {
               <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[140px] sm:max-w-[260px]">
                 Scheduled Routines
               </span>
+            ) : activeView === 'voice' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                  Voice Chat
+                </span>
+                <button
+                  type="button"
+                  data-testid="voice-chat-back-to-chat-btn"
+                  onClick={() => setActiveView('chat')}
+                  className="text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 px-2 py-0.5 rounded-md hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Text chat
+                </button>
+              </div>
             ) : activeSession.incognito ? (
               <span
                 data-testid="header-incognito-label"
@@ -6645,6 +6845,29 @@ export default function App() {
             notificationsEnabled={routineNotificationsEnabled}
             onToggleNotifications={handleToggleRoutineNotifications}
             onMarkAllRead={handleMarkRoutinesRead}
+          />
+        ) : activeView === 'voice' ? (
+          <VoiceChatView
+            activeModel={activeModel}
+            demoMode={settings.demoMode}
+            isStreaming={isStreaming}
+            messages={activeSession.messages}
+            voiceSettings={settings.voice}
+            onUpdateVoiceSettings={(patch) =>
+              setSettings((prev) => ({
+                ...prev,
+                voice: {
+                  ...resolveVoiceSettings(prev.voice),
+                  ...patch,
+                },
+              }))
+            }
+            onOpenVoiceSettings={() => {
+              setSettingsInitialSection('settings-sec-voice');
+              setSettingsOpen(true);
+            }}
+            onSendVoiceTurn={handleVoiceChatTurn}
+            onStopGeneration={handleStop}
           />
         ) : (
           /* Split Workbench Body */
@@ -7126,6 +7349,9 @@ export default function App() {
                   isSpeaking={Boolean(speakingMessageId)}
                   ttsSupported={ttsSupported}
                   onToggleTts={handleComposerTtsToggle}
+                  canSynthesizeNow={isStreaming && activeTurnDeepResearch}
+                  synthesizeNowPending={synthesizeNowRequested}
+                  onSynthesizeNow={handleSynthesizeNow}
                 />
 
                 {/* Quiet single-line status micro-footer below composer */}
@@ -7462,7 +7688,11 @@ export default function App() {
 
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialSection(undefined);
+        }}
+        initialSection={settingsInitialSection}
         settings={settings}
         onChange={setSettings}
         connectionStatus={connectionStatus}

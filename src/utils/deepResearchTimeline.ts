@@ -223,8 +223,9 @@ export function parseFetchUrlOutput(
   };
 }
 
-const COMPLETE_STEP_TAG_REGEX = /<step\b[^>]*>([\s\S]*?)<\/step>/gi;
-const TRAILING_INCOMPLETE_STEP_TAG_REGEX = /<step\b[^>]*>([\s\S]*)$/i;
+const COMPLETE_STEP_TAG_REGEX = /<step\b[^>]*>([\s\S]{0,200}?)<\/step>/gi;
+const UNCLOSED_LINE_STEP_TAG_REGEX = /<step\b[^>]*>([^\n<]*)(?=\n)/gi;
+const TRAILING_INCOMPLETE_STEP_TAG_REGEX = /<step\b[^>]*>([^\n<]*)$/i;
 const TRAILING_PARTIAL_STEP_OPEN_REGEX = /<\/?s(?:t(?:e(?:p(?:\s[^>]*)?)?)?)?$/i;
 
 function normalizeStepTitle(raw: string): string {
@@ -240,7 +241,8 @@ function normalizeStepTitle(raw: string): string {
 
 /**
  * Extracts all AI-generated `<step>...</step>` milestone titles from text.
- * When `allowPartial` is true (streaming), also extracts an in-progress trailing `<step>...` tag.
+ * Also recovers single-line unclosed `<step>Title\n...` tags (common with local models),
+ * and when `allowPartial` is true (streaming), extracts an in-progress trailing `<step>...` tag.
  */
 export function extractStepTags(
   text: string,
@@ -248,20 +250,33 @@ export function extractStepTags(
 ): string[] {
   if (!text) return [];
   const titles: string[] = [];
+  const orderedMatches: Array<{ index: number; raw: string }> = [];
 
   for (const match of text.matchAll(COMPLETE_STEP_TAG_REGEX)) {
-    const normalized = normalizeStepTitle(match[1] || '');
+    orderedMatches.push({ index: match.index ?? 0, raw: match[1] || '' });
+  }
+
+  // Recover single-line unclosed `<step>Title\n...` tags without swallowing following paragraphs.
+  const maskedComplete = text.replace(COMPLETE_STEP_TAG_REGEX, (m) => ' '.repeat(m.length));
+  for (const match of maskedComplete.matchAll(UNCLOSED_LINE_STEP_TAG_REGEX)) {
+    orderedMatches.push({ index: match.index ?? 0, raw: match[1] || '' });
+  }
+
+  orderedMatches.sort((a, b) => a.index - b.index);
+  for (const item of orderedMatches) {
+    const normalized = normalizeStepTitle(item.raw);
     if (normalized) {
       titles.push(normalized);
     }
   }
 
   if (options?.allowPartial) {
-    const withoutComplete = text.replace(COMPLETE_STEP_TAG_REGEX, '');
-    const partial = withoutComplete.match(TRAILING_INCOMPLETE_STEP_TAG_REGEX);
+    const maskedAll = maskedComplete.replace(UNCLOSED_LINE_STEP_TAG_REGEX, (m) =>
+      ' '.repeat(m.length)
+    );
+    const partial = maskedAll.match(TRAILING_INCOMPLETE_STEP_TAG_REGEX);
     if (partial) {
-      const rawChunk = (partial[1] || '').split(/[\n<]/)[0] || '';
-      const normalized = normalizeStepTitle(rawChunk);
+      const normalized = normalizeStepTitle(partial[1] || '');
       if (normalized.length >= 2) {
         titles.push(normalized);
       }
@@ -283,8 +298,8 @@ export function extractLatestStepTag(
 }
 
 /**
- * Removes `<step>...</step>` tags (and optional trailing incomplete `<step>...` streaming fragments)
- * so raw XML step directives never leak into rendered prose or reasoning bullets.
+ * Removes `<step>...</step>` tags (plus single-line unclosed `<step>Title\n` tags and optional
+ * trailing incomplete `<step>...` streaming fragments) without swallowing report prose beneath.
  */
 export function stripStepTags(
   text: string,
@@ -292,6 +307,7 @@ export function stripStepTags(
 ): string {
   if (!text) return '';
   let result = text.replace(COMPLETE_STEP_TAG_REGEX, '');
+  result = result.replace(UNCLOSED_LINE_STEP_TAG_REGEX, '');
   if (options?.stripIncomplete) {
     result = result.replace(TRAILING_INCOMPLETE_STEP_TAG_REGEX, '');
     result = result.replace(TRAILING_PARTIAL_STEP_OPEN_REGEX, '');

@@ -30,7 +30,7 @@ import {
 } from './chatAttachments';
 import { readWorkspaceDiskFile, type ReadDiskFileResult } from './workspaceApi';
 import { evaluateApprovalRules, extractApprovalTarget } from './approvalRules';
-import { resolveDeepResearchMaxSteps } from './deepResearch';
+import { resolveEffectiveAgentMaxSteps } from './deepResearch';
 import {
   cleanupGitWorktreeApi,
   closeTerminalApi,
@@ -3528,6 +3528,7 @@ export async function runLiveOllamaAgentLoop(params: {
   skills?: SkillEntry[];
   skillActions?: ToolExecutionContext['skillActions'];
   consumeSteeringNotes?: () => string[];
+  shouldSynthesizeNow?: () => boolean;
   streamTurn?: typeof streamOllamaWireTurn;
 }): Promise<{
     text: string;
@@ -3581,6 +3582,7 @@ export async function runLiveOllamaAgentLoop(params: {
     skills,
     skillActions,
     consumeSteeringNotes,
+    shouldSynthesizeNow,
     streamTurn = streamOllamaWireTurn,
   } = params;
 
@@ -3612,10 +3614,6 @@ export async function runLiveOllamaAgentLoop(params: {
   for (const s of mcpServers) {
     mcpServerById.set(s.id, s);
   }
-  const rawBaseMaxSteps = Math.max(1, Math.min(10, settings.maxAgentSteps || 6));
-  const baseMaxSteps = deepResearchMode
-    ? resolveDeepResearchMaxSteps(rawBaseMaxSteps)
-    : rawBaseMaxSteps;
   const autoVerifyCommand = (settings.autoVerifyCommand || 'auto').trim() || 'auto';
   const autoVerifyActive =
     Boolean(settings.autoVerifyEnabled) &&
@@ -3624,9 +3622,12 @@ export async function runLiveOllamaAgentLoop(params: {
     !workspaceAccessDisabled &&
     !effectiveDisableRunCommand;
   const autoVerifyMaxRetries = Math.max(1, Math.min(3, Number(settings.autoVerifyMaxRetries || 2)));
-  const maxSteps = autoVerifyActive
-    ? Math.min(14, baseMaxSteps + autoVerifyMaxRetries)
-    : baseMaxSteps;
+  const { maxSteps } = resolveEffectiveAgentMaxSteps({
+    maxAgentSteps: settings.maxAgentSteps,
+    deepResearchMode,
+    autoVerifyActive,
+    autoVerifyMaxRetries,
+  });
   const evaluateToolApproval = (toolName: string, toolArgs: Record<string, unknown>) => {
     const targetInfo = extractApprovalTarget(toolName, toolArgs);
     if (!targetInfo) return { decision: 'ask' as const };
@@ -3675,7 +3676,43 @@ export async function runLiveOllamaAgentLoop(params: {
   let lastActiveTools: unknown[] = [];
   let lastVerifyStepIndex = 0;
   let verifyAttempts = 0;
+  let forcedSynthesisRequested = false;
+  let forcedSynthesisExecuted = false;
   const loopGuard = new ToolLoopGuard();
+
+  const injectForcedSynthesisDirective = (
+    targetRound: AgentRound | null,
+    latestVisibleText: string
+  ) => {
+    if (forcedSynthesisRequested) return;
+    forcedSynthesisRequested = true;
+    const synthStep: AgentToolStep = {
+      id: `synth-now-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: 'synthesize_now',
+      arguments: { reason: 'user_requested' },
+      status: 'completed',
+      output: 'Stopping further research and synthesizing the final answer from gathered evidence.',
+    };
+    steps.push(synthStep);
+    if (targetRound) {
+      targetRound.stepIds.push(synthStep.id);
+    }
+    wireMessages.push({
+      role: 'user',
+      content:
+        '[User clicked "Synthesize now" — stop all further searches, browsing, and tool calls immediately. Synthesize your complete, well-structured final answer right now using all evidence and sources gathered up to this point. Clearly cite the sources already collected and briefly note any areas that were not yet verified due to stopping early.]',
+    });
+    onUpdate(
+      latestVisibleText,
+      steps.map((s) => ({ ...s })),
+      lastStats,
+      {
+        thinking: lastThinking || undefined,
+        isThinking: false,
+      },
+      [...rounds]
+    );
+  };
 
   const drainSteeringNotes = (
     targetRound: AgentRound | null,
@@ -3720,29 +3757,42 @@ export async function runLiveOllamaAgentLoop(params: {
     return true;
   };
 
-  for (let turn = 0; turn < maxSteps; turn++) {
+  for (
+    let turn = 0;
+    turn < maxSteps || (forcedSynthesisRequested && !forcedSynthesisExecuted);
+    turn++
+  ) {
     if (signal.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const activeTools = filterActiveAgentTools({
-      allowSubAgents: allowSubAgents && !deepResearchMode,
-      allowAskUser: Boolean(requestUserClarification),
-      workspaceAccessDisabled,
-      workspaceReadOnly: effectiveReadOnly,
-      disableRunCommand: effectiveDisableRunCommand,
-      enableFindFiles,
-      semanticSearchEnabled: Boolean(semanticSearch),
-      webToolsEnabled: Boolean(webActions),
-      searchImagesEnabled: Boolean(webActions?.searchImages),
-      readImageEnabled: canReadImage,
-      compactContextEnabled: Boolean(compactContext),
-      memoryEnabled: Boolean(memoryActions),
-      routinesEnabled: Boolean(routineActions),
-      hasEnabledSkills: (skillActions ? skillActions.list() : skills || []).some((s) => s.enabled),
-      skillsWriteEnabled: Boolean(skillActions),
-      mcpTools,
-    });
+    if (!forcedSynthesisRequested && shouldSynthesizeNow?.()) {
+      injectForcedSynthesisDirective(null, '');
+    }
+
+    const activeTools = forcedSynthesisRequested
+      ? []
+      : filterActiveAgentTools({
+          allowSubAgents: allowSubAgents && !deepResearchMode,
+          allowAskUser: Boolean(requestUserClarification),
+          workspaceAccessDisabled,
+          workspaceReadOnly: effectiveReadOnly,
+          disableRunCommand: effectiveDisableRunCommand,
+          enableFindFiles,
+          semanticSearchEnabled: Boolean(semanticSearch),
+          webToolsEnabled: Boolean(webActions),
+          searchImagesEnabled: Boolean(webActions?.searchImages),
+          readImageEnabled: canReadImage,
+          compactContextEnabled: Boolean(compactContext),
+          memoryEnabled: Boolean(memoryActions),
+          routinesEnabled: Boolean(routineActions),
+          hasEnabledSkills: (skillActions ? skillActions.list() : skills || []).some((s) => s.enabled),
+          skillsWriteEnabled: Boolean(skillActions),
+          mcpTools,
+        });
+    if (forcedSynthesisRequested) {
+      forcedSynthesisExecuted = true;
+    }
     lastActiveTools = activeTools;
 
     if (turn > 0) {
@@ -4246,8 +4296,31 @@ export async function runLiveOllamaAgentLoop(params: {
     };
 
     const batches = partitionToolCallBatches(calls);
+    let synthInterruptedBatch = false;
 
-    for (const batch of batches) {
+    const pushSkippedToolResponses = (skippedCalls: ParsedToolCall[]) => {
+      for (const skipped of skippedCalls) {
+        wireMessages.push({
+          role: 'tool',
+          tool_name: skipped.name,
+          ...(skipped.id ? { tool_call_id: skipped.id } : {}),
+          content:
+            'Stopped searching early at user request. Synthesize the final answer now from the findings already gathered.',
+        });
+      }
+    };
+
+    for (let batchIdxOuter = 0; batchIdxOuter < batches.length; batchIdxOuter++) {
+      const batch = batches[batchIdxOuter];
+      if (!forcedSynthesisRequested && shouldSynthesizeNow?.()) {
+        for (let rem = batchIdxOuter; rem < batches.length; rem++) {
+          pushSkippedToolResponses(batches[rem].calls);
+        }
+        injectForcedSynthesisDirective(round, visibleTurnText);
+        synthInterruptedBatch = true;
+        break;
+      }
+
       if (batch.parallel) {
         // Prepare all parallel read-only steps upfront in exact call order so UI shows concurrency
         // and in-turn duplicate detection is deterministic.
@@ -4403,7 +4476,17 @@ export async function runLiveOllamaAgentLoop(params: {
       }
 
       // Sequential execution path (single read-only tool, mutating tool, approval tool, MCP, or sub-agents)
-      for (const call of batch.calls) {
+      for (let callIdx = 0; callIdx < batch.calls.length; callIdx++) {
+        const call = batch.calls[callIdx];
+        if (!forcedSynthesisRequested && shouldSynthesizeNow?.()) {
+          pushSkippedToolResponses(batch.calls.slice(callIdx));
+          for (let rem = batchIdxOuter + 1; rem < batches.length; rem++) {
+            pushSkippedToolResponses(batches[rem].calls);
+          }
+          injectForcedSynthesisDirective(round, visibleTurnText);
+          synthInterruptedBatch = true;
+          break;
+        }
         const stepId = `tool-${Date.now()}-${turn}-${steps.length}-${Math.random().toString(36).slice(2, 6)}`;
         const mcpToolDesc = mcpToolByName.get(call.name);
         const initialRuleEval = evaluateToolApproval(call.name, call.arguments);
@@ -4713,7 +4796,10 @@ export async function runLiveOllamaAgentLoop(params: {
               const subModifiedFiles = new Set<string>();
               const subSettings: InferenceSettings = {
                 ...settings,
-                maxAgentSteps: Math.min(settings.maxAgentSteps || 4, SUBAGENT_DEFAULT_MAX_STEPS),
+                maxAgentSteps: Math.min(
+                  settings.maxAgentSteps > 0 ? settings.maxAgentSteps : SUBAGENT_DEFAULT_MAX_STEPS,
+                  SUBAGENT_DEFAULT_MAX_STEPS
+                ),
                 autoVerifyEnabled: false,
               };
               const subUserMessage: ChatMessage = {
@@ -5068,6 +5154,9 @@ export async function runLiveOllamaAgentLoop(params: {
           historyBoundaryIndex = rebuiltPrefix.length;
         }
       }
+      if (synthInterruptedBatch) {
+        break;
+      }
     }
 
     if (roundInspectedImages.length > 0) {
@@ -5077,7 +5166,12 @@ export async function runLiveOllamaAgentLoop(params: {
       }
     }
 
+    if (!forcedSynthesisRequested && shouldSynthesizeNow?.()) {
+      injectForcedSynthesisDirective(round, visibleTurnText);
+    }
+
     if (
+      !forcedSynthesisRequested &&
       turn + 1 < maxSteps &&
       !(turnResult.interruption && turnResult.interruption.kind !== 'length')
     ) {

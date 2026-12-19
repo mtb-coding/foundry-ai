@@ -298,7 +298,7 @@ export function parseAssistantResponse(
   const plans: ParsedPlan[] = [];
 
   const tokenRegex =
-    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|<(foundry_plan)\b([^>]*)>([\s\S]*?)(<\/\17>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)|<(step)\b[^>]*>([\s\S]*?)(<\/step>|$)/gi;
+    /<(artifact|antArtifact)\b([^>]*)>([\s\S]*?)(<\/\1>|$)|<(foundry_file|file)\b([^>]*)>([\s\S]*?)(<\/\5>|$)|<(foundry_patch|foundry_artifact_patch|artifact_patch|patch)\b([^>]*)>([\s\S]*?)(<\/\9>|$)|<(foundry_memory)\b([^>]*)>([\s\S]*?)(<\/\13>|$)|<(foundry_plan)\b([^>]*)>([\s\S]*?)(<\/\17>|$)|```([a-zA-Z0-9_+-]*)(?::([^\s\n]+)|[ \t]+(?:file|path)=["']([^"'\n]+)["'])?[^\n]*\n([\s\S]*?)(```|$)|<(step)\b[^>]*>(?:([\s\S]{0,200}?)<\/step>|([^\n<]*)(?=\n|$))/gi;
 
   const pushTextSegment = (rawText: string) => {
     const cleaned = options?.isFinal

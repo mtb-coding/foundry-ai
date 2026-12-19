@@ -14,6 +14,7 @@ import {
   Maximize2,
   Minimize2,
   Search,
+  Sparkles,
   Terminal,
   Users,
 } from 'lucide-react';
@@ -399,10 +400,19 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
     }
 
     const isTimeTool = evt.name === 'get_current_time';
+    const isSynthesizeNow = evt.name === 'synthesize_now';
     const isFileTool =
       evt.name === 'read_file' || evt.name === 'read_artifact' || evt.name === 'list_files' || evt.name === 'find_files';
-    const ToolIcon = isTimeTool ? Clock : isFileTool ? FileText : Terminal;
-    const displayLabel = isTimeTool
+    const ToolIcon = isSynthesizeNow
+      ? Sparkles
+      : isTimeTool
+      ? Clock
+      : isFileTool
+      ? FileText
+      : Terminal;
+    const displayLabel = isSynthesizeNow
+      ? 'Stopped research early — synthesizing from gathered findings'
+      : isTimeTool
       ? evt.status === 'running'
         ? 'Checking current date & time...'
         : 'Checked current date & time'
@@ -418,12 +428,22 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
         {evt.status === 'running' ? (
           <Loader2 className="w-3.5 h-3.5 text-cyan-500 animate-spin shrink-0" />
         ) : (
-          <ToolIcon className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+          <ToolIcon
+            className={`w-3.5 h-3.5 shrink-0 ${
+              isSynthesizeNow ? 'text-cyan-500' : 'text-zinc-400 dark:text-zinc-500'
+            }`}
+          />
         )}
-        <span className={isTimeTool ? 'text-zinc-600 dark:text-zinc-300' : 'font-mono text-zinc-700 dark:text-zinc-300'}>
+        <span
+          className={
+            isTimeTool || isSynthesizeNow
+              ? 'text-zinc-600 dark:text-zinc-300'
+              : 'font-mono text-zinc-700 dark:text-zinc-300'
+          }
+        >
           {displayLabel}
         </span>
-        {!isTimeTool && evt.name !== 'read_file' && evt.name !== 'read_artifact' && evt.summary && (
+        {!isTimeTool && !isSynthesizeNow && evt.name !== 'read_file' && evt.name !== 'read_artifact' && evt.summary && (
           <span className="truncate">{evt.summary}</span>
         )}
       </div>

@@ -1824,6 +1824,315 @@ async function startServer() {
     }
   });
 
+  // Local OpenAI-Compatible Voice Models (TTS: Kokoro-FastAPI, Speaches, Orpheus, Piper, MLX-Audio; STT: Whisper.cpp, Faster-Whisper)
+  const ALLOWED_TTS_FORMATS = new Set(['mp3', 'wav', 'opus', 'ogg', 'flac', 'aac']);
+  const ALLOWED_STT_MIMES: Record<string, string> = {
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+    'audio/mp4': 'm4a',
+    'audio/m4a': 'm4a',
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+    'audio/flac': 'flac',
+  };
+  const MAX_TTS_RESPONSE_BYTES = 25 * 1024 * 1024;
+  const MAX_STT_AUDIO_BYTES = 15 * 1024 * 1024;
+
+  app.get('/api/voice/health', requireFoundryToken, async (req, res) => {
+    const rawUrl = req.header('x-voice-url') || (req.query.url as string | undefined);
+    const base = normalizeSafeOpenAiBase(rawUrl);
+    if (!base) {
+      res.status(400).json({ ok: false, error: 'Invalid local voice server URL.' });
+      return;
+    }
+
+    const voiceApiKey = (process.env.LOCAL_VOICE_API_KEY || '').trim();
+    const headers: Record<string, string> = {};
+    if (voiceApiKey) headers.Authorization = `Bearer ${voiceApiKey}`;
+
+    const discoveredModels: string[] = [];
+    const discoveredVoices: string[] = [];
+    let anyReachable = false;
+    let lastError = '';
+
+    const probeJson = async (url: string) => {
+      let clearTimer: (() => void) | null = null;
+      try {
+        const { upstream, clear } = await fetchWithBoundedTimeout(
+          url,
+          { method: 'GET', headers, redirect: 'error' },
+          4_500
+        );
+        clearTimer = clear;
+        if (!upstream.ok) {
+          lastError = `HTTP ${upstream.status}`;
+          return null;
+        }
+        anyReachable = true;
+        return await upstream.json().catch(() => null);
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Connection refused';
+        return null;
+      } finally {
+        clearTimer?.();
+      }
+    };
+
+    const [modelsPayload, voicesPayload] = await Promise.all([
+      probeJson(`${base}/models`),
+      probeJson(`${base}/audio/voices`),
+    ]);
+
+    if (modelsPayload && Array.isArray((modelsPayload as { data?: unknown[] }).data)) {
+      for (const item of (modelsPayload as { data: Array<{ id?: unknown }> }).data) {
+        if (typeof item?.id === 'string' && item.id.trim()) {
+          discoveredModels.push(item.id.trim());
+        }
+      }
+    }
+
+    if (discoveredModels.length === 0) {
+      const origin = new URL(base).origin;
+      const tagsPayload = await probeJson(`${origin}/api/tags`);
+      if (tagsPayload && Array.isArray((tagsPayload as { models?: unknown[] }).models)) {
+        for (const item of (tagsPayload as { models: Array<{ name?: unknown; model?: unknown }> }).models) {
+          const name = typeof item?.name === 'string' ? item.name.trim() : typeof item?.model === 'string' ? item.model.trim() : '';
+          if (name) discoveredModels.push(name);
+        }
+      }
+    }
+
+    if (voicesPayload) {
+      const rawVoices = Array.isArray(voicesPayload)
+        ? voicesPayload
+        : Array.isArray((voicesPayload as { voices?: unknown[] }).voices)
+        ? (voicesPayload as { voices: unknown[] }).voices
+        : Array.isArray((voicesPayload as { data?: unknown[] }).data)
+        ? (voicesPayload as { data: unknown[] }).data
+        : [];
+      for (const v of rawVoices) {
+        if (typeof v === 'string' && v.trim()) {
+          discoveredVoices.push(v.trim());
+        } else if (v && typeof v === 'object') {
+          const id = (v as { id?: unknown; name?: unknown }).id ?? (v as { name?: unknown }).name;
+          if (typeof id === 'string' && id.trim()) {
+            discoveredVoices.push(id.trim());
+          }
+        }
+      }
+    }
+
+    if (!anyReachable) {
+      res.status(502).json({
+        ok: false,
+        models: [],
+        voices: [],
+        error: `Could not connect to local voice server (${lastError || 'unreachable'}).`,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      models: Array.from(new Set(discoveredModels)).slice(0, 100),
+      voices: Array.from(new Set(discoveredVoices)).slice(0, 200),
+    });
+  });
+
+  app.post('/api/voice/tts', requireFoundryToken, async (req, res) => {
+    const base = normalizeSafeOpenAiBase(req.header('x-voice-url'));
+    if (!base) {
+      res.status(400).json({ error: 'Invalid local TTS server URL.' });
+      return;
+    }
+
+    const inputText = typeof req.body?.input === 'string' ? req.body.input.trim() : '';
+    if (!inputText) {
+      res.status(400).json({ error: 'Missing text input for speech synthesis.' });
+      return;
+    }
+    if (inputText.length > 4096) {
+      res.status(400).json({ error: 'TTS chunk exceeds maximum length of 4096 characters.' });
+      return;
+    }
+
+    const model =
+      typeof req.body?.model === 'string' && req.body.model.trim()
+        ? req.body.model.trim().slice(0, 128)
+        : 'kokoro';
+    const voice =
+      typeof req.body?.voice === 'string' && req.body.voice.trim()
+        ? req.body.voice.trim().slice(0, 128)
+        : 'af_heart';
+    const rawFormat =
+      typeof req.body?.response_format === 'string'
+        ? req.body.response_format.trim().toLowerCase()
+        : 'mp3';
+    const responseFormat = ALLOWED_TTS_FORMATS.has(rawFormat) ? rawFormat : 'mp3';
+    const rawSpeed = Number(req.body?.speed);
+    const speed = Number.isFinite(rawSpeed) ? Math.max(0.5, Math.min(2.0, rawSpeed)) : 1.0;
+
+    const voiceApiKey = (process.env.LOCAL_VOICE_API_KEY || '').trim();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (voiceApiKey) headers.Authorization = `Bearer ${voiceApiKey}`;
+
+    let clearTimer: (() => void) | null = null;
+    try {
+      const { upstream, clear } = await fetchWithBoundedTimeout(
+        `${base}/audio/speech`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model,
+            input: inputText,
+            voice,
+            response_format: responseFormat,
+            speed,
+          }),
+          redirect: 'error',
+        },
+        45_000
+      );
+      clearTimer = clear;
+
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => `HTTP ${upstream.status}`);
+        res.status(upstream.status || 502).json({
+          error: errText.trim().slice(0, 400) || `Local TTS server returned HTTP ${upstream.status}`,
+        });
+        return;
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      if (arrayBuf.byteLength === 0) {
+        res.status(502).json({ error: 'Local TTS server returned empty audio.' });
+        return;
+      }
+      if (arrayBuf.byteLength > MAX_TTS_RESPONSE_BYTES) {
+        res.status(502).json({ error: 'Local TTS audio response exceeded 25 MB safety cap.' });
+        return;
+      }
+
+      const rawContentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const safeContentType =
+        rawContentType.startsWith('audio/') || rawContentType === 'application/octet-stream'
+          ? rawContentType.split(';')[0]
+          : responseFormat === 'wav'
+          ? 'audio/wav'
+          : responseFormat === 'ogg' || responseFormat === 'opus'
+          ? 'audio/ogg'
+          : 'audio/mpeg';
+
+      res.setHeader('Content-Type', safeContentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(Buffer.from(arrayBuf));
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Failed to reach local TTS server.',
+        });
+      }
+    } finally {
+      clearTimer?.();
+    }
+  });
+
+  app.post('/api/voice/stt', requireFoundryToken, async (req, res) => {
+    const base = normalizeSafeOpenAiBase(req.header('x-voice-stt-url'));
+    if (!base) {
+      res.status(400).json({ ok: false, error: 'Invalid local STT server URL.' });
+      return;
+    }
+
+    const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+    if (!audioBase64) {
+      res.status(400).json({ ok: false, error: 'Missing recorded audio payload.' });
+      return;
+    }
+
+    const rawMime = (typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/webm')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const ext = ALLOWED_STT_MIMES[rawMime] || 'webm';
+    const safeMime = ALLOWED_STT_MIMES[rawMime] ? rawMime : 'audio/webm';
+    const model =
+      typeof req.body?.model === 'string' && req.body.model.trim()
+        ? req.body.model.trim().slice(0, 128)
+        : 'whisper-1';
+
+    let audioBuffer: Buffer;
+    try {
+      audioBuffer = Buffer.from(audioBase64, 'base64');
+    } catch {
+      res.status(400).json({ ok: false, error: 'Invalid base64 audio payload.' });
+      return;
+    }
+
+    if (audioBuffer.byteLength === 0 || audioBuffer.byteLength > MAX_STT_AUDIO_BYTES) {
+      res.status(400).json({
+        ok: false,
+        error: 'Audio recording is empty or exceeds the 15 MB limit.',
+      });
+      return;
+    }
+
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(audioBuffer)], { type: safeMime }), `speech.${ext}`);
+    form.append('model', model);
+    form.append('response_format', 'json');
+
+    const voiceApiKey = (process.env.LOCAL_VOICE_API_KEY || '').trim();
+    const headers: Record<string, string> = {};
+    if (voiceApiKey) headers.Authorization = `Bearer ${voiceApiKey}`;
+
+    let clearTimer: (() => void) | null = null;
+    try {
+      const { upstream, clear } = await fetchWithBoundedTimeout(
+        `${base}/audio/transcriptions`,
+        {
+          method: 'POST',
+          headers,
+          body: form,
+          redirect: 'error',
+        },
+        45_000
+      );
+      clearTimer = clear;
+
+      const textBody = await upstream.text().catch(() => '');
+      if (!upstream.ok) {
+        res.status(upstream.status || 502).json({
+          ok: false,
+          error: textBody.trim().slice(0, 400) || `Local STT server returned HTTP ${upstream.status}`,
+        });
+        return;
+      }
+
+      let transcript = '';
+      try {
+        const parsed = JSON.parse(textBody) as { text?: unknown };
+        transcript = typeof parsed?.text === 'string' ? parsed.text.trim() : '';
+      } catch {
+        transcript = textBody.trim();
+      }
+
+      res.json({ ok: true, text: transcript });
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to reach local STT server.',
+        });
+      }
+    } finally {
+      clearTimer?.();
+    }
+  });
+
   // Cloud LLM Providers (Server-side environment API keys only; keys never leave the server)
   const createGeminiClient = (): GoogleGenAI | null => {
     const apiKey = getCloudProviderApiKey('gemini');

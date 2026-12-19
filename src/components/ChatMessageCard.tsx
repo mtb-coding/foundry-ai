@@ -455,7 +455,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           highlighted ? 'rounded-2xl ring-2 ring-blue-500/60 bg-blue-500/5 p-2 -m-2' : ''
         }`}
       >
-        <div className="max-w-[85%] space-y-1.5">
+        <div className="max-w-[85%] flex flex-col items-end space-y-1.5">
           {message.attachments && message.attachments.length > 0 && (
             <div className="flex flex-wrap justify-end gap-2">
               {message.attachments.map((att) =>
@@ -599,7 +599,34 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                 <div className="whitespace-pre-wrap">{message.content}</div>
               </div>
               {(onEditAndRegenerate || onForkFromMessage || (versionInfo && versionInfo.total > 1 && onSwitchVersion)) && (
-                <div className="flex items-center justify-end gap-2 pr-1">
+                <div className="flex items-center justify-end gap-2">
+                  {(onEditAndRegenerate || onForkFromMessage) && (
+                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                      {onEditAndRegenerate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraftContent(message.content);
+                            setEditing(true);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                      )}
+                      {onForkFromMessage && (
+                        <button
+                          type="button"
+                          onClick={() => onForkFromMessage(message.id)}
+                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                        >
+                          <GitBranch className="w-3 h-3" />
+                          Branch
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {versionInfo && versionInfo.total > 1 && onSwitchVersion && (
                     <div
                       data-testid="message-version-switcher"
@@ -626,33 +653,6 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
                       >
                         <ChevronRight className="w-3 h-3" />
                       </button>
-                    </div>
-                  )}
-                  {(onEditAndRegenerate || onForkFromMessage) && (
-                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                      {onEditAndRegenerate && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDraftContent(message.content);
-                            setEditing(true);
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          Edit
-                        </button>
-                      )}
-                      {onForkFromMessage && (
-                        <button
-                          type="button"
-                          onClick={() => onForkFromMessage(message.id)}
-                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                        >
-                          <GitBranch className="w-3 h-3" />
-                          Branch
-                        </button>
-                      )}
                     </div>
                   )}
                 </div>
@@ -855,6 +855,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
         );
         const pendingApprovalSteps = allSteps.filter((s) => s.status === 'awaiting_approval');
         if (!showDeepResearchPanel) return null;
+        const hasActiveDeepResearchTool = allSteps.some(
+          (s) => s.status === 'running' || s.status === 'awaiting_approval'
+        );
+        const hasVisibleDeepResearchProse = Boolean(
+          stripStepTags(message.content, { stripIncomplete: isStreaming }).trim()
+        );
         return (
           <>
             <DeepResearchPanel
@@ -864,9 +870,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               liveContent={message.content}
               isThinkingNow={isThinkingNow}
               isStreaming={isStreaming}
-              hasFinalContent={Boolean(
-                stripStepTags(message.content, { stripIncomplete: isStreaming }).trim()
-              )}
+              hasFinalContent={
+                hasVisibleDeepResearchProse && !(isStreaming && hasActiveDeepResearchTool)
+              }
             />
             {pendingApprovalSteps.length > 0 && (
               <AgentActivityTimeline
@@ -1391,6 +1397,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           };
 
           if (message.deepResearchMode) {
+            if (
+              isStreaming &&
+              allSteps.some((s) => s.status === 'running' || s.status === 'awaiting_approval')
+            ) {
+              return null;
+            }
             return parsed.segments.map((seg, i) => renderSegment(seg, i, 'dr'));
           }
 
@@ -1443,10 +1455,12 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
           )}
 
         {isStreaming &&
+          !message.deepResearchMode &&
           !hasUnifiedActivity &&
           !isThinkingNow &&
           !parsed.segments.some(
             (seg) =>
+              (seg.kind === 'text' && Boolean(seg.text.trim())) ||
               (seg.kind === 'artifact' && seg.artifact.isStreaming) ||
               (seg.kind === 'file' && seg.file.isStreaming) ||
               (seg.kind === 'patch' && seg.patch.isStreaming) ||

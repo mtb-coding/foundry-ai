@@ -265,3 +265,33 @@ test('buildDeepResearchTimeline merges active liveThinking into in-progress step
   assert.equal(model.events.filter((e) => e.kind === 'reasoning').length, 1);
   assert.equal(model.events.filter((e) => e.kind === 'search').length, 1);
 });
+
+test('unclosed single-line <step> tags recover the step title without swallowing report prose', () => {
+  const unclosedReport = `<step>Synthesizing SQLite vs DuckDB findings\n\n## Executive Summary\nBoth engines complement each other cleanly.`;
+
+  assert.deepEqual(extractStepTags(unclosedReport), [
+    'Synthesizing SQLite vs DuckDB findings',
+  ]);
+  assert.equal(
+    stripStepTags(unclosedReport, { stripIncomplete: true }),
+    '## Executive Summary\nBoth engines complement each other cleanly.'
+  );
+
+  const parsedFinal = parseAssistantResponse(unclosedReport, { isFinal: true });
+  const prose = parsedFinal.segments
+    .filter((s) => s.kind === 'text')
+    .map((s) => s.text)
+    .join('\n');
+  assert.match(prose, /Executive Summary/);
+  assert.match(prose, /Both engines complement each other cleanly\./);
+  assert.doesNotMatch(prose, /<step>/);
+
+  const parsedStreaming = parseAssistantResponse(unclosedReport, { isFinal: false });
+  const streamProse = parsedStreaming.segments
+    .filter((s) => s.kind === 'text')
+    .map((s) => s.text)
+    .join('\n');
+  assert.match(streamProse, /Executive Summary/);
+  assert.doesNotMatch(streamProse, /<step>/);
+});
+

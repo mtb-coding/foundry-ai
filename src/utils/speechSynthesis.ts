@@ -7,9 +7,11 @@ export function stripMarkdownForSpeech(raw: string): string {
   if (!raw) return '';
   let text = raw.replace(/\r\n/g, '\n');
 
-  // Remove <think>...</think> blocks and Foundry XML tags if any slipped through
+  // Remove <think>...</think> blocks, Deep Research <step> tags, and Foundry XML tags if any slipped through
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, ' ');
-  text = text.replace(/<(?:artifact|foundry_file|foundry_patch)\b[^>]*>[\s\S]*?<\/(?:artifact|foundry_file|foundry_patch)>/gi, ' ');
+  text = text.replace(/<step\b[^>]*>[\s\S]{0,200}?<\/step>/gi, ' ');
+  text = text.replace(/<step\b[^>]*>[^\n<]*(?=\n|$)/gi, ' ');
+  text = text.replace(/<(?:artifact|foundry_file|foundry_patch|foundry_memory|foundry_plan)\b[^>]*>[\s\S]*?<\/(?:artifact|foundry_file|foundry_patch|foundry_memory|foundry_plan)>/gi, ' ');
 
   // Replace fenced code blocks with a brief spoken cue
   text = text.replace(/```[\w-]*\n[\s\S]*?```/g, ' Code block omitted. ');
@@ -73,6 +75,15 @@ export function isSpeechSynthesisSupported(): boolean {
   );
 }
 
+export function getBrowserSpeechVoices(): SpeechSynthesisVoice[] {
+  if (!isSpeechSynthesisSupported()) return [];
+  try {
+    return window.speechSynthesis.getVoices() || [];
+  } catch {
+    return [];
+  }
+}
+
 export function stopSpeaking(): void {
   if (!isSpeechSynthesisSupported()) return;
   try {
@@ -86,6 +97,7 @@ export function speakText(
   rawText: string,
   options?: {
     rate?: number;
+    voiceName?: string;
     onStart?: () => void;
     onEnd?: () => void;
     onError?: () => void;
@@ -98,7 +110,14 @@ export function speakText(
   try {
     window.speechSynthesis.cancel();
     const utterance = new window.SpeechSynthesisUtterance(clean);
-    utterance.rate = options?.rate ?? 1.02;
+    utterance.rate = Math.max(0.5, Math.min(2.0, options?.rate ?? 1.02));
+    if (options?.voiceName) {
+      const voices = getBrowserSpeechVoices();
+      const matched = voices.find(
+        (v) => v.voiceURI === options.voiceName || v.name === options.voiceName
+      );
+      if (matched) utterance.voice = matched;
+    }
     utterance.onstart = () => options?.onStart?.();
     utterance.onend = () => options?.onEnd?.();
     utterance.onerror = () => options?.onError?.();

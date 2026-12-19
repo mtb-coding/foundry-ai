@@ -486,6 +486,49 @@ export interface McpToolDescriptor {
 
 export type SandboxMode = 'off' | 'workspace-write' | 'read-only';
 
+export type VoiceTtsProvider = 'browser' | 'local';
+export type VoiceSttProvider = 'browser' | 'local';
+export type LocalTtsPreset =
+  | 'ollama'
+  | 'kokoro'
+  | 'speaches'
+  | 'orpheus'
+  | 'piper'
+  | 'mlx_audio'
+  | 'custom';
+export type LocalSttPreset = 'ollama' | 'speaches' | 'whispercpp' | 'mlx_audio' | 'custom';
+
+export interface VoiceSettings {
+  /** Which TTS engine reads replies aloud ('local' OpenAI-compatible audio server or 'browser' Web Speech). */
+  ttsProvider: VoiceTtsProvider;
+  /** Local TTS server preset for quick endpoint/model/voice defaults. */
+  ttsPreset: LocalTtsPreset;
+  /** Local OpenAI-compatible TTS base URL (e.g. http://127.0.0.1:8880/v1). */
+  ttsEndpoint: string;
+  /** Local TTS model name (e.g. kokoro, tts-1, orpheus). */
+  ttsModel: string;
+  /** Voice ID for the local TTS model (e.g. af_heart, af_bella, tara, alloy). */
+  ttsVoice: string;
+  /** Speech playback speed multiplier (0.75 - 1.5). */
+  ttsSpeed: number;
+  /** Optional browser SpeechSynthesis voice URI/name when using browser speech. */
+  browserVoiceName?: string;
+  /** Automatically fall back to browser speech if the local TTS server is offline. */
+  fallbackToBrowserTts: boolean;
+  /** Which STT engine captures speech in Voice Chat ('browser' Web Speech or 'local' Whisper API). */
+  sttProvider: VoiceSttProvider;
+  /** Local STT server preset. */
+  sttPreset: LocalSttPreset;
+  /** Local OpenAI-compatible STT base URL (e.g. http://127.0.0.1:8000/v1). */
+  sttEndpoint: string;
+  /** Local STT model name (e.g. whisper-1, Systran/faster-whisper-small). */
+  sttModel: string;
+  /** Hands-free auto-listen after assistant finishes speaking in Voice Chat. */
+  voiceChatAutoListen: boolean;
+  /** Automatically keep replies concise and conversational during Voice Chat. */
+  voiceChatConciseReplies: boolean;
+}
+
 export interface InferenceSettings {
   endpoint: string;
   transport: 'proxy' | 'direct';
@@ -513,10 +556,13 @@ export interface InferenceSettings {
   openaiPreset?: OpenAiProviderPreset;
   /** Optional task-based model overrides (fast, coding, vision). */
   modelRouting?: ModelRoutingConfig;
+  /** Local voice model (TTS / STT) & live voice chat configuration. */
+  voice?: VoiceSettings;
   /** Configured Model Context Protocol (MCP) servers (stdio or HTTP). */
   mcpServers?: McpServerConfig[];
   demoMode: boolean;
   agentMode: boolean;
+  /** Max tool-calling rounds per turn (`0` = endless / unlimited until task finishes or stopped). */
   maxAgentSteps: number;
   requirePatchApproval: boolean;
   /** Explicit user preference for auto-approving surgical patches (defaults to true). */
