@@ -288,6 +288,7 @@ import {
   speakWithLocalVoice,
   stopLocalVoicePlayback,
 } from './utils/localVoice';
+import { buildVoiceSessionTitle } from './utils/voiceActivity';
 import { VoiceChatView } from './components/VoiceChatView';
 import { playCompletionChime, setTabCompletionBadge } from './utils/completionNotify';
 import {
@@ -4869,18 +4870,24 @@ export default function App() {
         createdAt: Date.now(),
         model: activeModel,
       };
+      const resolvedVoice = resolveVoiceSettings(settings.voice);
       const nextTitle =
-        currentSess.messages.length === 0 ? trimmed.slice(0, 36) || 'Voice Chat' : currentSess.title;
+        currentSess.messages.length === 0
+          ? buildVoiceSessionTitle([userMsg])
+          : currentSess.title;
+      const shouldBeEphemeral =
+        currentSess.messages.length === 0 && !resolvedVoice.voiceChatSaveToHistory;
       const historyForModel = [...currentSess.messages, userMsg];
 
       updateActiveSession((sess) => ({
         ...sess,
         title: nextTitle,
+        origin: sess.origin || (sess.messages.length === 0 ? 'voice' : undefined),
+        incognito: shouldBeEphemeral ? true : sess.incognito,
         updatedAt: Date.now(),
         messages: [...sess.messages, userMsg, assistantPlaceholder],
       }));
 
-      const resolvedVoice = resolveVoiceSettings(settings.voice);
       const voiceDirective = resolvedVoice.voiceChatConciseReplies
         ? 'Live Voice Chat turn: respond naturally in clear, concise spoken prose (2–4 sentences unless more detail is explicitly requested). Avoid raw markdown tables or boilerplate.'
         : 'Live Voice Chat turn: respond in clear spoken prose suitable for reading aloud.';
@@ -5508,8 +5515,72 @@ export default function App() {
   const handleToggleVoiceChat = useCallback(() => {
     stopLocalVoicePlayback();
     setSpeakingMessageId(null);
-    setActiveView((prev) => (prev === 'voice' ? 'chat' : 'voice'));
-  }, []);
+    setActiveView((prev) => {
+      if (prev === 'voice') {
+        // If leaving an empty temporary voice chat, restore a normal session cleanly.
+        if (
+          activeSessionRef.current.incognito &&
+          activeSessionRef.current.origin === 'voice' &&
+          activeSessionRef.current.messages.length === 0
+        ) {
+          const fallback = sessionsRef.current.find((s) => !s.incognito);
+          if (fallback) {
+            setSessions((list) => list.filter((s) => s.id !== activeSessionRef.current.id));
+            setActiveSessionId(fallback.id);
+          } else {
+            const fresh = createEmptySession(activeModel);
+            setSessions([fresh]);
+            setActiveSessionId(fresh.id);
+          }
+        }
+        return 'chat';
+      }
+      return 'voice';
+    });
+  }, [activeModel]);
+
+  const handleNewVoiceSession = useCallback(() => {
+    stopLocalVoicePlayback();
+    setSpeakingMessageId(null);
+    const resolvedVoice = resolveVoiceSettings(settings.voice);
+    const saveToHistory = resolvedVoice.voiceChatSaveToHistory;
+    const fresh: StudioSession = {
+      ...createEmptySession(activeModel),
+      title: saveToHistory ? 'Voice Chat' : 'Temporary Voice Chat',
+      origin: 'voice',
+      incognito: !saveToHistory,
+      projectId: saveToHistory ? activeProjectId || undefined : undefined,
+    };
+    setSessions((prev) => [fresh, ...prev.filter((s) => !s.incognito)]);
+    preIncognitoSessionIdRef.current = null;
+    setActiveSessionId(fresh.id);
+    setActiveArtifactId(null);
+    setSelectedFilePath(null);
+    setPrompt('');
+    setAttachments([]);
+    setQuotes([]);
+    setActiveView('voice');
+  }, [activeModel, activeProjectId, settings.voice]);
+
+  const handleSaveVoiceToHistory = useCallback(() => {
+    updateActiveSession((sess) => {
+      const isGenericTitle =
+        !sess.title ||
+        sess.title === 'New Session' ||
+        sess.title === 'Incognito' ||
+        sess.title === 'Voice Chat' ||
+        sess.title === 'Temporary Voice Chat';
+      return {
+        ...sess,
+        incognito: false,
+        origin: sess.origin || 'voice',
+        projectId: sess.projectId || activeProjectId || undefined,
+        title: isGenericTitle ? buildVoiceSessionTitle(sess.messages) : sess.title,
+        updatedAt: Date.now(),
+      };
+    });
+    preIncognitoSessionIdRef.current = null;
+  }, [activeProjectId, updateActiveSession]);
 
   const handleNewSession = () => {
     const fresh: StudioSession = {
@@ -6153,6 +6224,13 @@ export default function App() {
                             )}
                             {sess.parentSessionId && (
                               <GitBranch className="w-3 h-3 text-zinc-400 shrink-0" />
+                            )}
+                            {sess.origin === 'voice' && (
+                              <AudioLines
+                                data-testid="session-voice-icon"
+                                aria-label="Voice chat"
+                                className="w-3 h-3 text-sky-500/80 dark:text-sky-400/80 shrink-0"
+                              />
                             )}
                             <span className="truncate">{sess.title}</span>
                           </div>
@@ -6852,6 +6930,7 @@ export default function App() {
             demoMode={settings.demoMode}
             isStreaming={isStreaming}
             messages={activeSession.messages}
+            isSavedInHistory={!activeSession.incognito}
             voiceSettings={settings.voice}
             onUpdateVoiceSettings={(patch) =>
               setSettings((prev) => ({
@@ -6868,6 +6947,9 @@ export default function App() {
             }}
             onSendVoiceTurn={handleVoiceChatTurn}
             onStopGeneration={handleStop}
+            onNewVoiceChat={handleNewVoiceSession}
+            onSaveToHistory={handleSaveVoiceToHistory}
+            onOpenInTextChat={() => setActiveView('chat')}
           />
         ) : (
           /* Split Workbench Body */

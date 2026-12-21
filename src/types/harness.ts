@@ -527,6 +527,16 @@ export interface VoiceSettings {
   voiceChatAutoListen: boolean;
   /** Automatically keep replies concise and conversational during Voice Chat. */
   voiceChatConciseReplies: boolean;
+  /** Interrupt assistant TTS automatically when you start speaking (barge-in). */
+  voiceChatBargeIn: boolean;
+  /** Automatically submit utterance after detecting a natural pause (VAD auto-send). */
+  voiceChatVadAutoSend: boolean;
+  /** Pause duration in milliseconds before VAD auto-sends (600 - 3000ms). */
+  voiceChatVadSilenceMs: number;
+  /** Mic VAD sensitivity (0.1 = strict / noisy room, 1.0 = very sensitive). */
+  voiceChatVadSensitivity: number;
+  /** Automatically persist Voice Chat turns directly into Foundry's chat history. */
+  voiceChatSaveToHistory: boolean;
 }
 
 export interface InferenceSettings {
@@ -610,6 +620,8 @@ export interface StudioSession {
   manuallyRenamed?: boolean;
   /** Ephemeral temporary chat excluded from localStorage persistence, backups, and Memory. */
   incognito?: boolean;
+  /** Origin channel for this session (shows subtle voice badge in sidebar when created from Voice Chat). */
+  origin?: 'chat' | 'voice';
   /** Optional parent Project ID for shared instructions & reference files. */
   projectId?: string;
   model: string;

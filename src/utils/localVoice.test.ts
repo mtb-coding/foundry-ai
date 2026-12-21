@@ -14,22 +14,35 @@ import {
   splitTextIntoSpeechChunks,
 } from './localVoice';
 
-test('resolveVoiceSettings merges partial overrides onto defaults and clamps speed', () => {
+test('resolveVoiceSettings merges partial overrides onto defaults and clamps speed & VAD params', () => {
   const defaults = resolveVoiceSettings(undefined);
   assert.equal(defaults.ttsProvider, DEFAULT_VOICE_SETTINGS.ttsProvider);
   assert.equal(defaults.ttsPreset, 'ollama');
   assert.equal(defaults.ttsModel, 'lfm3-audio');
   assert.equal(defaults.ttsSpeed, 1);
+  assert.equal(defaults.voiceChatBargeIn, true);
+  assert.equal(defaults.voiceChatVadAutoSend, true);
+  assert.equal(defaults.voiceChatVadSilenceMs, 1250);
+  assert.equal(defaults.voiceChatVadSensitivity, 0.55);
+  assert.equal(defaults.voiceChatSaveToHistory, true);
 
   const custom = resolveVoiceSettings({
     ttsProvider: 'browser',
     ttsSpeed: 5.5,
     ttsVoice: 'bm_george',
+    voiceChatVadSilenceMs: 100,
+    voiceChatVadSensitivity: 4.0,
+    voiceChatBargeIn: false,
+    voiceChatSaveToHistory: false,
   });
   assert.equal(custom.ttsProvider, 'browser');
   assert.equal(custom.ttsSpeed, 2.0);
   assert.equal(custom.ttsVoice, 'bm_george');
   assert.equal(custom.voiceChatAutoListen, true);
+  assert.equal(custom.voiceChatBargeIn, false);
+  assert.equal(custom.voiceChatVadSilenceMs, 600);
+  assert.equal(custom.voiceChatVadSensitivity, 1.0);
+  assert.equal(custom.voiceChatSaveToHistory, false);
 });
 
 test('clampTtsSpeed enforces [0.5, 2.0] and handles non-finite values', () => {

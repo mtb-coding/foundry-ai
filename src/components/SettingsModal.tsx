@@ -3004,8 +3004,101 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
-              <div className="space-y-2 pt-1 border-t border-zinc-200/80 dark:border-white/[0.06]">
-                <label className="flex items-center justify-between cursor-pointer">
+              <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Real-time barge-in (interrupt speech when you talk)
+                    </div>
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                      Uses echo-cancelled mic monitoring to immediately cut TTS when you speak.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-bargein-toggle"
+                    checked={voiceConfig.voiceChatBargeIn}
+                    onChange={(e) => updateVoice({ voiceChatBargeIn: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                      VAD auto-send on natural pause
+                    </div>
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                      Automatically detects when you stop speaking and sends your turn.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-vad-toggle"
+                    checked={voiceConfig.voiceChatVadAutoSend}
+                    onChange={(e) => updateVoice({ voiceChatVadAutoSend: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                {voiceConfig.voiceChatVadAutoSend && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pl-2.5 border-l-2 border-zinc-200/80 dark:border-white/[0.08]">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <label
+                          htmlFor="settings-voice-vad-silence"
+                          className="text-zinc-600 dark:text-zinc-300"
+                        >
+                          Silence pause before send
+                        </label>
+                        <span className="font-mono text-zinc-500 tabular-nums">
+                          {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
+                        </span>
+                      </div>
+                      <input
+                        id="settings-voice-vad-silence"
+                        data-testid="settings-voice-vad-silence"
+                        type="range"
+                        min={600}
+                        max={3000}
+                        step={50}
+                        value={voiceConfig.voiceChatVadSilenceMs}
+                        onChange={(e) =>
+                          updateVoice({ voiceChatVadSilenceMs: Number(e.target.value) })
+                        }
+                        className="w-full accent-zinc-900 dark:accent-zinc-100"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] mb-1">
+                        <label
+                          htmlFor="settings-voice-vad-sensitivity"
+                          className="text-zinc-600 dark:text-zinc-300"
+                        >
+                          Mic VAD sensitivity
+                        </label>
+                        <span className="font-mono text-zinc-500 tabular-nums">
+                          {Math.round(voiceConfig.voiceChatVadSensitivity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        id="settings-voice-vad-sensitivity"
+                        data-testid="settings-voice-vad-sensitivity"
+                        type="range"
+                        min={0.1}
+                        max={1.0}
+                        step={0.05}
+                        value={voiceConfig.voiceChatVadSensitivity}
+                        onChange={(e) =>
+                          updateVoice({ voiceChatVadSensitivity: Number(e.target.value) })
+                        }
+                        className="w-full accent-zinc-900 dark:accent-zinc-100"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <span className="text-xs text-zinc-700 dark:text-zinc-300">
                     Hands-free auto-listen after assistant finishes speaking
                   </span>
@@ -3014,10 +3107,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     data-testid="settings-voice-autolisten-toggle"
                     checked={voiceConfig.voiceChatAutoListen}
                     onChange={(e) => updateVoice({ voiceChatAutoListen: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
                   />
                 </label>
-                <label className="flex items-center justify-between cursor-pointer">
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Save voice conversations directly to chat history
+                    </div>
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                      When off, voice chats stay temporary until you click Save to chat.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-save-history-toggle"
+                    checked={voiceConfig.voiceChatSaveToHistory}
+                    onChange={(e) => updateVoice({ voiceChatSaveToHistory: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <span className="text-xs text-zinc-700 dark:text-zinc-300">
                     Keep Voice Chat replies concise and conversational
                   </span>
@@ -3026,7 +3138,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     data-testid="settings-voice-concise-toggle"
                     checked={voiceConfig.voiceChatConciseReplies}
                     onChange={(e) => updateVoice({ voiceChatConciseReplies: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
                   />
                 </label>
               </div>

@@ -10,6 +10,12 @@ import {
   stopSpeaking,
   stripMarkdownForSpeech,
 } from './speechSynthesis';
+import {
+  clampVadSensitivity,
+  clampVadSilenceMs,
+  computeFrequencyBins,
+  computeRmsFromPcm,
+} from './voiceActivity';
 
 export interface LocalTtsPresetDefinition {
   id: LocalTtsPreset;
@@ -219,6 +225,11 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   sttModel: LOCAL_STT_PRESETS.ollama.defaultModel,
   voiceChatAutoListen: true,
   voiceChatConciseReplies: true,
+  voiceChatBargeIn: true,
+  voiceChatVadAutoSend: true,
+  voiceChatVadSilenceMs: 1250,
+  voiceChatVadSensitivity: 0.55,
+  voiceChatSaveToHistory: true,
 };
 
 export function resolveVoiceSettings(voice?: Partial<VoiceSettings>): VoiceSettings {
@@ -226,6 +237,12 @@ export function resolveVoiceSettings(voice?: Partial<VoiceSettings>): VoiceSetti
     ...DEFAULT_VOICE_SETTINGS,
     ...(voice || {}),
     ttsSpeed: clampTtsSpeed(voice?.ttsSpeed ?? DEFAULT_VOICE_SETTINGS.ttsSpeed),
+    voiceChatVadSilenceMs: clampVadSilenceMs(
+      voice?.voiceChatVadSilenceMs ?? DEFAULT_VOICE_SETTINGS.voiceChatVadSilenceMs
+    ),
+    voiceChatVadSensitivity: clampVadSensitivity(
+      voice?.voiceChatVadSensitivity ?? DEFAULT_VOICE_SETTINGS.voiceChatVadSensitivity
+    ),
   };
 }
 
@@ -453,6 +470,8 @@ export interface LocalVoicePlaybackOptions {
   onEnd?: () => void;
   onError?: (error: string) => void;
   onAmplitude?: (level: number) => void;
+  onFrequencyBins?: (bins: number[]) => void;
+  waveformBarCount?: number;
 }
 
 // Active singleton playback session so interrupting or starting a new reply cancels cleanly.
@@ -559,7 +578,9 @@ async function fetchTtsChunkAudioBlob(
 function playAudioBlobWithMeter(
   blob: Blob,
   state: ActivePlaybackState,
-  onAmplitude?: (level: number) => void
+  onAmplitude?: (level: number) => void,
+  onFrequencyBins?: (bins: number[]) => void,
+  waveformBarCount = 24
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (state.aborted) {
@@ -572,8 +593,8 @@ function playAudioBlobWithMeter(
     audio.crossOrigin = 'anonymous';
     state.audioEl = audio;
 
-    // Optional live amplitude metering via Web Audio API for Voice Chat waveform
-    if (onAmplitude && typeof window !== 'undefined') {
+    // Optional live amplitude & spectrum metering via Web Audio API for Voice Chat waveform
+    if ((onAmplitude || onFrequencyBins) && typeof window !== 'undefined') {
       try {
         const AudioCtx =
           window.AudioContext ||
@@ -584,22 +605,24 @@ function playAudioBlobWithMeter(
           const source = ctx.createMediaElementSource(audio);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.72;
           source.connect(analyser);
           analyser.connect(ctx.destination);
-          const data = new Uint8Array(analyser.frequencyBinCount);
+          const timeData = new Uint8Array(analyser.frequencyBinCount);
+          const freqData = new Uint8Array(analyser.frequencyBinCount);
           const tick = () => {
             if (state.aborted || state.audioEl !== audio) {
-              onAmplitude(0);
+              onAmplitude?.(0);
+              onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
               return;
             }
-            analyser.getByteTimeDomainData(data);
-            let sumSq = 0;
-            for (let i = 0; i < data.length; i++) {
-              const norm = (data[i] - 128) / 128;
-              sumSq += norm * norm;
+            analyser.getByteTimeDomainData(timeData);
+            const rms = computeRmsFromPcm(timeData, true);
+            onAmplitude?.(Math.min(1, rms * 3.4));
+            if (onFrequencyBins) {
+              analyser.getByteFrequencyData(freqData);
+              onFrequencyBins(computeFrequencyBins(freqData, waveformBarCount));
             }
-            const rms = Math.sqrt(sumSq / data.length);
-            onAmplitude(Math.min(1, rms * 3.4));
             state.rafId = window.requestAnimationFrame(tick);
           };
           state.rafId = window.requestAnimationFrame(tick);
@@ -622,12 +645,14 @@ function playAudioBlobWithMeter(
         state.audioEl = null;
       }
       onAmplitude?.(0);
+      onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
       resolve();
     };
 
     audio.onended = done;
     audio.onerror = () => {
       onAmplitude?.(0);
+      onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
       reject(new Error('Browser could not decode audio returned by local TTS server.'));
     };
 
@@ -655,19 +680,34 @@ function speakWithBrowserFallback(
     return false;
   }
 
+  const barCount = options.waveformBarCount ?? 24;
   let startedNotified = false;
   const startEnvelope = () => {
-    if (!options.onAmplitude || typeof window === 'undefined') return;
+    if ((!options.onAmplitude && !options.onFrequencyBins) || typeof window === 'undefined') return;
     let phase = 0;
     state.envelopeTimer = window.setInterval(() => {
       if (state.aborted) {
         options.onAmplitude?.(0);
+        options.onFrequencyBins?.(Array.from({ length: barCount }, () => 0));
         return;
       }
-      phase += 0.45;
+      phase += 0.42;
       const level = 0.28 + Math.abs(Math.sin(phase) * Math.cos(phase * 0.55)) * 0.58;
       options.onAmplitude?.(level);
-    }, 85);
+      if (options.onFrequencyBins) {
+        const center = (barCount - 1) / 2;
+        const bins = Array.from({ length: barCount }, (_, i) => {
+          const dist = Math.abs(i - center) / Math.max(1, center);
+          const env = Math.max(0.18, 1 - dist * 0.72);
+          const harmonic =
+            0.5 +
+            0.3 * Math.sin(phase * 1.15 + i * 0.52) +
+            0.2 * Math.cos(phase * 0.65 - i * 0.85);
+          return Math.max(0, Math.min(1, level * env * (0.55 + 0.55 * harmonic)));
+        });
+        options.onFrequencyBins(bins);
+      }
+    }, 65);
   };
 
   const stopEnvelope = () => {
@@ -676,6 +716,7 @@ function speakWithBrowserFallback(
       state.envelopeTimer = null;
     }
     options.onAmplitude?.(0);
+    options.onFrequencyBins?.(Array.from({ length: barCount }, () => 0));
   };
 
   const ok = speakText(rawText, {
@@ -787,7 +828,13 @@ export function speakWithLocalVoice(
           options.onStart?.('local');
         }
 
-        await playAudioBlobWithMeter(currentBlob, state, options.onAmplitude);
+        await playAudioBlobWithMeter(
+          currentBlob,
+          state,
+          options.onAmplitude,
+          options.onFrequencyBins,
+          options.waveformBarCount ?? 24
+        );
       }
 
       if (!state.aborted) {
