@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -277,7 +277,7 @@ const EditablePlanCard: React.FC<{
   );
 };
 
-export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
+export const ChatMessageCard: React.FC<ChatMessageCardProps> = React.memo(({
   message,
   theme = 'dark',
   isStreaming = false,
@@ -440,6 +440,26 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
     setSelectionPopover(null);
   };
 
+  const memoizedParsed = useMemo(
+    () =>
+      message.role === 'assistant'
+        ? parseAssistantResponse(message.content, { isFinal: !isStreaming })
+        : null,
+    [message.role, message.content, isStreaming]
+  );
+
+  const memoizedRoundSegments = useMemo(() => {
+    if (message.role !== 'assistant' || !message.agentRounds?.length) return null;
+    const map = new Map<string, ReturnType<typeof parseAssistantResponse>['segments']>();
+    for (const round of message.agentRounds) {
+      const txt = round.text?.trim();
+      if (txt && !map.has(round.text!)) {
+        map.set(round.text!, parseAssistantResponse(round.text!, { isFinal: true }).segments);
+      }
+    }
+    return map;
+  }, [message.role, message.agentRounds]);
+
   if (message.role === 'user') {
     const handleSaveEdit = (e: React.FormEvent) => {
       e.preventDefault();
@@ -601,7 +621,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               {(onEditAndRegenerate || onForkFromMessage || (versionInfo && versionInfo.total > 1 && onSwitchVersion)) && (
                 <div className="flex items-center justify-end gap-2">
                   {(onEditAndRegenerate || onForkFromMessage) && (
-                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-2 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       {onEditAndRegenerate && (
                         <button
                           type="button"
@@ -664,7 +684,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
     );
   }
 
-  const parsed = parseAssistantResponse(message.content, { isFinal: !isStreaming });
+  const parsed = memoizedParsed ?? parseAssistantResponse(message.content, { isFinal: !isStreaming });
   const joinThinking = (...parts: Array<string | undefined | null>) =>
     parts.filter((part): part is string => Boolean(part && part.trim())).join('\n\n') || null;
   const thinkingText = joinThinking(message.thinking, parsed.thinking);
@@ -1425,7 +1445,8 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
             }
             const blockSegments = block.isCurrent
               ? parsed.segments
-              : parseAssistantResponse(block.text, { isFinal: true }).segments;
+              : memoizedRoundSegments?.get(block.text) ??
+                parseAssistantResponse(block.text, { isFinal: true }).segments;
             return (
               <div key={block.id} data-testid={`turn-content-${block.id}`} className="space-y-3">
                 {blockSegments.map((seg, i) => renderSegment(seg, i, block.id))}
@@ -1687,7 +1708,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
               className={`relative flex flex-wrap items-center gap-3 transition-opacity ${
                 regenMenuOpen
                   ? 'opacity-100'
-                  : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                  : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-within:opacity-100'
               }`}
             >
               {onRegenerateMessage && (
@@ -1932,4 +1953,5 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = ({
       )}
     </div>
   );
-};
+});
+ChatMessageCard.displayName = 'ChatMessageCard';

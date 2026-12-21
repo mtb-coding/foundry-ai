@@ -237,6 +237,7 @@ import {
   removeQueuedPrompt,
   savePromptQueues,
   toggleQueuedPromptMode,
+  type QueuedPrompt,
   type SessionPromptQueues,
 } from './utils/promptQueue';
 import {
@@ -287,6 +288,7 @@ import {
   resolveVoiceSettings,
   speakWithLocalVoice,
   stopLocalVoicePlayback,
+  unlockLocalVoiceAudioContext,
 } from './utils/localVoice';
 import { buildVoiceSessionTitle } from './utils/voiceActivity';
 import { VoiceChatView } from './components/VoiceChatView';
@@ -729,8 +731,18 @@ export default function App() {
   }, []);
   const storageHydratedRef = useRef(false);
   const [activeView, setActiveView] = useState<'chat' | 'routines' | 'voice'>('chat');
+  const activeViewRef = useRef<'chat' | 'routines' | 'voice'>(activeView);
+  activeViewRef.current = activeView;
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
+  const [confirmCompactReset, setConfirmCompactReset] = useState(false);
+  const [deletedSessionUndo, setDeletedSessionUndo] = useState<{
+    session: StudioSession;
+    index: number;
+    queue: QueuedPrompt[];
+    queuePaused: boolean;
+  } | null>(null);
+  const deletedSessionUndoTimerRef = useRef<number | null>(null);
   const [pendingRoutingChoice, setPendingRoutingChoice] = useState<{
     outcome: RoutingDecisionOutcome;
     activeModel: string;
@@ -853,7 +865,15 @@ export default function App() {
     () => isAnyVoiceTtsAvailable(settings.voice),
     [settings.voice]
   );
-  const [ttsAutoRead, setTtsAutoRead] = useState(false);
+  const [ttsAutoRead, setTtsAutoRead] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('foundry_tts_auto_read') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const ttsAutoReadRef = useRef(ttsAutoRead);
+  ttsAutoReadRef.current = ttsAutoRead;
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const lastAutoSpokenIdRef = useRef<string | null>(null);
 
@@ -885,6 +905,7 @@ export default function App() {
 
   const handleToggleSpeakMessage = useCallback(
     (messageId: string, text: string) => {
+      unlockLocalVoiceAudioContext();
       if (speakingMessageId === messageId) {
         stopLocalVoicePlayback();
         setSpeakingMessageId(null);
@@ -910,51 +931,57 @@ export default function App() {
   );
 
   const handleComposerTtsToggle = useCallback(() => {
+    unlockLocalVoiceAudioContext();
     if (speakingMessageId) {
       stopLocalVoicePlayback();
       setSpeakingMessageId(null);
       return;
     }
     if (!ttsSupported) return;
-    setTtsAutoRead((prev) => {
-      const next = !prev;
-      if (next) {
-        const latestAssistant = [...activeSessionRef.current.messages]
-          .reverse()
-          .find((m) => m.role === 'assistant' && m.content.trim());
-        if (latestAssistant) {
-          const parsed = parseAssistantResponse(latestAssistant.content);
-          const prose = parsed.segments
-            .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
-            .map((s) => s.text.trim())
-            .filter(Boolean)
-            .join('\n\n')
-            .trim();
-          const speechSource = prose || latestAssistant.content;
-          if (speechSource) {
-            lastAutoSpokenIdRef.current = latestAssistant.id;
-            setSpeakingMessageId(latestAssistant.id);
-            const started = speakWithLocalVoice(speechSource, {
-              voiceSettings: settings.voice,
-              demoMode: settings.demoMode,
-              onEnd: () => {
-                setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
-              },
-              onError: () => {
-                setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
-              },
-            });
-            if (!started) {
-              setSpeakingMessageId(null);
-            }
+    const next = !ttsAutoReadRef.current;
+    ttsAutoReadRef.current = next;
+    setTtsAutoRead(next);
+    try {
+      window.localStorage.setItem('foundry_tts_auto_read', next ? 'true' : 'false');
+    } catch {
+      // ignore storage quota errors
+    }
+
+    if (next) {
+      const latestAssistant = [...activeSessionRef.current.messages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.content.trim());
+      if (latestAssistant) {
+        const parsed = parseAssistantResponse(latestAssistant.content);
+        const prose = parsed.segments
+          .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
+          .map((s) => s.text.trim())
+          .filter(Boolean)
+          .join('\n\n')
+          .trim();
+        const speechSource = prose || latestAssistant.content;
+        if (speechSource) {
+          lastAutoSpokenIdRef.current = latestAssistant.id;
+          setSpeakingMessageId(latestAssistant.id);
+          const started = speakWithLocalVoice(speechSource, {
+            voiceSettings: settings.voice,
+            demoMode: settings.demoMode,
+            onEnd: () => {
+              setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
+            },
+            onError: () => {
+              setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
+            },
+          });
+          if (!started) {
+            setSpeakingMessageId(null);
           }
         }
-      } else {
-        stopLocalVoicePlayback();
-        setSpeakingMessageId(null);
       }
-      return next;
-    });
+    } else {
+      stopLocalVoicePlayback();
+      setSpeakingMessageId(null);
+    }
   }, [speakingMessageId, ttsSupported, settings.voice, settings.demoMode]);
 
   const [promptQueues, setPromptQueues] = useState<SessionPromptQueues>(() => loadPromptQueues());
@@ -1047,6 +1074,20 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // Seed lastAutoSpokenIdRef on initial mount & every session switch so persisted ttsAutoRead
+  // never spontaneously reads historical replies aloud upon reload or switching sessions.
+  const seededAutoSpokenSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (seededAutoSpokenSessionRef.current !== activeSession.id) {
+      seededAutoSpokenSessionRef.current = activeSession.id;
+      const lastAssistant = [...activeSessionRef.current.messages]
+        .reverse()
+        .find((m) => m.role === 'assistant');
+      lastAutoSpokenIdRef.current = lastAssistant?.id ?? null;
+      setConfirmCompactReset(false);
+    }
+  }, [activeSession.id]);
 
   // Auto-save per-session composer drafts across session switches & reloads
   useEffect(() => {
@@ -1149,6 +1190,10 @@ export default function App() {
   useEffect(() => {
     return () => {
       stopLocalVoicePlayback();
+      if (deletedSessionUndoTimerRef.current !== null) {
+        window.clearTimeout(deletedSessionUndoTimerRef.current);
+        deletedSessionUndoTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1159,6 +1204,14 @@ export default function App() {
       if (cancelled) return;
       if (hydrated.sessions && hydrated.sessions.length > 0) {
         const sanitized = sanitizeInterruptedAgentSteps(hydrated.sessions);
+        const targetId =
+          hydrated.activeSessionId && sanitized.some((s) => s.id === hydrated.activeSessionId)
+            ? hydrated.activeSessionId
+            : sanitized[0].id;
+        const targetSess = sanitized.find((s) => s.id === targetId) || sanitized[0];
+        const lastAssistant = [...targetSess.messages].reverse().find((m) => m.role === 'assistant');
+        lastAutoSpokenIdRef.current = lastAssistant?.id ?? null;
+        seededAutoSpokenSessionRef.current = targetSess.id;
         setSessions(sanitized);
         if (hydrated.activeSessionId && sanitized.some((s) => s.id === hydrated.activeSessionId)) {
           setActiveSessionId(hydrated.activeSessionId);
@@ -5494,6 +5547,14 @@ export default function App() {
       queuePausedSessionsRef.current = { ...queuePausedSessionsRef.current, [sid]: true };
       setQueuePausedSessions(queuePausedSessionsRef.current);
     }
+    if (routingResolverRef.current) {
+      const resolveRoute = routingResolverRef.current;
+      routingResolverRef.current = null;
+      setPendingRoutingChoice(null);
+      resolveRoute('cancel');
+    } else {
+      setPendingRoutingChoice(null);
+    }
     for (const [id, resolver] of Object.entries(pendingCommandApprovalsRef.current)) {
       delete pendingCommandApprovalsRef.current[id];
       resolver(false);
@@ -5513,33 +5574,34 @@ export default function App() {
   }, [activeTurnDeepResearch, isStreaming]);
 
   const handleToggleVoiceChat = useCallback(() => {
+    unlockLocalVoiceAudioContext();
     stopLocalVoicePlayback();
     setSpeakingMessageId(null);
-    setActiveView((prev) => {
-      if (prev === 'voice') {
-        // If leaving an empty temporary voice chat, restore a normal session cleanly.
-        if (
-          activeSessionRef.current.incognito &&
-          activeSessionRef.current.origin === 'voice' &&
-          activeSessionRef.current.messages.length === 0
-        ) {
-          const fallback = sessionsRef.current.find((s) => !s.incognito);
-          if (fallback) {
-            setSessions((list) => list.filter((s) => s.id !== activeSessionRef.current.id));
-            setActiveSessionId(fallback.id);
-          } else {
-            const fresh = createEmptySession(activeModel);
-            setSessions([fresh]);
-            setActiveSessionId(fresh.id);
-          }
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+    if (activeViewRef.current === 'voice') {
+      // If leaving an empty temporary voice chat, restore a normal session cleanly.
+      const curr = activeSessionRef.current;
+      if (curr.incognito && curr.origin === 'voice' && curr.messages.length === 0) {
+        const fallback = sessionsRef.current.find((s) => !s.incognito);
+        if (fallback) {
+          setSessions((list) => list.filter((s) => s.id !== curr.id));
+          setActiveSessionId(fallback.id);
+        } else {
+          const fresh = createEmptySession(activeModel);
+          setSessions([fresh]);
+          setActiveSessionId(fresh.id);
         }
-        return 'chat';
       }
-      return 'voice';
-    });
+      setActiveView('chat');
+      return;
+    }
+    setActiveView('voice');
   }, [activeModel]);
 
   const handleNewVoiceSession = useCallback(() => {
+    unlockLocalVoiceAudioContext();
     stopLocalVoicePlayback();
     setSpeakingMessageId(null);
     const resolvedVoice = resolveVoiceSettings(settings.voice);
@@ -5560,6 +5622,9 @@ export default function App() {
     setAttachments([]);
     setQuotes([]);
     setActiveView('voice');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
   }, [activeModel, activeProjectId, settings.voice]);
 
   const handleSaveVoiceToHistory = useCallback(() => {
@@ -5596,6 +5661,9 @@ export default function App() {
     setAttachments([]);
     setQuotes([]);
     setActiveView('chat');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
   };
 
   const handleToggleIncognito = () => {
@@ -5648,6 +5716,9 @@ export default function App() {
     setAttachments([]);
     setQuotes([]);
     setActiveView('chat');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
   };
 
   const handleSaveProject = useCallback((project: StudioProject) => {
@@ -5755,6 +5826,12 @@ export default function App() {
   );
 
   const handleDeleteSession = (id: string) => {
+    const currentList = sessionsRef.current;
+    const deletedIndex = currentList.findIndex((s) => s.id === id);
+    const deletedSession = deletedIndex >= 0 ? currentList[deletedIndex] : null;
+    const deletedQueue = getSessionQueue(promptQueuesRef.current, id);
+    const deletedQueuePaused = Boolean(queuePausedSessionsRef.current[id]);
+
     const nextQueues = clearSessionQueue(promptQueuesRef.current, id);
     if (nextQueues !== promptQueuesRef.current) {
       promptQueuesRef.current = nextQueues;
@@ -5769,19 +5846,70 @@ export default function App() {
     if (editingTitleSessionId === id) {
       handleCancelRenameSession();
     }
-    setSessions((prev) => {
-      const remaining = prev.filter((s) => s.id !== id);
-      if (remaining.length === 0) {
-        const fresh = createEmptySession(activeModel);
-        setActiveSessionId(fresh.id);
-        return [fresh];
-      }
-      if (activeSession.id === id) {
+
+    const remaining = currentList.filter((s) => s.id !== id);
+    if (remaining.length === 0) {
+      const fresh = createEmptySession(activeModel);
+      setSessions([fresh]);
+      setActiveSessionId(fresh.id);
+    } else {
+      setSessions(remaining);
+      if (activeSessionRef.current.id === id) {
         setActiveSessionId(remaining[0].id);
       }
-      return remaining;
-    });
+    }
+
+    if (
+      deletedSession &&
+      !deletedSession.incognito &&
+      (deletedSession.messages.length > 0 || Object.keys(deletedSession.files).length > 0)
+    ) {
+      if (deletedSessionUndoTimerRef.current !== null) {
+        window.clearTimeout(deletedSessionUndoTimerRef.current);
+      }
+      setDeletedSessionUndo({
+        session: deletedSession,
+        index: deletedIndex,
+        queue: deletedQueue,
+        queuePaused: deletedQueuePaused,
+      });
+      deletedSessionUndoTimerRef.current = window.setTimeout(() => {
+        setDeletedSessionUndo(null);
+        deletedSessionUndoTimerRef.current = null;
+      }, 6000);
+    }
   };
+
+  const handleUndoDeleteSession = useCallback(() => {
+    if (!deletedSessionUndo) return;
+    if (deletedSessionUndoTimerRef.current !== null) {
+      window.clearTimeout(deletedSessionUndoTimerRef.current);
+      deletedSessionUndoTimerRef.current = null;
+    }
+    const { session, index, queue, queuePaused } = deletedSessionUndo;
+    setDeletedSessionUndo(null);
+    setSessions((prev) => {
+      if (prev.some((s) => s.id === session.id)) return prev;
+      const copy = [...prev];
+      const targetIdx = Math.max(0, Math.min(copy.length, index));
+      copy.splice(targetIdx, 0, session);
+      return copy;
+    });
+    if (queue.length > 0) {
+      const nextQueues: SessionPromptQueues = {
+        ...promptQueuesRef.current,
+        [session.id]: queue,
+      };
+      promptQueuesRef.current = nextQueues;
+      setPromptQueues(nextQueues);
+    }
+    if (queuePaused) {
+      const nextPaused = { ...queuePausedSessionsRef.current, [session.id]: true };
+      queuePausedSessionsRef.current = nextPaused;
+      setQueuePausedSessions(nextPaused);
+    }
+    setActiveSessionId(session.id);
+  }, [deletedSessionUndo]);
 
   const handleOpenArtifact = (art: ParsedArtifact) => {
     setActiveArtifactId(art.id);
@@ -6099,7 +6227,7 @@ export default function App() {
                             onClick={() => setProjectModalState({ open: true, project: proj })}
                             aria-label={`Edit project ${proj.name}`}
                             title="Edit project instructions & files"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-opacity"
+                            className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-0.5 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-opacity"
                           >
                             <Pencil className="w-3 h-3" />
                           </button>
@@ -6140,7 +6268,9 @@ export default function App() {
                 </div>
               ) : (
                 filteredSessions.map(({ session: sess, matchLabel }) => {
-                  const isSelected = activeView === 'chat' && sess.id === activeSession.id;
+                  const isSelected =
+                    (activeView === 'chat' || activeView === 'voice') &&
+                    sess.id === activeSession.id;
                   const fCount = Object.keys(sess.files).length;
                   const queuedCount = getSessionQueue(promptQueues, sess.id).length;
                   const isEditingSidebar =
@@ -6193,7 +6323,14 @@ export default function App() {
                             setActiveArtifactId(null);
                             setSelectedFilePath(null);
                             setQuotes([]);
-                            setActiveView('chat');
+                            setActiveView(
+                              activeViewRef.current === 'voice' && sess.origin === 'voice'
+                                ? 'voice'
+                                : 'chat'
+                            );
+                            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                              setSidebarOpen(false);
+                            }
                           }}
                           onDoubleClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
                           className="flex-1 min-w-0 text-left"
@@ -6261,7 +6398,7 @@ export default function App() {
                             onClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
                             aria-label={`Rename ${sess.title}`}
                             title="Rename session"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 rounded transition-opacity"
+                            className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 rounded transition-opacity"
                           >
                             <Pencil className="w-3 h-3" />
                           </button>
@@ -6274,7 +6411,7 @@ export default function App() {
                             className={`p-1 rounded transition-opacity ${
                               sess.pinned
                                 ? 'text-blue-400 hover:text-zinc-500 opacity-100'
-                                : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-blue-400'
+                                : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-blue-400'
                             }`}
                           >
                             {sess.pinned ? (
@@ -6287,7 +6424,7 @@ export default function App() {
                             type="button"
                             onClick={() => handleDeleteSession(sess.id)}
                             aria-label={`Delete ${sess.title}`}
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-red-400 rounded transition-opacity"
+                            className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-red-400 rounded transition-opacity"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -6319,7 +6456,7 @@ export default function App() {
                       }, 2800);
                       window.setTimeout(() => {
                         document
-                          .getElementById(`message-${hit.messageId}`)
+                          .getElementById(`chat-msg-${hit.messageId}`)
                           ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                       }, 120);
                       if (window.innerWidth < 1024) setSidebarOpen(false);
@@ -6539,7 +6676,7 @@ export default function App() {
                 <button
                   type="button"
                   data-testid="voice-chat-back-to-chat-btn"
-                  onClick={() => setActiveView('chat')}
+                  onClick={handleToggleVoiceChat}
                   className="text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 px-2 py-0.5 rounded-md hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Text chat
@@ -6613,7 +6750,7 @@ export default function App() {
                   }
                   aria-label="Rename active session"
                   title="Rename session"
-                  className="p-1 rounded-md text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-all shrink-0"
+                  className="p-1 rounded-md text-zinc-400 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-all shrink-0"
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
@@ -6628,7 +6765,7 @@ export default function App() {
                     className={`p-1 rounded-md text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-all shrink-0 ${
                       regeneratingTitleSessionId === activeSession.id
                         ? 'opacity-100 text-blue-500'
-                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100'
                     }`}
                   >
                     {regeneratingTitleSessionId === activeSession.id ? (
@@ -6931,6 +7068,100 @@ export default function App() {
             isStreaming={isStreaming}
             messages={activeSession.messages}
             isSavedInHistory={!activeSession.incognito}
+            shortcutsDisabled={
+              settingsOpen ||
+              paletteOpen ||
+              memoryOpen ||
+              skillsOpen ||
+              backupOpen ||
+              projectModalState.open ||
+              Boolean(activeDiffModalMessage) ||
+              Boolean(pendingRoutingChoice) ||
+              Boolean(activeClarification)
+            }
+            pendingInteractionOverlay={(() => {
+              const pendingToolApprovals = activeSession.messages
+                .flatMap((m) => m.agentSteps || [])
+                .filter((s) => s.status === 'awaiting_approval');
+              if (
+                !pendingRoutingChoice &&
+                !activeClarification &&
+                pendingToolApprovals.length === 0
+              ) {
+                return null;
+              }
+              return (
+                <div className="space-y-2" data-testid="voice-pending-interaction">
+                  {pendingRoutingChoice && (
+                    <RoutingDisambiguationCard
+                      outcome={pendingRoutingChoice.outcome}
+                      activeModel={pendingRoutingChoice.activeModel}
+                      onSelectContender={(contender) => resolvePendingRoutingChoice(contender)}
+                      onUseDefault={() => resolvePendingRoutingChoice('default')}
+                      onCancel={() => resolvePendingRoutingChoice('cancel')}
+                    />
+                  )}
+                  {activeClarification && (
+                    <AskUserCard
+                      stepId={activeClarification.stepId}
+                      title={activeClarification.title}
+                      questions={activeClarification.questions}
+                      onSubmitAnswers={handleAnswerClarification}
+                    />
+                  )}
+                  {pendingToolApprovals.map((step) => (
+                    <div
+                      key={step.id}
+                      role="alert"
+                      data-testid="voice-tool-approval-card"
+                      className="rounded-2xl border border-amber-500/35 bg-white/95 dark:bg-[#18181C]/95 backdrop-blur-md shadow-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                          Approval required · {step.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate">
+                          {typeof step.arguments?.command === 'string'
+                            ? step.arguments.command
+                            : typeof step.arguments?.path === 'string'
+                            ? step.arguments.path
+                            : typeof step.arguments?.url === 'string'
+                            ? step.arguments.url
+                            : typeof step.arguments?.query === 'string'
+                            ? step.arguments.query
+                            : Object.keys(step.arguments || {}).length > 0
+                            ? JSON.stringify(step.arguments)
+                            : 'Confirm tool execution to continue voice turn'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleApproveCommand(step.id, true)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors cursor-pointer"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApproveCommand(step.id, false)}
+                          className="px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.12] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                        >
+                          Deny
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveView('chat')}
+                          className="px-2 py-1 rounded-lg text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                        >
+                          Open in chat
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
             voiceSettings={settings.voice}
             onUpdateVoiceSettings={(patch) =>
               setSettings((prev) => ({
@@ -6949,7 +7180,7 @@ export default function App() {
             onStopGeneration={handleStop}
             onNewVoiceChat={handleNewVoiceSession}
             onSaveToHistory={handleSaveVoiceToHistory}
-            onOpenInTextChat={() => setActiveView('chat')}
+            onOpenInTextChat={handleToggleVoiceChat}
           />
         ) : (
           /* Split Workbench Body */
@@ -7219,20 +7450,40 @@ export default function App() {
                             Compacted {activeSession.compactedMessageCount || 0} earlier messages into context summary
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateActiveSession((sess) => ({
-                              ...sess,
-                              compactedSummary: undefined,
-                              compactedMessageCount: 0,
-                              compactedAt: undefined,
-                            }))
-                          }
-                          className="text-[11px] text-zinc-400 hover:text-red-400 shrink-0"
-                        >
-                          Reset
-                        </button>
+                        {confirmCompactReset ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmCompactReset(false);
+                                updateActiveSession((sess) => ({
+                                  ...sess,
+                                  compactedSummary: undefined,
+                                  compactedMessageCount: 0,
+                                  compactedAt: undefined,
+                                }));
+                              }}
+                              className="px-2 py-0.5 rounded text-[11px] font-medium bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 transition-colors cursor-pointer"
+                            >
+                              Confirm reset
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCompactReset(false)}
+                              className="text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCompactReset(true)}
+                            className="text-[11px] text-zinc-400 hover:text-red-400 shrink-0 cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
                       </div>
                       {compactedBannerExpanded && (
                         <pre className="mt-2.5 pt-2.5 border-t border-zinc-200/70 dark:border-white/[0.07] text-[11px] font-mono text-zinc-600 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto">
@@ -7431,6 +7682,8 @@ export default function App() {
                   isSpeaking={Boolean(speakingMessageId)}
                   ttsSupported={ttsSupported}
                   onToggleTts={handleComposerTtsToggle}
+                  voiceSettings={settings.voice}
+                  onOpenVoiceChat={handleToggleVoiceChat}
                   canSynthesizeNow={isStreaming && activeTurnDeepResearch}
                   synthesizeNowPending={synthesizeNowRequested}
                   onSynthesizeNow={handleSynthesizeNow}
@@ -7856,6 +8109,8 @@ export default function App() {
         activeSessionId={activeSession.id}
         agentMode={settings.agentMode}
         deepResearchMode={deepResearchMode}
+        activeView={activeView}
+        ttsAutoRead={ttsAutoRead}
         theme={theme}
         onNewSession={handleNewSession}
         onSelectSession={(id) => {
@@ -7873,8 +8128,18 @@ export default function App() {
           setSettings((prev) => ({ ...prev, agentMode: !prev.agentMode }))
         }
         onToggleDeepResearchMode={handleToggleDeepResearchMode}
+        onToggleVoiceChat={handleToggleVoiceChat}
+        onNewVoiceChat={handleNewVoiceSession}
+        onToggleTtsAutoRead={ttsSupported ? handleComposerTtsToggle : undefined}
+        onOpenVoiceSettings={() => {
+          setSettingsInitialSection('settings-sec-voice');
+          setSettingsOpen(true);
+        }}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialSection(undefined);
+          setSettingsOpen(true);
+        }}
         onOpenMemory={() => {
           setMemoryInitialTab('saved');
           setMemoryOpen(true);
@@ -7948,6 +8213,41 @@ export default function App() {
         onSave={handleSaveProject}
         onDelete={handleDeleteProject}
       />
+
+      {deletedSessionUndo && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="session-delete-undo-toast"
+          className="fixed bottom-4 left-4 z-50 flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-[var(--surface-panel)] shadow-2xl shadow-black/20 dark:shadow-black/60 text-xs text-zinc-800 dark:text-zinc-100 max-w-sm"
+        >
+          <span className="truncate">
+            Deleted &ldquo;{deletedSessionUndo.session.title}&rdquo;
+          </span>
+          <button
+            type="button"
+            data-testid="session-delete-undo-btn"
+            onClick={handleUndoDeleteSession}
+            className="px-2 py-0.5 rounded-md font-semibold bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors shrink-0 cursor-pointer"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => {
+              if (deletedSessionUndoTimerRef.current !== null) {
+                window.clearTimeout(deletedSessionUndoTimerRef.current);
+                deletedSessionUndoTimerRef.current = null;
+              }
+              setDeletedSessionUndo(null);
+            }}
+            className="p-0.5 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

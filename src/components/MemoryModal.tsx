@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   Brain,
   Check,
@@ -77,11 +78,16 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
   const [deselectedIds, setDeselectedIds] = useState<Record<string, boolean>>({});
   const [forceSelectedIds, setForceSelectedIds] = useState<Record<string, boolean>>({});
   const [importBanner, setImportBanner] = useState<string | null>(null);
+  const [confirmDeleteMemoryId, setConfirmDeleteMemoryId] = useState<string | null>(null);
   const extractAbortRef = useRef<AbortController | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap({ open, containerRef: dialogRef, onClose });
 
   React.useEffect(() => {
     if (open) {
       setModalTab(initialTab);
+      setConfirmDeleteMemoryId(null);
     } else {
       extractAbortRef.current?.abort();
     }
@@ -246,10 +252,11 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Persistent Model Memory"
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07] gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -672,14 +679,36 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteMemory(mem.id)}
-                          aria-label={`Delete ${mem.title}`}
-                          className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/[0.08] transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteMemoryId === mem.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteMemoryId(null);
+                                onDeleteMemory(mem.id);
+                              }}
+                              className="px-2 py-1 rounded-lg text-[11px] font-medium bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 transition-colors cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteMemoryId(null)}
+                              className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteMemoryId(mem.id)}
+                            aria-label={`Delete ${mem.title}`}
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-500/[0.08] transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

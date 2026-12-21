@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   AlertCircle,
   AlertTriangle,
@@ -95,20 +96,11 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
   const [toolsOpen, setToolsOpen] = useState(true);
   const [expandedOutputs, setExpandedOutputs] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const sub = subAgents.find((s) => s.id === activeSubAgentId) || subAgents[0] || null;
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  useModalFocusTrap({ open: Boolean(open && sub), containerRef: dialogRef, onClose });
 
   useEffect(() => {
     setThinkingOpen(false);
@@ -139,11 +131,12 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={`Sub-agent ${sub.role}`}
         data-testid="subagent-modal"
-        className="w-full max-w-3xl h-[82vh] max-h-[780px] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-white/[0.1] bg-white dark:bg-[#111114] text-zinc-900 dark:text-zinc-100 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl h-[82vh] max-h-[780px] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-white/[0.1] bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}

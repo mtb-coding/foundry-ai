@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   AlertCircle,
   CheckCircle2,
@@ -39,16 +40,14 @@ export const BackupModal: React.FC<BackupModalProps> = ({
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap({ open, containerRef: dialogRef, onClose });
 
   useEffect(() => {
     if (!open) return;
     setStatusMessage(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -84,7 +83,8 @@ export const BackupModal: React.FC<BackupModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
+        ref={dialogRef}
+        className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between">

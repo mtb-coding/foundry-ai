@@ -7,6 +7,7 @@ import { foundryAuthHeaders } from './foundryAuth';
 import {
   isSpeechSynthesisSupported,
   speakText,
+  splitSpeechIntoChunks,
   stopSpeaking,
   stripMarkdownForSpeech,
 } from './speechSynthesis';
@@ -261,62 +262,11 @@ export function normalizeVoiceEndpointBase(rawUrl: string | undefined, fallback:
 }
 
 /**
- * Splits cleaned spoken text into natural sentence-aligned chunks so the first sentence starts
- * playing quickly over local neural TTS while subsequent chunks prefetch in parallel.
+ * Splits cleaned spoken text into natural sentence-aligned chunks (Unicode & CJK aware)
+ * so the first sentence starts playing quickly over local neural TTS while subsequent chunks prefetch.
  */
 export function splitTextIntoSpeechChunks(rawText: string, maxChunkChars = 280): string[] {
-  const clean = stripMarkdownForSpeech(rawText);
-  if (!clean) return [];
-  const cap = Math.max(80, Math.min(1200, Math.round(maxChunkChars)));
-  if (clean.length <= cap) return [clean];
-
-  // Split on sentence boundaries while keeping punctuation attached.
-  const sentences = clean
-    .split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const chunks: string[] = [];
-  let buffer = '';
-
-  const pushOversized = (sentence: string) => {
-    const words = sentence.split(/\s+/).filter(Boolean);
-    let part = '';
-    for (const word of words) {
-      if (!part) {
-        part = word;
-      } else if (part.length + 1 + word.length <= cap) {
-        part = `${part} ${word}`;
-      } else {
-        chunks.push(part);
-        part = word;
-      }
-    }
-    if (part) chunks.push(part);
-  };
-
-  for (const sentence of sentences) {
-    if (sentence.length > cap) {
-      if (buffer) {
-        chunks.push(buffer);
-        buffer = '';
-      }
-      pushOversized(sentence);
-      continue;
-    }
-
-    if (!buffer) {
-      buffer = sentence;
-    } else if (buffer.length + 1 + sentence.length <= cap) {
-      buffer = `${buffer} ${sentence}`;
-    } else {
-      chunks.push(buffer);
-      buffer = sentence;
-    }
-  }
-
-  if (buffer) chunks.push(buffer);
-  return chunks;
+  return splitSpeechIntoChunks(rawText, maxChunkChars);
 }
 
 export function buildLocalTtsRequestPayload(
@@ -356,6 +306,8 @@ export interface LocalVoiceHealthResult {
   endpoint: string;
   models: string[];
   voices: string[];
+  hasVoiceModels?: boolean;
+  warning?: string;
   error?: string;
 }
 
@@ -377,6 +329,8 @@ export async function checkLocalVoiceServer(
       ok?: boolean;
       models?: string[];
       voices?: string[];
+      hasVoiceModels?: boolean;
+      warning?: string;
       error?: string;
     } | null;
     if (!res.ok || !data?.ok) {
@@ -393,6 +347,8 @@ export async function checkLocalVoiceServer(
       endpoint: clean,
       models: Array.isArray(data.models) ? data.models : [],
       voices: Array.isArray(data.voices) ? data.voices : [],
+      hasVoiceModels: typeof data.hasVoiceModels === 'boolean' ? data.hasVoiceModels : undefined,
+      warning: typeof data.warning === 'string' && data.warning.trim() ? data.warning.trim() : undefined,
     };
   } catch (err) {
     return {
@@ -415,28 +371,22 @@ export async function transcribeWithLocalStt(params: {
     voiceSettings.sttEndpoint,
     DEFAULT_VOICE_SETTINGS.sttEndpoint
   );
-  try {
-    const arrayBuffer = await audioBlob.arrayBuffer();
-    const bytes = new Uint8Array(arrayBuffer);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-    }
-    const audioBase64 = btoa(binary);
+  const rawMime = (audioBlob.type || 'audio/webm').trim();
+  const baseMime = rawMime.split(';')[0].trim().toLowerCase() || 'audio/webm';
+  const contentType = baseMime.startsWith('audio/') ? baseMime : 'application/octet-stream';
+  const model = (voiceSettings.sttModel || 'whisper-1').trim() || 'whisper-1';
 
+  try {
     const res = await fetch('/api/voice/stt', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        'Content-Type': contentType,
         'x-voice-stt-url': endpoint,
+        'x-voice-stt-mime': rawMime || 'audio/webm',
+        'x-voice-stt-model': model,
         ...foundryAuthHeaders(),
       },
-      body: JSON.stringify({
-        audioBase64,
-        mimeType: audioBlob.type || 'audio/webm',
-        model: (voiceSettings.sttModel || 'whisper-1').trim() || 'whisper-1',
-      }),
+      body: audioBlob,
       signal,
     });
 
@@ -474,13 +424,46 @@ export interface LocalVoicePlaybackOptions {
   waveformBarCount?: number;
 }
 
+// Shared AudioContext reused across chunks and unlocked during user gestures so browsers
+// never silence routed <audio> elements or hit per-page AudioContext instance limits.
+let sharedPlaybackAudioCtx: AudioContext | null = null;
+
+function getSharedPlaybackAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  if (sharedPlaybackAudioCtx && sharedPlaybackAudioCtx.state !== 'closed') {
+    return sharedPlaybackAudioCtx;
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  try {
+    sharedPlaybackAudioCtx = new AudioCtx();
+    return sharedPlaybackAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Unlocks/resumes the shared TTS playback AudioContext during a user gesture (click/keypress)
+ * so subsequent async TTS playback and live waveform metering never start suspended.
+ */
+export function unlockLocalVoiceAudioContext(): void {
+  const ctx = getSharedPlaybackAudioContext();
+  if (ctx && ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+}
+
 // Active singleton playback session so interrupting or starting a new reply cancels cleanly.
 interface ActivePlaybackState {
   id: number;
   aborted: boolean;
   abortController: AbortController;
   audioEl: HTMLAudioElement | null;
-  audioCtx: AudioContext | null;
+  sourceNode: MediaElementAudioSourceNode | null;
+  analyserNode: AnalyserNode | null;
   rafId: number | null;
   objectUrls: string[];
   envelopeTimer: number | null;
@@ -488,6 +471,35 @@ interface ActivePlaybackState {
 
 let playbackSeq = 0;
 let activePlayback: ActivePlaybackState | null = null;
+
+function disconnectAudioGraph(state: ActivePlaybackState): void {
+  if (state.sourceNode) {
+    try {
+      state.sourceNode.disconnect();
+    } catch {
+      // ignore
+    }
+    state.sourceNode = null;
+  }
+  if (state.analyserNode) {
+    try {
+      state.analyserNode.disconnect();
+    } catch {
+      // ignore
+    }
+    state.analyserNode = null;
+  }
+}
+
+function revokeTrackedObjectUrl(state: ActivePlaybackState, url: string): void {
+  const idx = state.objectUrls.indexOf(url);
+  if (idx !== -1) state.objectUrls.splice(idx, 1);
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // ignore
+  }
+}
 
 function cleanupPlaybackState(state: ActivePlaybackState | null): void {
   if (!state) return;
@@ -505,18 +517,17 @@ function cleanupPlaybackState(state: ActivePlaybackState | null): void {
     window.clearInterval(state.envelopeTimer);
     state.envelopeTimer = null;
   }
+  disconnectAudioGraph(state);
   if (state.audioEl) {
     try {
+      state.audioEl.onended = null;
+      state.audioEl.onerror = null;
       state.audioEl.pause();
       state.audioEl.src = '';
     } catch {
       // ignore
     }
     state.audioEl = null;
-  }
-  if (state.audioCtx) {
-    state.audioCtx.close().catch(() => {});
-    state.audioCtx = null;
   }
   for (const url of state.objectUrls) {
     try {
@@ -575,14 +586,46 @@ async function fetchTtsChunkAudioBlob(
   return blob;
 }
 
-function playAudioBlobWithMeter(
+type PrefetchResult = { ok: true; blob: Blob } | { ok: false; error: unknown };
+
+function startTtsChunkPrefetch(
+  text: string,
+  settings: VoiceSettings,
+  signal: AbortSignal
+): Promise<PrefetchResult> {
+  return fetchTtsChunkAudioBlob(text, settings, signal).then(
+    (blob) => ({ ok: true as const, blob }),
+    (error) => ({ ok: false as const, error })
+  );
+}
+
+async function playAudioBlobWithMeter(
   blob: Blob,
   state: ActivePlaybackState,
   onAmplitude?: (level: number) => void,
   onFrequencyBins?: (bins: number[]) => void,
   waveformBarCount = 24
 ): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  if (state.aborted) return;
+
+  // Attempt to resume the shared AudioContext BEFORE wiring MediaElementSource;
+  // only route <audio> through Web Audio when ctx is actually running so suspended
+  // autoplay states can never silence audio playback.
+  let runningCtx: AudioContext | null = null;
+  if ((onAmplitude || onFrequencyBins) && typeof window !== 'undefined') {
+    const ctx = getSharedPlaybackAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      if (state.aborted) return;
+      if (ctx.state === 'running') {
+        runningCtx = ctx;
+      }
+    }
+  }
+
+  await new Promise<void>((resolve, reject) => {
     if (state.aborted) {
       resolve();
       return;
@@ -593,74 +636,85 @@ function playAudioBlobWithMeter(
     audio.crossOrigin = 'anonymous';
     state.audioEl = audio;
 
-    // Optional live amplitude & spectrum metering via Web Audio API for Voice Chat waveform
-    if ((onAmplitude || onFrequencyBins) && typeof window !== 'undefined') {
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          state.audioCtx = ctx;
-          const source = ctx.createMediaElementSource(audio);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 256;
-          analyser.smoothingTimeConstant = 0.72;
-          source.connect(analyser);
-          analyser.connect(ctx.destination);
-          const timeData = new Uint8Array(analyser.frequencyBinCount);
-          const freqData = new Uint8Array(analyser.frequencyBinCount);
-          const tick = () => {
-            if (state.aborted || state.audioEl !== audio) {
-              onAmplitude?.(0);
-              onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
-              return;
-            }
-            analyser.getByteTimeDomainData(timeData);
-            const rms = computeRmsFromPcm(timeData, true);
-            onAmplitude?.(Math.min(1, rms * 3.4));
-            if (onFrequencyBins) {
-              analyser.getByteFrequencyData(freqData);
-              onFrequencyBins(computeFrequencyBins(freqData, waveformBarCount));
-            }
-            state.rafId = window.requestAnimationFrame(tick);
-          };
-          state.rafId = window.requestAnimationFrame(tick);
-        }
-      } catch {
-        // AudioContext may be blocked until user gesture; still play audio cleanly
-      }
-    }
-
-    const done = () => {
+    let settled = false;
+    const teardownChunk = () => {
       if (state.rafId !== null && typeof window !== 'undefined') {
         window.cancelAnimationFrame(state.rafId);
         state.rafId = null;
       }
-      if (state.audioCtx) {
-        state.audioCtx.close().catch(() => {});
-        state.audioCtx = null;
-      }
+      disconnectAudioGraph(state);
       if (state.audioEl === audio) {
+        audio.onended = null;
+        audio.onerror = null;
         state.audioEl = null;
       }
+      revokeTrackedObjectUrl(state, url);
       onAmplitude?.(0);
       onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
-      resolve();
     };
 
-    audio.onended = done;
+    // Optional live amplitude & spectrum metering via running shared Web Audio API context
+    if (runningCtx && (onAmplitude || onFrequencyBins)) {
+      try {
+        const source = runningCtx.createMediaElementSource(audio);
+        const analyser = runningCtx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.72;
+        source.connect(analyser);
+        analyser.connect(runningCtx.destination);
+        state.sourceNode = source;
+        state.analyserNode = analyser;
+        const timeData = new Uint8Array(analyser.frequencyBinCount);
+        const freqData = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (state.aborted || state.audioEl !== audio) {
+            onAmplitude?.(0);
+            onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
+            return;
+          }
+          analyser.getByteTimeDomainData(timeData);
+          const rms = computeRmsFromPcm(timeData, true);
+          onAmplitude?.(Math.min(1, rms * 3.4));
+          if (onFrequencyBins) {
+            analyser.getByteFrequencyData(freqData);
+            onFrequencyBins(computeFrequencyBins(freqData, waveformBarCount));
+          }
+          state.rafId = window.requestAnimationFrame(tick);
+        };
+        state.rafId = window.requestAnimationFrame(tick);
+      } catch {
+        disconnectAudioGraph(state);
+      }
+    }
+
+    audio.onended = () => {
+      if (settled) return;
+      settled = true;
+      teardownChunk();
+      resolve();
+    };
     audio.onerror = () => {
-      onAmplitude?.(0);
-      onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
-      reject(new Error('Browser could not decode audio returned by local TTS server.'));
+      if (settled) return;
+      settled = true;
+      teardownChunk();
+      if (state.aborted) {
+        resolve();
+      } else {
+        reject(new Error('Browser could not decode audio returned by local TTS server.'));
+      }
     };
 
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch((err) => {
-        onAmplitude?.(0);
-        reject(err instanceof Error ? err : new Error('Audio playback failed.'));
+        if (settled) return;
+        settled = true;
+        teardownChunk();
+        if (state.aborted) {
+          resolve();
+        } else {
+          reject(err instanceof Error ? err : new Error('Audio playback failed.'));
+        }
       });
     }
   });
@@ -684,6 +738,10 @@ function speakWithBrowserFallback(
   let startedNotified = false;
   const startEnvelope = () => {
     if ((!options.onAmplitude && !options.onFrequencyBins) || typeof window === 'undefined') return;
+    if (state.envelopeTimer !== null) {
+      window.clearInterval(state.envelopeTimer);
+      state.envelopeTimer = null;
+    }
     let phase = 0;
     state.envelopeTimer = window.setInterval(() => {
       if (state.aborted) {
@@ -719,14 +777,18 @@ function speakWithBrowserFallback(
     options.onFrequencyBins?.(Array.from({ length: barCount }, () => 0));
   };
 
+  const notifyStartedOnce = () => {
+    if (startedNotified || state.aborted) return;
+    startedNotified = true;
+    startEnvelope();
+    options.onStart?.('browser', fallbackNotice);
+  };
+
   const ok = speakText(rawText, {
     rate: resolved.ttsSpeed,
     voiceName: resolved.browserVoiceName,
     onStart: () => {
-      if (state.aborted) return;
-      startedNotified = true;
-      startEnvelope();
-      options.onStart?.('browser', fallbackNotice);
+      notifyStartedOnce();
     },
     onEnd: () => {
       stopEnvelope();
@@ -748,8 +810,7 @@ function speakWithBrowserFallback(
 
   if (ok && !startedNotified) {
     // Some headless/desktop browsers delay onstart; surface speaking state immediately.
-    startEnvelope();
-    options.onStart?.('browser', fallbackNotice);
+    notifyStartedOnce();
   }
   return ok;
 }
@@ -774,7 +835,8 @@ export function speakWithLocalVoice(
     aborted: false,
     abortController: new AbortController(),
     audioEl: null,
-    audioCtx: null,
+    sourceNode: null,
+    analyserNode: null,
     rafId: null,
     objectUrls: [],
     envelopeTimer: null,
@@ -806,7 +868,7 @@ export function speakWithLocalVoice(
   void (async () => {
     let notifiedStart = false;
     try {
-      let nextBlobPromise: Promise<Blob> | null = fetchTtsChunkAudioBlob(
+      let nextPrefetch: Promise<PrefetchResult> | null = startTtsChunkPrefetch(
         chunks[0],
         resolved,
         state.abortController.signal
@@ -814,13 +876,17 @@ export function speakWithLocalVoice(
 
       for (let idx = 0; idx < chunks.length; idx++) {
         if (state.aborted) return;
-        const currentBlob = await nextBlobPromise!;
+        const fetched = await nextPrefetch!;
         if (state.aborted) return;
+        if (!fetched.ok) {
+          throw fetched.error;
+        }
+        const currentBlob = fetched.blob;
 
-        // Prefetch next sentence while playing current sentence.
-        nextBlobPromise =
+        // Prefetch next sentence while playing current sentence (settled wrapper prevents unhandled rejections).
+        nextPrefetch =
           idx + 1 < chunks.length
-            ? fetchTtsChunkAudioBlob(chunks[idx + 1], resolved, state.abortController.signal)
+            ? startTtsChunkPrefetch(chunks[idx + 1], resolved, state.abortController.signal)
             : null;
 
         if (!notifiedStart) {

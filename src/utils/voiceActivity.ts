@@ -1,7 +1,7 @@
 import type { ChatMessage } from '../types/harness';
 
 export interface VadConfig {
-  /** RMS threshold (0..1) above which audio is considered speech. */
+  /** Base RMS threshold (0..1) above which audio is considered speech. */
   speechThreshold: number;
   /** Minimum continuous speech duration (ms) before silence can auto-send. */
   minSpeechMs: number;
@@ -9,6 +9,12 @@ export interface VadConfig {
   silenceMs: number;
   /** Hard maximum utterance length (ms) to avoid stuck recordings. */
   maxUtteranceMs: number;
+  /** Enable adaptive ambient noise floor elevation (defaults to true). */
+  adaptiveNoiseFloor?: boolean;
+  /** Hysteresis ratio applied while speech is active to prevent syllable-dip chatter (default 0.72). */
+  hysteresisRatio?: number;
+  /** Minimum vocal-band (300–3400 Hz) energy when frequency data is supplied (default 0.06). */
+  minVocalEnergy?: number;
 }
 
 export interface VadState {
@@ -19,6 +25,10 @@ export interface VadState {
   hasDetectedSpeech: boolean;
   silenceProgress: number;
   peakRms: number;
+  /** Rolling estimate of ambient non-speech RMS noise floor (0..1). */
+  noiseFloor: number;
+  /** Count of quiet/non-speech frames accumulated into noiseFloor. */
+  noiseSamples: number;
 }
 
 export interface VadStepResult {
@@ -34,6 +44,8 @@ export interface BargeInConfig {
   holdMs: number;
   /** Brief dropout grace period (ms) between frames so plosives/syllable gaps don't reset hold. */
   dropoutToleranceMs?: number;
+  /** Optional minimum vocal-band (300–3400 Hz) energy when frequency data is supplied (default 0.05). */
+  minVocalEnergy?: number;
 }
 
 export interface BargeInState {
@@ -95,6 +107,31 @@ export function computeRmsFromPcm(
   const rms = Math.sqrt(sumSq / len);
   if (!Number.isFinite(rms)) return 0;
   return Math.max(0, Math.min(1, rms));
+}
+
+/**
+ * Computes normalized average energy (0..1) within the primary human speech band (~300 Hz–3400 Hz)
+ * from Web Audio getByteFrequencyData magnitudes (0..255), rejecting low-frequency HVAC/desk rumble.
+ */
+export function computeVocalBandEnergy(
+  freqData: ArrayLike<number>,
+  sampleRate = 48_000,
+  fftSize = 256
+): number {
+  const len = freqData.length;
+  if (len === 0 || sampleRate <= 0 || fftSize <= 0) return 0;
+  const binHz = sampleRate / fftSize;
+  const startBin = Math.max(1, Math.floor(300 / binHz));
+  const endBin = Math.min(len - 1, Math.ceil(3400 / binHz));
+  if (endBin < startBin) return 0;
+  let sum = 0;
+  let count = 0;
+  for (let i = startBin; i <= endBin; i += 1) {
+    const v = Math.max(0, Math.min(255, freqData[i])) / 255;
+    sum += v;
+    count += 1;
+  }
+  return count > 0 ? Math.max(0, Math.min(1, sum / count)) : 0;
 }
 
 /**
@@ -172,21 +209,26 @@ export function createVadState(startedAt?: number): VadState {
     hasDetectedSpeech: false,
     silenceProgress: 0,
     peakRms: 0,
+    noiseFloor: 0,
+    noiseSamples: 0,
   };
 }
 
 /**
  * Advances the voice-activity detector by one frame. Pure and deterministic so it can run
  * inside requestAnimationFrame or unit tests with exact millisecond timestamps.
+ * Supports adaptive ambient noise floor calibration, start/stop hysteresis, and optional vocal-band gating.
  */
 export function stepVadState(
   prev: VadState,
-  sample: { rms: number; nowMs: number },
+  sample: { rms: number; nowMs: number; vocalEnergy?: number },
   config: VadConfig
 ): VadStepResult {
-  const { rms, nowMs } = sample;
+  const { rms, nowMs, vocalEnergy } = sample;
   const startedAt = prev.startedAt ?? nowMs;
   const peakRms = Math.max(prev.peakRms, rms);
+  const prevFloor = Number.isFinite(prev.noiseFloor) ? prev.noiseFloor : 0;
+  const prevSamples = Number.isFinite(prev.noiseSamples) ? prev.noiseSamples : 0;
 
   if (nowMs - startedAt >= config.maxUtteranceMs) {
     return {
@@ -194,6 +236,8 @@ export function stepVadState(
         ...prev,
         startedAt,
         peakRms,
+        noiseFloor: prevFloor,
+        noiseSamples: prevSamples,
         isSpeechActive: false,
         silenceProgress: 1,
       },
@@ -202,7 +246,28 @@ export function stepVadState(
     };
   }
 
-  const aboveThreshold = rms >= config.speechThreshold;
+  const adaptive = config.adaptiveNoiseFloor !== false;
+  const hysteresisRatio = Math.max(0.4, Math.min(0.98, config.hysteresisRatio ?? 0.72));
+  const minVocalEnergy = config.minVocalEnergy ?? 0.06;
+
+  // Raise start threshold above ambient room hum once enough background frames have been observed.
+  const maxAdaptiveThreshold = Math.min(0.45, Math.max(config.speechThreshold * 3.5, 0.16));
+  const adaptiveThreshold =
+    adaptive && prevSamples >= 6
+      ? Math.min(maxAdaptiveThreshold, Math.max(config.speechThreshold, prevFloor * 2.1 + 0.008))
+      : config.speechThreshold;
+
+  const activeThreshold = prev.isSpeechActive
+    ? adaptiveThreshold * hysteresisRatio
+    : adaptiveThreshold;
+
+  const vocalPasses =
+    vocalEnergy === undefined ||
+    vocalEnergy >= (prev.isSpeechActive ? minVocalEnergy * 0.7 : minVocalEnergy) ||
+    rms >= adaptiveThreshold * 1.8;
+
+  const aboveThreshold = rms >= activeThreshold && vocalPasses;
+
   if (aboveThreshold) {
     const speechStartedAt = prev.speechStartedAt ?? nowMs;
     const becameActive = !prev.hasDetectedSpeech;
@@ -215,11 +280,28 @@ export function stepVadState(
         hasDetectedSpeech: true,
         silenceProgress: 0,
         peakRms,
+        noiseFloor: prevFloor,
+        noiseSamples: prevSamples,
       },
       action: becameActive ? 'speech_started' : 'none',
       silenceRemainingMs: config.silenceMs,
     };
   }
+
+  // Non-speech frame: update rolling ambient noise floor only for genuine background frames
+  // (never let high-RMS impulsive transients like desk thumps that failed vocal gating inflate the noise floor).
+  const isAmbientFrame = rms < activeThreshold;
+  const nextSamples = isAmbientFrame ? prevSamples + 1 : prevSamples;
+  const alpha = !isAmbientFrame
+    ? 0
+    : prevSamples === 0
+    ? 1
+    : prevSamples < 6
+    ? 0.28
+    : rms < prevFloor
+    ? 0.15
+    : 0.05;
+  const nextFloor = alpha > 0 ? prevFloor + (rms - prevFloor) * alpha : prevFloor;
 
   // Below threshold
   if (!prev.hasDetectedSpeech || prev.speechStartedAt === null || prev.lastSpeechAt === null) {
@@ -228,6 +310,8 @@ export function stepVadState(
         ...prev,
         startedAt,
         peakRms,
+        noiseFloor: nextFloor,
+        noiseSamples: nextSamples,
         isSpeechActive: false,
         silenceProgress: 0,
       },
@@ -251,6 +335,8 @@ export function stepVadState(
           hasDetectedSpeech: false,
           silenceProgress: 0,
           peakRms,
+          noiseFloor: nextFloor,
+          noiseSamples: nextSamples,
         },
         action: 'none',
         silenceRemainingMs: config.silenceMs,
@@ -261,6 +347,8 @@ export function stepVadState(
         ...prev,
         startedAt,
         peakRms,
+        noiseFloor: nextFloor,
+        noiseSamples: nextSamples,
         isSpeechActive: false,
         silenceProgress: 0,
       },
@@ -278,6 +366,8 @@ export function stepVadState(
         ...prev,
         startedAt,
         peakRms,
+        noiseFloor: nextFloor,
+        noiseSamples: nextSamples,
         isSpeechActive: false,
         silenceProgress: 1,
       },
@@ -291,6 +381,8 @@ export function stepVadState(
       ...prev,
       startedAt,
       peakRms,
+      noiseFloor: nextFloor,
+      noiseSamples: nextSamples,
       isSpeechActive: false,
       silenceProgress,
     },
@@ -309,22 +401,27 @@ export function createBargeInState(): BargeInState {
 
 /**
  * Evaluates microphone energy while assistant TTS is playing to decide if the user is
- * genuinely speaking to interrupt (barge-in), filtering out brief pops or single-frame spikes.
+ * genuinely speaking to interrupt (barge-in), filtering out brief pops or low-frequency bumps.
  */
 export function stepBargeInState(
   prev: BargeInState,
-  sample: { rms: number; nowMs: number },
+  sample: { rms: number; nowMs: number; vocalEnergy?: number },
   config: BargeInConfig
 ): BargeInStepResult {
   if (prev.triggered) {
     return { state: prev, triggered: true, progress: 1 };
   }
 
-  const { rms, nowMs } = sample;
+  const { rms, nowMs, vocalEnergy } = sample;
   const dropoutToleranceMs = config.dropoutToleranceMs ?? 90;
   const holdMs = Math.max(80, config.holdMs);
+  const minVocalEnergy = config.minVocalEnergy ?? 0.05;
+  const vocalPasses =
+    vocalEnergy === undefined ||
+    vocalEnergy >= minVocalEnergy ||
+    rms >= config.threshold * 1.9;
 
-  if (rms >= config.threshold) {
+  if (rms >= config.threshold && vocalPasses) {
     const voiceDetectedSince = prev.voiceDetectedSince ?? nowMs;
     const elapsed = Math.max(0, nowMs - voiceDetectedSince);
     const progress = Math.max(0, Math.min(1, elapsed / holdMs));

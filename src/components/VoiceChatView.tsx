@@ -23,12 +23,14 @@ import {
   speakWithLocalVoice,
   stopLocalVoicePlayback,
   transcribeWithLocalStt,
+  unlockLocalVoiceAudioContext,
 } from '../utils/localVoice';
 import { stripMarkdownForSpeech } from '../utils/speechSynthesis';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import {
   computeFrequencyBins,
   computeRmsFromPcm,
+  computeVocalBandEnergy,
   createBargeInState,
   createVadState,
   sensitivityToVadThreshold,
@@ -78,6 +80,10 @@ export interface VoiceChatViewProps {
   messages: ChatMessage[];
   /** True when the current voice conversation is persisted in Foundry's chat history sidebar. */
   isSavedInHistory: boolean;
+  /** Disables window-level Space/Escape shortcuts while a modal or command palette is open. */
+  shortcutsDisabled?: boolean;
+  /** Optional interactive overlay (routing choice, clarification, tool approval) rendered above the voice dock. */
+  pendingInteractionOverlay?: React.ReactNode;
   voiceSettings?: Partial<VoiceSettings>;
   onUpdateVoiceSettings: (patch: Partial<VoiceSettings>) => void;
   onOpenVoiceSettings: () => void;
@@ -133,12 +139,137 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
+function isLikelyMobileOrTouchDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return coarse || uaMobile;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+}
+
+interface VoiceTranscriptMessageProps {
+  msg: ChatMessage;
+  activeModel: string;
+  isStreaming: boolean;
+  isReplayingThis: boolean;
+  onReplay: (msg: ChatMessage) => void;
+}
+
+const VoiceTranscriptMessage = React.memo<VoiceTranscriptMessageProps>(
+  ({ msg, activeModel, isStreaming, isReplayingThis, onReplay }) => {
+    const isUser = msg.role === 'user';
+    const displayText = useMemo(
+      () => (isUser ? msg.content.trim() : extractSpokenProse(msg.content)),
+      [isUser, msg.content]
+    );
+
+    if (isUser) {
+      return (
+        <div className="flex justify-end">
+          <div className="max-w-[82%] rounded-2xl px-4 py-2.5 bg-zinc-200/75 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words">
+            {displayText}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-1.5 group">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+            {msg.model || activeModel}
+          </span>
+          {displayText && (
+            <button
+              type="button"
+              onClick={() => onReplay(msg)}
+              aria-label={isReplayingThis ? 'Stop audio' : 'Play reply aloud'}
+              title={isReplayingThis ? 'Stop audio' : 'Play reply aloud'}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 ${
+                isReplayingThis
+                  ? 'text-zinc-900 dark:text-white bg-zinc-200/70 dark:bg-white/[0.1]'
+                  : 'text-zinc-400 dark:text-zinc-500 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
+              }`}
+            >
+              {isReplayingThis ? (
+                <VolumeX className="w-3.5 h-3.5" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+        </div>
+        <p className="text-[14.5px] leading-[1.7] text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap break-words">
+          {displayText || (isStreaming ? 'Thinking…' : '')}
+        </p>
+      </div>
+    );
+  }
+);
+VoiceTranscriptMessage.displayName = 'VoiceTranscriptMessage';
+
+function computeBarHeightPx(
+  index: number,
+  count: number,
+  maxHeightPx: number,
+  compact: boolean,
+  phase: VoiceChatPhase,
+  sampled: readonly number[],
+  hasLiveSpectrum: boolean,
+  amplitude: number,
+  waveTick: number,
+  reducedMotion: boolean
+): number {
+  const centerDist = Math.abs(index - (count - 1) / 2) / Math.max(1, (count - 1) / 2);
+  const envelope = Math.max(0.22, 1 - centerDist * 0.72);
+  const minPx = compact ? 4 : 5;
+
+  if (phase === 'idle' || reducedMotion) {
+    if (phase === 'listening' || phase === 'speaking') {
+      const staticBoost = hasLiveSpectrum ? (sampled[index] ?? 0) * 0.45 : Math.max(0.2, amplitude) * 0.35;
+      return Math.max(minPx, Math.round(maxHeightPx * (0.18 + envelope * (0.28 + staticBoost))));
+    }
+    return Math.round(maxHeightPx * (0.16 + envelope * 0.24));
+  }
+
+  if (phase === 'listening' || phase === 'speaking') {
+    if (hasLiveSpectrum) {
+      const binLevel = sampled[index] ?? 0;
+      const ratio = Math.min(0.98, 0.14 + binLevel * 0.84);
+      return Math.max(minPx, Math.round(maxHeightPx * ratio));
+    }
+    const wave =
+      0.5 +
+      0.5 *
+        Math.sin((waveTick * 0.38 + index * 0.55) * (phase === 'speaking' ? 1.1 : 0.95));
+    const energy = Math.max(0.2, amplitude);
+    const ratio = Math.min(
+      0.98,
+      0.18 + envelope * (0.24 + energy * 0.6) * (0.4 + 0.6 * wave)
+    );
+    return Math.max(minPx, Math.round(maxHeightPx * ratio));
+  }
+
+  if (phase === 'thinking' || phase === 'transcribing') {
+    const wave = 0.5 + 0.5 * Math.sin(waveTick * 0.28 + index * 0.42);
+    return Math.max(minPx, Math.round(maxHeightPx * (0.14 + envelope * 0.34 * wave)));
+  }
+
+  return Math.round(maxHeightPx * (0.16 + envelope * 0.24));
+}
+
 export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   activeModel,
   demoMode,
   isStreaming,
   messages,
   isSavedInHistory,
+  shortcutsDisabled = false,
+  pendingInteractionOverlay,
   voiceSettings,
   onUpdateVoiceSettings,
   onOpenVoiceSettings,
@@ -159,6 +290,8 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   );
 
   const [phase, setPhase] = useState<VoiceChatPhase>('idle');
+  const [speakingAudioStarted, setSpeakingAudioStarted] = useState(false);
+  const [activeTtsEngine, setActiveTtsEngine] = useState<'local' | 'browser' | null>(null);
   const [outputMuted, setOutputMuted] = useState(false);
   const [stageOnlyMode, setStageOnlyMode] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
@@ -166,25 +299,41 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [textDraft, setTextDraft] = useState('');
-  const [amplitude, setAmplitude] = useState(0);
-  const [waveformBars, setWaveformBars] = useState<number[]>(() => zeroBars(STAGE_BAR_COUNT));
-  const [waveTick, setWaveTick] = useState(0);
   const [replayingMsgId, setReplayingMsgId] = useState<string | null>(null);
   const [vadSpeechActive, setVadSpeechActive] = useState(false);
-  const [vadSilenceProgress, setVadSilenceProgress] = useState(0);
+  const [vadPauseLabelActive, setVadPauseLabelActive] = useState(false);
+  const [vadBarVisible, setVadBarVisible] = useState(false);
   const [bargeInArmed, setBargeInArmed] = useState(false);
-  const [bargeInProgress, setBargeInProgress] = useState(0);
+  const [bargeInBarVisible, setBargeInBarVisible] = useState(false);
   const [justSavedFeedback, setJustSavedFeedback] = useState(false);
 
   const phaseRef = useRef<VoiceChatPhase>(phase);
   phaseRef.current = phase;
+  const speakingAudioStartedRef = useRef(speakingAudioStarted);
+  speakingAudioStartedRef.current = speakingAudioStarted;
+  const activeTtsEngineRef = useRef<'local' | 'browser' | null>(activeTtsEngine);
+  activeTtsEngineRef.current = activeTtsEngine;
   const mountedRef = useRef(true);
   const outputMutedRef = useRef(outputMuted);
   outputMutedRef.current = outputMuted;
   const voiceConfigRef = useRef(voiceConfig);
   voiceConfigRef.current = voiceConfig;
-  const waveformBarsRef = useRef<number[]>(waveformBars);
-  waveformBarsRef.current = waveformBars;
+  const turnTokenRef = useRef(0);
+
+  // High-frequency acoustic meter values kept in refs and painted directly to DOM bars
+  // to avoid 60 fps full-component React re-renders.
+  const waveformBarsRef = useRef<number[]>(zeroBars(STAGE_BAR_COUNT));
+  const amplitudeRef = useRef<number>(0);
+  const hasLiveSpectrumRef = useRef<boolean>(false);
+  const waveTickRef = useRef<number>(0);
+  const vadSilenceProgressRef = useRef<number>(0);
+  const bargeInProgressRef = useRef<number>(0);
+
+  const stageBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const compactBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const miniBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const vadBarFillRef = useRef<HTMLDivElement | null>(null);
+  const bargeInBarFillRef = useRef<HTMLDivElement | null>(null);
 
   const styleMenuRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -207,18 +356,90 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   const finalTranscriptRef = useRef('');
   const sttAbortRef = useRef<AbortController | null>(null);
 
-  const pushWaveformBins = useCallback((nextBins: number[]) => {
-    const smoothed = smoothWaveformBars(waveformBarsRef.current, nextBins, 0.58, 0.25);
-    waveformBarsRef.current = smoothed;
-    setWaveformBars(smoothed);
+  const paintWaveformsToDom = useCallback(() => {
+    const currPhase = phaseRef.current;
+    const bins = waveformBarsRef.current;
+    const hasLive = hasLiveSpectrumRef.current;
+    const amp = amplitudeRef.current;
+    const tick = waveTickRef.current;
+    const reduced = prefersReducedMotion();
+
+    const stageSampled = downsampleBars(bins, STAGE_BAR_COUNT);
+    for (let i = 0; i < STAGE_BAR_COUNT; i += 1) {
+      const el = stageBarRefs.current[i];
+      if (!el) continue;
+      const h = computeBarHeightPx(i, STAGE_BAR_COUNT, 46, false, currPhase, stageSampled, hasLive, amp, tick, reduced);
+      el.style.height = `${h}px`;
+    }
+
+    const compactSampled = downsampleBars(bins, COMPACT_BAR_COUNT);
+    for (let i = 0; i < COMPACT_BAR_COUNT; i += 1) {
+      const el = compactBarRefs.current[i];
+      if (!el) continue;
+      const h = computeBarHeightPx(i, COMPACT_BAR_COUNT, 26, true, currPhase, compactSampled, hasLive, amp, tick, reduced);
+      el.style.height = `${h}px`;
+    }
+
+    const miniSampled = downsampleBars(bins, MINI_BAR_COUNT);
+    for (let i = 0; i < MINI_BAR_COUNT; i += 1) {
+      const el = miniBarRefs.current[i];
+      if (!el) continue;
+      const level =
+        currPhase === 'listening'
+          ? Math.max(
+              3,
+              Math.round(
+                3 +
+                  (hasLive
+                    ? (miniSampled[i] ?? 0) * 11
+                    : Math.max(0.25, amp) *
+                      10 *
+                      (reduced ? 0.65 : 0.45 + 0.55 * Math.sin(tick * 0.5 + i * 1.1)))
+              )
+            )
+          : 3;
+      el.style.height = `${level}px`;
+    }
   }, []);
 
-  const resetWaveform = useCallback(() => {
-    const zeros = zeroBars(STAGE_BAR_COUNT);
-    waveformBarsRef.current = zeros;
-    setWaveformBars(zeros);
-    setAmplitude(0);
+  const setVadProgressImperative = useCallback((progress: number) => {
+    const clamped = Math.max(0, Math.min(1, progress));
+    vadSilenceProgressRef.current = clamped;
+    if (vadBarFillRef.current) {
+      vadBarFillRef.current.style.width = `${Math.round(clamped * 100)}%`;
+    }
+    const nextVisible = clamped > 0.04;
+    const nextPauseLabel = clamped > 0.12;
+    setVadBarVisible((prev) => (prev === nextVisible ? prev : nextVisible));
+    setVadPauseLabelActive((prev) => (prev === nextPauseLabel ? prev : nextPauseLabel));
   }, []);
+
+  const setBargeInProgressImperative = useCallback((progress: number) => {
+    const clamped = Math.max(0, Math.min(1, progress));
+    bargeInProgressRef.current = clamped;
+    if (bargeInBarFillRef.current) {
+      bargeInBarFillRef.current.style.width = `${Math.round(clamped * 100)}%`;
+    }
+    const nextVisible = clamped > 0.08;
+    setBargeInBarVisible((prev) => (prev === nextVisible ? prev : nextVisible));
+  }, []);
+
+  const pushWaveformBins = useCallback(
+    (nextBins: number[]) => {
+      const smoothed = smoothWaveformBars(waveformBarsRef.current, nextBins, 0.58, 0.25);
+      waveformBarsRef.current = smoothed;
+      hasLiveSpectrumRef.current = smoothed.some((v) => v > 0.01);
+      paintWaveformsToDom();
+    },
+    [paintWaveformsToDom]
+  );
+
+  const resetWaveform = useCallback(() => {
+    waveformBarsRef.current = zeroBars(STAGE_BAR_COUNT);
+    amplitudeRef.current = 0;
+    hasLiveSpectrumRef.current = false;
+    paintWaveformsToDom();
+  }, [paintWaveformsToDom]);
 
   const stopBargeInMonitor = useCallback(() => {
     if (bargeInRafRef.current !== null) {
@@ -245,8 +466,8 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     }
     bargeInStateRef.current = createBargeInState();
     setBargeInArmed(false);
-    setBargeInProgress(0);
-  }, []);
+    setBargeInProgressImperative(0);
+  }, [setBargeInProgressImperative]);
 
   const clearBrowserVadTimer = useCallback(() => {
     if (browserVadIntervalRef.current !== null) {
@@ -256,56 +477,69 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     browserLastSpeechAtRef.current = 0;
   }, []);
 
-  const stopMicHardware = useCallback(() => {
-    clearBrowserVadTimer();
-    if (micRafRef.current !== null) {
-      window.cancelAnimationFrame(micRafRef.current);
-      micRafRef.current = null;
-    }
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onresult = null;
-        recognitionRef.current.onerror = null;
-        recognitionRef.current.onend = null;
-        recognitionRef.current.abort();
-      } catch {
-        // ignore
+  const stopMicHardware = useCallback(
+    (options?: { cancel?: boolean }) => {
+      const shouldCancel = options?.cancel !== false;
+      clearBrowserVadTimer();
+      if (micRafRef.current !== null) {
+        window.cancelAnimationFrame(micRafRef.current);
+        micRafRef.current = null;
       }
-      recognitionRef.current = null;
-    }
-    if (mediaRecorderRef.current) {
-      try {
-        if (mediaRecorderRef.current.state !== 'inactive') {
-          mediaRecorderRef.current.stop();
-        }
-      } catch {
-        // ignore
-      }
-      mediaRecorderRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
+      if (recognitionRef.current) {
         try {
-          track.stop();
+          recognitionRef.current.onresult = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.onend = null;
+          recognitionRef.current.abort();
         } catch {
           // ignore
         }
+        recognitionRef.current = null;
       }
-      mediaStreamRef.current = null;
-    }
-    if (micAudioCtxRef.current) {
-      try {
-        void micAudioCtxRef.current.close();
-      } catch {
-        // ignore
+      if (mediaRecorderRef.current) {
+        const recorder = mediaRecorderRef.current;
+        mediaRecorderRef.current = null;
+        if (shouldCancel) {
+          recorder.ondataavailable = null;
+          recorder.onstop = null;
+          recorder.onerror = null;
+          recordedChunksRef.current = [];
+        }
+        try {
+          if (recorder.state !== 'inactive') {
+            recorder.stop();
+          }
+        } catch {
+          // ignore
+        }
+      } else if (shouldCancel) {
+        recordedChunksRef.current = [];
       }
-      micAudioCtxRef.current = null;
-    }
-    vadStateRef.current = createVadState();
-    setVadSpeechActive(false);
-    setVadSilenceProgress(0);
-    resetWaveform();
-  }, [clearBrowserVadTimer, resetWaveform]);
+      if (mediaStreamRef.current) {
+        for (const track of mediaStreamRef.current.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+        mediaStreamRef.current = null;
+      }
+      if (micAudioCtxRef.current) {
+        try {
+          void micAudioCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+        micAudioCtxRef.current = null;
+      }
+      vadStateRef.current = createVadState();
+      setVadSpeechActive(false);
+      setVadProgressImperative(0);
+      resetWaveform();
+    },
+    [clearBrowserVadTimer, resetWaveform, setVadProgressImperative]
+  );
 
   const clearTimers = useCallback(() => {
     if (autoListenTimerRef.current !== null) {
@@ -323,13 +557,19 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   }, []);
 
   const stopAllVoiceActivity = useCallback(() => {
+    turnTokenRef.current += 1;
     clearTimers();
     stopBargeInMonitor();
-    stopMicHardware();
+    stopMicHardware({ cancel: true });
     stopLocalVoicePlayback();
     setReplayingMsgId(null);
     setInterimTranscript('');
+    setSpeakingAudioStarted(false);
+    speakingAudioStartedRef.current = false;
+    setActiveTtsEngine(null);
+    activeTtsEngineRef.current = null;
     resetWaveform();
+    phaseRef.current = 'idle';
     setPhase('idle');
   }, [clearTimers, resetWaveform, stopBargeInMonitor, stopMicHardware]);
 
@@ -359,14 +599,32 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [styleMenuOpen]);
 
-  // Smooth wave tick while thinking/transcribing or when fallback wave animates
+  // Repaint DOM bars on phase/view transitions; only run fallback timer when no live FFT spectrum & motion allowed
   useEffect(() => {
-    if (phase === 'idle') return;
+    paintWaveformsToDom();
+    if (phase === 'idle' || prefersReducedMotion()) return;
     const interval = window.setInterval(() => {
-      setWaveTick((t) => (t + 1) % 360);
+      if (hasLiveSpectrumRef.current && (phaseRef.current === 'listening' || phaseRef.current === 'speaking')) {
+        return;
+      }
+      waveTickRef.current = (waveTickRef.current + 1) % 360;
+      paintWaveformsToDom();
     }, 70);
     return () => window.clearInterval(interval);
-  }, [phase]);
+  }, [phase, stageOnlyMode, messages.length, paintWaveformsToDom]);
+
+  // Sync progress bar DOM width whenever the bar mounts
+  useEffect(() => {
+    if (vadBarVisible && vadBarFillRef.current) {
+      vadBarFillRef.current.style.width = `${Math.round(vadSilenceProgressRef.current * 100)}%`;
+    }
+  }, [vadBarVisible]);
+
+  useEffect(() => {
+    if (bargeInBarVisible && bargeInBarFillRef.current) {
+      bargeInBarFillRef.current.style.width = `${Math.round(bargeInProgressRef.current * 100)}%`;
+    }
+  }, [bargeInBarVisible]);
 
   // Keep transcript scrolled to bottom as messages stream
   const lastMsgLength = messages[messages.length - 1]?.content?.length || 0;
@@ -379,21 +637,29 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
   const triggerBargeIn = useCallback(() => {
     if (!mountedRef.current) return;
+    unlockLocalVoiceAudioContext();
+    turnTokenRef.current += 1;
     clearTimers();
     stopBargeInMonitor();
     stopLocalVoicePlayback();
     setReplayingMsgId(null);
+    setSpeakingAudioStarted(false);
+    speakingAudioStartedRef.current = false;
+    setActiveTtsEngine(null);
+    activeTtsEngineRef.current = null;
     resetWaveform();
     setNotice('Interrupted — listening…');
     startListeningRef.current();
   }, [clearTimers, resetWaveform, stopBargeInMonitor]);
 
-  // Real-time echo-cancelled microphone barge-in monitor while assistant is speaking
+  // Real-time echo-cancelled microphone barge-in monitor while local neural TTS audio is actively playing
   const startBargeInMonitor = useCallback(async () => {
     stopBargeInMonitor();
     if (
       !mountedRef.current ||
       phaseRef.current !== 'speaking' ||
+      !speakingAudioStartedRef.current ||
+      activeTtsEngineRef.current !== 'local' ||
       !voiceConfigRef.current.voiceChatBargeIn ||
       outputMutedRef.current
     ) {
@@ -415,7 +681,13 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           autoGainControl: true,
         },
       });
-      if (!mountedRef.current || phaseRef.current !== 'speaking' || !voiceConfigRef.current.voiceChatBargeIn) {
+      if (
+        !mountedRef.current ||
+        phaseRef.current !== 'speaking' ||
+        !speakingAudioStartedRef.current ||
+        activeTtsEngineRef.current !== 'local' ||
+        !voiceConfigRef.current.voiceChatBargeIn
+      ) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -423,37 +695,49 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       bargeInStreamRef.current = stream;
       const ctx = new AudioCtx();
       bargeInAudioCtxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      if (!mountedRef.current || bargeInAudioCtxRef.current !== ctx) {
+        return;
+      }
+
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       source.connect(analyser);
       const timeData = new Uint8Array(analyser.frequencyBinCount);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
 
       bargeInStateRef.current = createBargeInState();
       setBargeInArmed(true);
-      setBargeInProgress(0);
+      setBargeInProgressImperative(0);
 
       const monitor = () => {
         if (
           !mountedRef.current ||
           phaseRef.current !== 'speaking' ||
+          !speakingAudioStartedRef.current ||
+          activeTtsEngineRef.current !== 'local' ||
           !voiceConfigRef.current.voiceChatBargeIn
         ) {
           stopBargeInMonitor();
           return;
         }
         analyser.getByteTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
         const rms = computeRmsFromPcm(timeData, true);
+        const vocalEnergy = computeVocalBandEnergy(freqData, ctx.sampleRate, analyser.fftSize);
         const { bargeInThreshold } = sensitivityToVadThreshold(
           voiceConfigRef.current.voiceChatVadSensitivity
         );
         const step = stepBargeInState(
           bargeInStateRef.current,
-          { rms, nowMs: Date.now() },
+          { rms, nowMs: Date.now(), vocalEnergy },
           { threshold: bargeInThreshold, holdMs: 220, dropoutToleranceMs: 90 }
         );
         bargeInStateRef.current = step.state;
-        setBargeInProgress(step.progress);
+        setBargeInProgressImperative(step.progress);
 
         if (step.triggered) {
           triggerBargeIn();
@@ -468,33 +752,54 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       // Silently skip automatic mic barge-in if permission is not granted (manual Space/Click still works)
       stopBargeInMonitor();
     }
-  }, [stopBargeInMonitor, triggerBargeIn]);
+  }, [setBargeInProgressImperative, stopBargeInMonitor, triggerBargeIn]);
 
-  // Stop barge-in monitor immediately if user toggles it off mid-speech
+  // Only arm open-mic barge-in once local neural TTS audio is actually playing (not during synthesis
+  // and not for Browser SpeechSynthesis which bypasses WebRTC AEC and self-interrupts on speakers).
   useEffect(() => {
-    if (phase === 'speaking' && voiceConfig.voiceChatBargeIn && !outputMuted) {
+    if (
+      phase === 'speaking' &&
+      speakingAudioStarted &&
+      activeTtsEngine === 'local' &&
+      voiceConfig.voiceChatBargeIn &&
+      !outputMuted
+    ) {
       void startBargeInMonitor();
     } else {
       stopBargeInMonitor();
     }
-  }, [phase, voiceConfig.voiceChatBargeIn, outputMuted, startBargeInMonitor, stopBargeInMonitor]);
+  }, [
+    phase,
+    speakingAudioStarted,
+    activeTtsEngine,
+    voiceConfig.voiceChatBargeIn,
+    outputMuted,
+    startBargeInMonitor,
+    stopBargeInMonitor,
+  ]);
 
   const speakAssistantReply = useCallback(
     (replyText: string, messageId?: string) => {
       if (outputMutedRef.current) {
+        phaseRef.current = 'idle';
         setPhase('idle');
         setReplayingMsgId(null);
         return;
       }
       const spoken = extractSpokenProse(replyText);
       if (!spoken || !mountedRef.current) {
+        phaseRef.current = 'idle';
         setPhase('idle');
         setReplayingMsgId(null);
         return;
       }
 
-      setPhase('speaking');
+      setSpeakingAudioStarted(false);
+      speakingAudioStartedRef.current = false;
+      setActiveTtsEngine(null);
+      activeTtsEngineRef.current = null;
       phaseRef.current = 'speaking';
+      setPhase('speaking');
       setReplayingMsgId(messageId || null);
       setErrorMsg(null);
 
@@ -502,15 +807,22 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         voiceSettings: voiceConfigRef.current,
         demoMode,
         waveformBarCount: STAGE_BAR_COUNT,
-        onStart: (_engine, fallbackNotice) => {
+        onStart: (engine, fallbackNotice) => {
           if (!mountedRef.current) return;
+          activeTtsEngineRef.current = engine;
+          setActiveTtsEngine(engine);
+          speakingAudioStartedRef.current = true;
+          setSpeakingAudioStarted(true);
           if (fallbackNotice) {
             setNotice(fallbackNotice);
           }
         },
         onAmplitude: (level) => {
           if (mountedRef.current && phaseRef.current === 'speaking') {
-            setAmplitude(level);
+            amplitudeRef.current = level;
+            if (!hasLiveSpectrumRef.current) {
+              paintWaveformsToDom();
+            }
           }
         },
         onFrequencyBins: (bins) => {
@@ -523,6 +835,11 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           stopBargeInMonitor();
           resetWaveform();
           setReplayingMsgId(null);
+          setSpeakingAudioStarted(false);
+          speakingAudioStartedRef.current = false;
+          setActiveTtsEngine(null);
+          activeTtsEngineRef.current = null;
+          phaseRef.current = 'idle';
           setPhase('idle');
           if (!messageId && voiceConfigRef.current.voiceChatAutoListen) {
             autoListenTimerRef.current = window.setTimeout(() => {
@@ -537,6 +854,11 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           stopBargeInMonitor();
           resetWaveform();
           setReplayingMsgId(null);
+          setSpeakingAudioStarted(false);
+          speakingAudioStartedRef.current = false;
+          setActiveTtsEngine(null);
+          activeTtsEngineRef.current = null;
+          phaseRef.current = 'idle';
           setPhase('idle');
           setErrorMsg(err);
         },
@@ -546,43 +868,57 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         stopBargeInMonitor();
         resetWaveform();
         setReplayingMsgId(null);
+        setSpeakingAudioStarted(false);
+        speakingAudioStartedRef.current = false;
+        setActiveTtsEngine(null);
+        activeTtsEngineRef.current = null;
+        phaseRef.current = 'idle';
         setPhase('idle');
         setNotice(
           'Reply synced. Connect a local Ollama / TTS voice server to hear audio playback.'
         );
       }
     },
-    [demoMode, pushWaveformBins, resetWaveform, stopBargeInMonitor]
+    [demoMode, paintWaveformsToDom, pushWaveformBins, resetWaveform, stopBargeInMonitor]
   );
 
   const submitVoiceUtterance = useCallback(
     async (rawUtterance: string) => {
       const trimmed = rawUtterance.trim();
       if (!trimmed || !mountedRef.current) {
+        phaseRef.current = 'idle';
         setPhase('idle');
         return;
       }
 
+      const myTurnToken = ++turnTokenRef.current;
       clearTimers();
       stopBargeInMonitor();
-      stopMicHardware();
+      stopMicHardware({ cancel: true });
       stopLocalVoicePlayback();
       setReplayingMsgId(null);
+      setSpeakingAudioStarted(false);
+      speakingAudioStartedRef.current = false;
+      setActiveTtsEngine(null);
+      activeTtsEngineRef.current = null;
       setInterimTranscript('');
       setErrorMsg(null);
       setNotice(null);
+      phaseRef.current = 'thinking';
       setPhase('thinking');
 
       try {
         const result = await onSendVoiceTurn(trimmed);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || turnTokenRef.current !== myTurnToken) return;
         if (result && result.text.trim()) {
           speakAssistantReply(result.text);
         } else {
+          phaseRef.current = 'idle';
           setPhase('idle');
         }
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || turnTokenRef.current !== myTurnToken) return;
+        phaseRef.current = 'idle';
         setPhase('idle');
         setErrorMsg(err instanceof Error ? err.message : 'Voice turn failed');
       }
@@ -600,6 +936,9 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
       const audioCtx = new AudioCtx();
       micAudioCtxRef.current = audioCtx;
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => {});
+      }
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
@@ -610,7 +949,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       const freqData = new Uint8Array(analyser.frequencyBinCount);
       vadStateRef.current = createVadState(Date.now());
       setVadSpeechActive(false);
-      setVadSilenceProgress(0);
+      setVadProgressImperative(0);
 
       const monitor = () => {
         if (!mountedRef.current || phaseRef.current !== 'listening') return;
@@ -618,8 +957,8 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         analyser.getByteTimeDomainData(timeData);
         analyser.getByteFrequencyData(freqData);
         const rms = computeRmsFromPcm(timeData, true);
-        const normalized = Math.min(1, rms * 4.5);
-        setAmplitude(normalized);
+        const vocalEnergy = computeVocalBandEnergy(freqData, audioCtx.sampleRate, analyser.fftSize);
+        amplitudeRef.current = Math.min(1, rms * 4.5);
         pushWaveformBins(computeFrequencyBins(freqData, STAGE_BAR_COUNT));
 
         const { speechThreshold } = sensitivityToVadThreshold(
@@ -629,7 +968,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         if (driveLocalVad) {
           const step = stepVadState(
             vadStateRef.current,
-            { rms, nowMs: Date.now() },
+            { rms, nowMs: Date.now(), vocalEnergy },
             {
               speechThreshold,
               minSpeechMs: 320,
@@ -638,8 +977,10 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
             }
           );
           vadStateRef.current = step.state;
-          setVadSpeechActive(step.state.isSpeechActive);
-          setVadSilenceProgress(
+          setVadSpeechActive((prev) =>
+            prev === step.state.isSpeechActive ? prev : step.state.isSpeechActive
+          );
+          setVadProgressImperative(
             voiceConfigRef.current.voiceChatVadAutoSend ? step.state.silenceProgress : 0
           );
 
@@ -653,7 +994,8 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
             }
           }
         } else {
-          setVadSpeechActive(rms >= speechThreshold);
+          const active = rms >= speechThreshold && vocalEnergy >= 0.05;
+          setVadSpeechActive((prev) => (prev === active ? prev : active));
         }
 
         micRafRef.current = window.requestAnimationFrame(monitor);
@@ -661,12 +1003,13 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
       micRafRef.current = window.requestAnimationFrame(monitor);
     },
-    [pushWaveformBins]
+    [pushWaveformBins, setVadProgressImperative]
   );
 
   const startLocalWhisperListening = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setErrorMsg('Microphone capture is unavailable here. Type below to talk with the voice model.');
+      phaseRef.current = 'idle';
       setPhase('idle');
       return;
     }
@@ -674,10 +1017,12 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       setErrorMsg(
         'MediaRecorder is unavailable. Switch Speech Input to Browser Web Speech in Voice Settings or type below.'
       );
+      phaseRef.current = 'idle';
       setPhase('idle');
       return;
     }
 
+    const listenToken = ++turnTokenRef.current;
     setErrorMsg(null);
     setInterimTranscript('');
     recordedChunksRef.current = [];
@@ -690,7 +1035,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           autoGainControl: true,
         },
       });
-      if (!mountedRef.current) {
+      if (!mountedRef.current || turnTokenRef.current !== listenToken) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -717,19 +1062,22 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       recorder.onstop = async () => {
         const chunks = [...recordedChunksRef.current];
         recordedChunksRef.current = [];
-        stopMicHardware();
+        stopMicHardware({ cancel: false });
 
-        if (!mountedRef.current || chunks.length === 0) {
+        if (!mountedRef.current || turnTokenRef.current !== listenToken || chunks.length === 0) {
+          phaseRef.current = 'idle';
           setPhase('idle');
           return;
         }
 
         const audioBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (audioBlob.size < 400) {
+          phaseRef.current = 'idle';
           setPhase('idle');
           return;
         }
 
+        phaseRef.current = 'transcribing';
         setPhase('transcribing');
         const controller = new AbortController();
         sttAbortRef.current = controller;
@@ -741,14 +1089,18 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         });
         sttAbortRef.current = null;
 
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || turnTokenRef.current !== listenToken) return;
         if (!sttRes.ok) {
+          phaseRef.current = 'idle';
           setPhase('idle');
-          setErrorMsg(sttRes.error || 'Local speech transcription failed');
+          if (!controller.signal.aborted) {
+            setErrorMsg(sttRes.error || 'Local speech transcription failed');
+          }
           return;
         }
 
         if (!sttRes.text.trim()) {
+          phaseRef.current = 'idle';
           setPhase('idle');
           setNotice('No speech detected. Click Start or press Space when ready.');
           return;
@@ -757,12 +1109,13 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         void submitVoiceUtterance(sttRes.text);
       };
 
-      setPhase('listening');
       phaseRef.current = 'listening';
+      setPhase('listening');
       attachMicWaveformAnalyser(stream, true);
       recorder.start(250);
     } catch (err) {
-      stopMicHardware();
+      stopMicHardware({ cancel: true });
+      phaseRef.current = 'idle';
       setPhase('idle');
       setErrorMsg(
         err instanceof Error && err.name === 'NotAllowedError'
@@ -778,10 +1131,12 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       setErrorMsg(
         'Browser speech recognition is unavailable here. Switch Speech Input to Local Ollama/Whisper in Voice Settings or type below.'
       );
+      phaseRef.current = 'idle';
       setPhase('idle');
       return;
     }
 
+    const listenToken = ++turnTokenRef.current;
     setErrorMsg(null);
     setInterimTranscript('');
     finalTranscriptRef.current = '';
@@ -789,8 +1144,9 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
     try {
       const recognition = new Ctor();
-      const vadEnabled = voiceConfigRef.current.voiceChatVadAutoSend;
-      recognition.continuous = vadEnabled;
+      // Always keep continuous=true so turning VAD auto-send OFF truly lets users speak
+      // through pauses until they manually submit (rather than letting the browser stop early).
+      recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
       recognitionRef.current = recognition;
@@ -799,7 +1155,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
       const triggerBrowserVadSubmit = () => {
         clearBrowserVadTimer();
-        setVadSilenceProgress(0);
+        setVadProgressImperative(0);
         const captured = (finalTranscriptRef.current || latestCombinedText).trim();
         if (captured) {
           finalTranscriptRef.current = captured;
@@ -808,10 +1164,11 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           try {
             recognitionRef.current.stop();
           } catch {
-            stopMicHardware();
+            stopMicHardware({ cancel: true });
             if (captured) {
               void submitVoiceUtterance(captured);
             } else {
+              phaseRef.current = 'idle';
               setPhase('idle');
             }
           }
@@ -819,7 +1176,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       };
 
       recognition.onresult = (event) => {
-        if (!event.results) return;
+        if (!event.results || turnTokenRef.current !== listenToken) return;
         let finalChunk = '';
         let interimChunk = '';
         for (let i = 0; i < event.results.length; i += 1) {
@@ -841,23 +1198,29 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         if (preview) {
           browserLastSpeechAtRef.current = Date.now();
           setVadSpeechActive(true);
-          setVadSilenceProgress(0);
+          setVadProgressImperative(0);
 
           if (!micAudioCtxRef.current) {
-            setAmplitude(0.5 + (preview.length % 5) * 0.08);
+            amplitudeRef.current = 0.5 + (preview.length % 5) * 0.08;
+            paintWaveformsToDom();
           }
 
           // Start smooth VAD silence countdown if enabled
           if (voiceConfigRef.current.voiceChatVadAutoSend && browserVadIntervalRef.current === null) {
             browserVadIntervalRef.current = window.setInterval(() => {
-              if (!mountedRef.current || phaseRef.current !== 'listening') {
+              if (!mountedRef.current || phaseRef.current !== 'listening' || turnTokenRef.current !== listenToken) {
+                clearBrowserVadTimer();
+                return;
+              }
+              if (!voiceConfigRef.current.voiceChatVadAutoSend) {
+                setVadProgressImperative(0);
                 clearBrowserVadTimer();
                 return;
               }
               const silenceMs = voiceConfigRef.current.voiceChatVadSilenceMs;
               const elapsed = Date.now() - browserLastSpeechAtRef.current;
               const progress = Math.max(0, Math.min(1, elapsed / Math.max(1, silenceMs)));
-              setVadSilenceProgress(progress);
+              setVadProgressImperative(progress);
               if (elapsed > 260) {
                 setVadSpeechActive(false);
               }
@@ -873,14 +1236,16 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         const code = event?.error || 'unknown';
         recognitionRef.current = null;
         clearBrowserVadTimer();
-        stopMicHardware();
-        if (code === 'aborted') return;
+        stopMicHardware({ cancel: true });
+        if (code === 'aborted' || turnTokenRef.current !== listenToken) return;
         if (code === 'no-speech') {
+          phaseRef.current = 'idle';
           setPhase('idle');
           setInterimTranscript('');
           setNotice('No speech heard. Click Start when ready.');
           return;
         }
+        phaseRef.current = 'idle';
         setPhase('idle');
         setInterimTranscript('');
         setErrorMsg(
@@ -893,24 +1258,31 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       recognition.onend = () => {
         recognitionRef.current = null;
         clearBrowserVadTimer();
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || turnTokenRef.current !== listenToken) return;
         const captured = (finalTranscriptRef.current || latestCombinedText).trim();
         finalTranscriptRef.current = '';
-        stopMicHardware();
+        stopMicHardware({ cancel: false });
         if (captured) {
           void submitVoiceUtterance(captured);
         } else if (phaseRef.current === 'listening') {
+          phaseRef.current = 'idle';
           setPhase('idle');
         }
       };
 
-      setPhase('listening');
       phaseRef.current = 'listening';
-      setAmplitude(0.22);
+      setPhase('listening');
+      amplitudeRef.current = 0.22;
+      paintWaveformsToDom();
       recognition.start();
 
-      // Also attach a live mic FFT stream for real waveform visualization (degrades cleanly if unavailable)
-      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      // Desktop-only optional live mic FFT stream for real waveform visualization
+      // (skipped on mobile/touch where a second capture session can abort SpeechRecognition).
+      if (
+        !isLikelyMobileOrTouchDevice() &&
+        typeof navigator !== 'undefined' &&
+        navigator.mediaDevices?.getUserMedia
+      ) {
         navigator.mediaDevices
           .getUserMedia({
             audio: {
@@ -920,7 +1292,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
             },
           })
           .then((stream) => {
-            if (!mountedRef.current || phaseRef.current !== 'listening') {
+            if (!mountedRef.current || phaseRef.current !== 'listening' || turnTokenRef.current !== listenToken) {
               stream.getTracks().forEach((t) => t.stop());
               return;
             }
@@ -934,10 +1306,18 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     } catch {
       recognitionRef.current = null;
       clearBrowserVadTimer();
+      phaseRef.current = 'idle';
       setPhase('idle');
       setErrorMsg('Unable to start browser speech recognition. Type below or try Local STT.');
     }
-  }, [attachMicWaveformAnalyser, clearBrowserVadTimer, stopMicHardware, submitVoiceUtterance]);
+  }, [
+    attachMicWaveformAnalyser,
+    clearBrowserVadTimer,
+    paintWaveformsToDom,
+    setVadProgressImperative,
+    stopMicHardware,
+    submitVoiceUtterance,
+  ]);
 
   const startListening = useCallback(() => {
     if (!mountedRef.current) return;
@@ -945,7 +1325,11 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     stopBargeInMonitor();
     stopLocalVoicePlayback();
     setReplayingMsgId(null);
-    stopMicHardware();
+    setSpeakingAudioStarted(false);
+    speakingAudioStartedRef.current = false;
+    setActiveTtsEngine(null);
+    activeTtsEngineRef.current = null;
+    stopMicHardware({ cancel: true });
 
     if (voiceConfigRef.current.sttProvider === 'local') {
       void startLocalWhisperListening();
@@ -976,20 +1360,23 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       try {
         recognitionRef.current.stop();
       } catch {
-        stopMicHardware();
+        stopMicHardware({ cancel: true });
         if (captured) {
           void submitVoiceUtterance(captured);
         } else {
+          phaseRef.current = 'idle';
           setPhase('idle');
         }
       }
       return;
     }
-    stopMicHardware();
+    stopMicHardware({ cancel: true });
+    phaseRef.current = 'idle';
     setPhase('idle');
   }, [clearBrowserVadTimer, interimTranscript, stopMicHardware, submitVoiceUtterance]);
 
   const handleMicToggle = useCallback(() => {
+    unlockLocalVoiceAudioContext();
     if (phase === 'idle') {
       setNotice(null);
       startListening();
@@ -1005,8 +1392,10 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       return;
     }
     if (phase === 'thinking' || phase === 'transcribing') {
+      turnTokenRef.current += 1;
       clearTimers();
       if (isStreaming) onStopGeneration();
+      phaseRef.current = 'idle';
       setPhase('idle');
     }
   }, [
@@ -1020,13 +1409,16 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   ]);
 
   const handlePrimarySessionButton = useCallback(() => {
+    unlockLocalVoiceAudioContext();
     if (phase === 'idle') {
       setNotice(null);
       startListening();
       return;
     }
     if (phase === 'listening') {
-      if (interimTranscript.trim() || finalTranscriptRef.current.trim()) {
+      const hasLocalSpeech =
+        mediaRecorderRef.current?.state === 'recording' && vadStateRef.current.hasDetectedSpeech;
+      if (hasLocalSpeech || interimTranscript.trim() || finalTranscriptRef.current.trim()) {
         finishListeningAndSubmit();
       } else {
         stopAllVoiceActivity();
@@ -1034,16 +1426,24 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       return;
     }
     if (phase === 'thinking' || phase === 'transcribing') {
+      turnTokenRef.current += 1;
       clearTimers();
       if (isStreaming) onStopGeneration();
+      phaseRef.current = 'idle';
       setPhase('idle');
       return;
     }
     // speaking -> Stop audio cleanly
+    turnTokenRef.current += 1;
     stopBargeInMonitor();
     stopLocalVoicePlayback();
     setReplayingMsgId(null);
+    setSpeakingAudioStarted(false);
+    speakingAudioStartedRef.current = false;
+    setActiveTtsEngine(null);
+    activeTtsEngineRef.current = null;
     resetWaveform();
+    phaseRef.current = 'idle';
     setPhase('idle');
   }, [
     clearTimers,
@@ -1058,11 +1458,14 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     stopBargeInMonitor,
   ]);
 
-  // Keyboard shortcuts: Space starts/submits/interrupts when not focused in text input; Escape stops active audio/mic
+  // Keyboard shortcuts: Space starts/submits/interrupts when no modal or editable element is focused; Escape stops active audio/mic
   useEffect(() => {
+    if (shortcutsDisabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
         if (styleMenuOpen) {
+          e.preventDefault();
           setStyleMenuOpen(false);
           return;
         }
@@ -1074,40 +1477,62 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         return;
       }
       if (e.code === 'Space') {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'SELECT') return;
+        if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'BUTTON' ||
+          tag === 'SELECT' ||
+          tag === 'A' ||
+          target?.isContentEditable ||
+          target?.closest('[role="dialog"]')
+        ) {
+          return;
+        }
         e.preventDefault();
         handleMicToggle();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleMicToggle, isStreaming, onStopGeneration, stopAllVoiceActivity, styleMenuOpen]);
+  }, [handleMicToggle, isStreaming, onStopGeneration, shortcutsDisabled, stopAllVoiceActivity, styleMenuOpen]);
 
   const handleSendTextDraft = (e: React.FormEvent) => {
     e.preventDefault();
+    unlockLocalVoiceAudioContext();
     const cleaned = textDraft.trim();
     if (!cleaned || phase === 'thinking' || phase === 'transcribing') return;
     setTextDraft('');
     void submitVoiceUtterance(cleaned);
   };
 
-  const handleReplayMessage = (msg: ChatMessage) => {
-    if (replayingMsgId === msg.id && phase === 'speaking') {
-      stopBargeInMonitor();
+  const handleReplayMessage = useCallback(
+    (msg: ChatMessage) => {
+      unlockLocalVoiceAudioContext();
+      if (replayingMsgId === msg.id && phaseRef.current === 'speaking') {
+        stopBargeInMonitor();
+        stopLocalVoicePlayback();
+        setReplayingMsgId(null);
+        setSpeakingAudioStarted(false);
+        speakingAudioStartedRef.current = false;
+        setActiveTtsEngine(null);
+        activeTtsEngineRef.current = null;
+        resetWaveform();
+        phaseRef.current = 'idle';
+        setPhase('idle');
+        return;
+      }
+      if (outputMutedRef.current) {
+        setOutputMuted(false);
+        outputMutedRef.current = false;
+      }
       stopLocalVoicePlayback();
-      setReplayingMsgId(null);
-      resetWaveform();
-      setPhase('idle');
-      return;
-    }
-    if (outputMuted) {
-      setOutputMuted(false);
-      outputMutedRef.current = false;
-    }
-    stopLocalVoicePlayback();
-    speakAssistantReply(msg.content, msg.id);
-  };
+      speakAssistantReply(msg.content, msg.id);
+    },
+    [replayingMsgId, resetWaveform, speakAssistantReply, stopBargeInMonitor]
+  );
 
   const handleSaveConversation = () => {
     onSaveToHistory();
@@ -1135,7 +1560,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
   const stagePromptText =
     phase === 'listening'
-      ? vadSilenceProgress > 0.12 && voiceConfig.voiceChatVadAutoSend
+      ? vadPauseLabelActive && voiceConfig.voiceChatVadAutoSend
         ? 'Pause detected · sending…'
         : vadSpeechActive
         ? 'Listening…'
@@ -1145,7 +1570,9 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       : phase === 'thinking'
       ? 'Thinking…'
       : phase === 'speaking'
-      ? 'Speaking…'
+      ? speakingAudioStarted
+        ? 'Speaking…'
+        : 'Preparing voice…'
       : 'You may start speaking';
 
   const voiceShortName =
@@ -1154,71 +1581,36 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
       : 'System';
   const styleTag = voiceConfig.voiceChatConciseReplies ? 'Concise' : 'Detailed';
 
-  const hasLiveSpectrum = useMemo(
-    () => waveformBars.some((v) => v > 0.01),
-    [waveformBars]
-  );
+  const barTone =
+    phase === 'listening' && vadSpeechActive
+      ? 'bg-sky-600 dark:bg-sky-400'
+      : phase === 'speaking'
+      ? 'bg-zinc-900 dark:bg-zinc-100'
+      : phase === 'listening'
+      ? 'bg-zinc-900 dark:bg-white'
+      : phase === 'thinking' || phase === 'transcribing'
+      ? 'bg-zinc-500 dark:bg-zinc-400'
+      : 'bg-zinc-500/75 dark:bg-zinc-400/80';
 
-  const renderAcousticBars = (count: number, maxHeightPx: number, compact = false) => {
-    const sampled = downsampleBars(waveformBars, count);
-    return Array.from({ length: count }).map((_, i) => {
-      const centerDist = Math.abs(i - (count - 1) / 2) / Math.max(1, (count - 1) / 2);
-      const envelope = Math.max(0.22, 1 - centerDist * 0.72);
-      let heightPx = Math.round(maxHeightPx * (0.16 + envelope * 0.24));
+  const bargeInHintText =
+    activeTtsEngine === 'browser'
+      ? 'Browser voice · press Space or tap waveform to interrupt'
+      : bargeInArmed
+      ? 'Barge-in active · speak anytime to interrupt'
+      : 'Press Space or tap waveform to interrupt';
 
-      if (phase === 'listening' || phase === 'speaking') {
-        if (hasLiveSpectrum) {
-          const binLevel = sampled[i] ?? 0;
-          const ratio = Math.min(0.98, 0.14 + binLevel * 0.84);
-          heightPx = Math.max(compact ? 4 : 5, Math.round(maxHeightPx * ratio));
-        } else {
-          const wave =
-            0.5 +
-            0.5 *
-              Math.sin((waveTick * 0.38 + i * 0.55) * (phase === 'speaking' ? 1.1 : 0.95));
-          const energy = Math.max(0.2, amplitude);
-          const ratio = Math.min(
-            0.98,
-            0.18 + envelope * (0.24 + energy * 0.6) * (0.4 + 0.6 * wave)
-          );
-          heightPx = Math.max(compact ? 4 : 5, Math.round(maxHeightPx * ratio));
-        }
-      } else if (phase === 'thinking' || phase === 'transcribing') {
-        const wave = 0.5 + 0.5 * Math.sin(waveTick * 0.28 + i * 0.42);
-        heightPx = Math.max(
-          compact ? 4 : 5,
-          Math.round(maxHeightPx * (0.14 + envelope * 0.34 * wave))
-        );
-      }
-
-      const barTone =
-        phase === 'listening' && vadSpeechActive
-          ? 'bg-sky-600 dark:bg-sky-400'
-          : phase === 'speaking'
-          ? 'bg-zinc-900 dark:bg-zinc-100'
-          : phase === 'listening'
-          ? 'bg-zinc-900 dark:bg-white'
-          : phase === 'thinking' || phase === 'transcribing'
-          ? 'bg-zinc-500 dark:bg-zinc-400'
-          : 'bg-zinc-500/75 dark:bg-zinc-400/80';
-
-      return (
-        <span
-          key={i}
-          className={`${compact ? 'w-[2.5px]' : 'w-[3px]'} rounded-full transition-[height,background-color] duration-75 ${barTone}`}
-          style={{ height: `${heightPx}px` }}
-        />
-      );
-    });
-  };
-
-  const miniBars = useMemo(() => downsampleBars(waveformBars, MINI_BAR_COUNT), [waveformBars]);
+  const compactBargeInHintText =
+    activeTtsEngine === 'browser'
+      ? 'Browser voice · Space or tap to interrupt'
+      : bargeInArmed
+      ? 'Barge-in active · speak to interrupt'
+      : 'Press Space or tap to interrupt';
 
   return (
     <section
       data-testid="voice-chat-view"
       aria-label="Voice chat"
-      className="flex-1 min-h-0 flex flex-col bg-[#FAFAFA] dark:bg-[#111113] relative overflow-hidden"
+      className="flex-1 min-h-0 flex flex-col bg-[var(--surface-canvas)] relative overflow-hidden"
     >
       {/* Clean top action strip: History Sync, New Voice Chat, and Stage/Transcript Toggle */}
       {messages.length > 0 && (
@@ -1303,7 +1695,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                 ? 'Interrupt and start speaking'
                 : 'Start speaking'
             }
-            className="group flex flex-col items-center focus:outline-none cursor-pointer"
+            className="group flex flex-col items-center rounded-2xl px-4 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 cursor-pointer"
           >
             <div
               aria-hidden="true"
@@ -1312,11 +1704,22 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
               data-vad-active={vadSpeechActive ? 'true' : 'false'}
               className="h-14 flex items-center justify-center gap-[3.5px] mb-3.5 transition-transform duration-200 group-hover:scale-[1.03]"
             >
-              {renderAcousticBars(STAGE_BAR_COUNT, 46)}
+              {Array.from({ length: STAGE_BAR_COUNT }).map((_, i) => (
+                <span
+                  key={i}
+                  ref={(el) => {
+                    stageBarRefs.current[i] = el;
+                  }}
+                  className={`w-[3px] rounded-full transition-[height,background-color] duration-75 ${barTone}`}
+                  style={{ height: '10px' }}
+                />
+              ))}
             </div>
 
             <p
               data-testid="voice-chat-phase-label"
+              role="status"
+              aria-live="polite"
               className="text-[15.5px] font-medium tracking-[-0.01em] text-zinc-700 dark:text-zinc-300"
             >
               {stagePromptText}
@@ -1324,34 +1727,35 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           </button>
 
           {/* Live VAD auto-send pause countdown bar */}
-          {phase === 'listening' && voiceConfig.voiceChatVadAutoSend && vadSilenceProgress > 0.04 && (
+          {phase === 'listening' && voiceConfig.voiceChatVadAutoSend && vadBarVisible && (
             <div
               data-testid="voice-chat-vad-progress"
+              aria-hidden="true"
               className="mt-2.5 w-36 h-1 rounded-full bg-zinc-200 dark:bg-white/[0.1] overflow-hidden"
             >
               <div
+                ref={vadBarFillRef}
                 className="h-full rounded-full bg-sky-500 dark:bg-sky-400 transition-[width] duration-75"
-                style={{ width: `${Math.round(vadSilenceProgress * 100)}%` }}
+                style={{ width: '0%' }}
               />
             </div>
           )}
 
-          {/* Real-time barge-in live indicator while speaking */}
-          {phase === 'speaking' && voiceConfig.voiceChatBargeIn && !outputMuted && (
+          {/* Real-time barge-in live indicator while speaking audio is actually active */}
+          {phase === 'speaking' && speakingAudioStarted && voiceConfig.voiceChatBargeIn && !outputMuted && (
             <div
               data-testid="voice-chat-bargein-indicator"
               className="mt-2.5 flex flex-col items-center gap-1"
             >
               <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
-                {bargeInArmed
-                  ? 'Barge-in active · speak anytime to interrupt'
-                  : 'Press Space or tap waveform to interrupt'}
+                {bargeInHintText}
               </span>
-              {bargeInProgress > 0.08 && (
+              {bargeInBarVisible && (
                 <div className="w-24 h-1 rounded-full bg-zinc-200 dark:bg-white/[0.1] overflow-hidden">
                   <div
+                    ref={bargeInBarFillRef}
                     className="h-full rounded-full bg-sky-500 dark:bg-sky-400 transition-[width] duration-75"
-                    style={{ width: `${Math.round(bargeInProgress * 100)}%` }}
+                    style={{ width: '0%' }}
                   />
                 </div>
               )}
@@ -1361,6 +1765,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           {interimTranscript ? (
             <p
               data-testid="voice-chat-interim"
+              aria-live="polite"
               className="mt-2.5 max-w-md text-[13.5px] text-zinc-600 dark:text-zinc-300 leading-relaxed"
             >
               “{interimTranscript}”
@@ -1368,6 +1773,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           ) : errorMsg ? (
             <p
               data-testid="voice-chat-error"
+              role="alert"
               className="mt-2.5 max-w-md text-xs text-amber-700 dark:text-amber-300"
             >
               {errorMsg}
@@ -1375,6 +1781,8 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           ) : notice ? (
             <p
               data-testid="voice-chat-notice"
+              role="status"
+              aria-live="polite"
               className="mt-2.5 max-w-md text-xs text-zinc-500 dark:text-zinc-400"
             >
               {notice}
@@ -1392,55 +1800,16 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
           className="flex-1 min-h-0 overflow-y-auto"
         >
           <div className="max-w-3xl mx-auto w-full px-5 sm:px-8 pt-4 pb-8 space-y-6">
-            {messages.map((msg) => {
-              const isUser = msg.role === 'user';
-              const displayText = isUser
-                ? msg.content.trim()
-                : extractSpokenProse(msg.content);
-              const isReplayingThis = replayingMsgId === msg.id && phase === 'speaking';
-
-              if (isUser) {
-                return (
-                  <div key={msg.id} className="flex justify-end">
-                    <div className="max-w-[82%] rounded-2xl px-4 py-2.5 bg-zinc-200/75 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-100 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words">
-                      {displayText}
-                    </div>
-                  </div>
-                );
-              }
-
-              return (
-                <div key={msg.id} className="space-y-1.5 group">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
-                      {msg.model || activeModel}
-                    </span>
-                    {displayText && (
-                      <button
-                        type="button"
-                        onClick={() => handleReplayMessage(msg)}
-                        aria-label={isReplayingThis ? 'Stop audio' : 'Play reply aloud'}
-                        title={isReplayingThis ? 'Stop audio' : 'Play reply aloud'}
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer ${
-                          isReplayingThis
-                            ? 'text-zinc-900 dark:text-white bg-zinc-200/70 dark:bg-white/[0.1]'
-                            : 'text-zinc-400 dark:text-zinc-500 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
-                        }`}
-                      >
-                        {isReplayingThis ? (
-                          <VolumeX className="w-3.5 h-3.5" />
-                        ) : (
-                          <Volume2 className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[14.5px] leading-[1.7] text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap break-words">
-                    {displayText || (isStreaming ? 'Thinking…' : '')}
-                  </p>
-                </div>
-              );
-            })}
+            {messages.map((msg) => (
+              <VoiceTranscriptMessage
+                key={msg.id}
+                msg={msg}
+                activeModel={activeModel}
+                isStreaming={isStreaming}
+                isReplayingThis={replayingMsgId === msg.id && phase === 'speaking'}
+                onReplay={handleReplayMessage}
+              />
+            ))}
 
             {/* Live acoustic status row inside transcript stream */}
             <div className="pt-4 pb-2 flex flex-col items-center text-center gap-1.5">
@@ -1454,7 +1823,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                     ? 'Interrupt and start speaking'
                     : 'Start speaking'
                 }
-                className="group flex flex-col items-center gap-1.5 focus:outline-none cursor-pointer"
+                className="group flex flex-col items-center gap-1.5 rounded-xl px-3 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 cursor-pointer"
               >
                 <div
                   aria-hidden="true"
@@ -1463,42 +1832,54 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                   data-vad-active={vadSpeechActive ? 'true' : 'false'}
                   className="h-8 flex items-center justify-center gap-[3px] transition-transform duration-200 group-hover:scale-105"
                 >
-                  {renderAcousticBars(COMPACT_BAR_COUNT, 26, true)}
+                  {Array.from({ length: COMPACT_BAR_COUNT }).map((_, i) => (
+                    <span
+                      key={i}
+                      ref={(el) => {
+                        compactBarRefs.current[i] = el;
+                      }}
+                      className={`w-[2.5px] rounded-full transition-[height,background-color] duration-75 ${barTone}`}
+                      style={{ height: '6px' }}
+                    />
+                  ))}
                 </div>
                 <p
                   data-testid="voice-chat-phase-label"
+                  role="status"
+                  aria-live="polite"
                   className="text-xs font-medium text-zinc-500 dark:text-zinc-400 group-hover:text-zinc-900 dark:group-hover:text-zinc-200 transition-colors"
                 >
                   {stagePromptText}
                 </p>
               </button>
 
-              {phase === 'listening' && voiceConfig.voiceChatVadAutoSend && vadSilenceProgress > 0.04 && (
+              {phase === 'listening' && voiceConfig.voiceChatVadAutoSend && vadBarVisible && (
                 <div
                   data-testid="voice-chat-vad-progress"
+                  aria-hidden="true"
                   className="w-28 h-1 rounded-full bg-zinc-200 dark:bg-white/[0.1] overflow-hidden"
                 >
                   <div
+                    ref={vadBarFillRef}
                     className="h-full rounded-full bg-sky-500 dark:bg-sky-400 transition-[width] duration-75"
-                    style={{ width: `${Math.round(vadSilenceProgress * 100)}%` }}
+                    style={{ width: '0%' }}
                   />
                 </div>
               )}
 
-              {phase === 'speaking' && voiceConfig.voiceChatBargeIn && !outputMuted && (
+              {phase === 'speaking' && speakingAudioStarted && voiceConfig.voiceChatBargeIn && !outputMuted && (
                 <span
                   data-testid="voice-chat-bargein-indicator"
                   className="text-[11px] text-zinc-400 dark:text-zinc-500"
                 >
-                  {bargeInArmed
-                    ? 'Barge-in active · speak to interrupt'
-                    : 'Press Space or tap to interrupt'}
+                  {compactBargeInHintText}
                 </span>
               )}
 
               {interimTranscript && (
                 <p
                   data-testid="voice-chat-interim"
+                  aria-live="polite"
                   className="text-xs text-zinc-500 dark:text-zinc-400 italic max-w-lg"
                 >
                   “{interimTranscript}”
@@ -1507,6 +1888,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
               {errorMsg && (
                 <p
                   data-testid="voice-chat-error"
+                  role="alert"
                   className="text-xs text-amber-700 dark:text-amber-300 max-w-lg"
                 >
                   {errorMsg}
@@ -1515,6 +1897,8 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
               {!errorMsg && notice && (
                 <p
                   data-testid="voice-chat-notice"
+                  role="status"
+                  aria-live="polite"
                   className="text-xs text-zinc-500 dark:text-zinc-400 max-w-lg"
                 >
                   {notice}
@@ -1529,244 +1913,235 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
       {/* Bottom Voice Composer Dock — Foundry's chat composer tailored for Voice Mode */}
       <div className="shrink-0 w-full px-4 sm:px-6 pb-5 pt-2">
-        <div className="max-w-3xl mx-auto relative">
-          {/* Subtle ambient glow behind the composer when voice is active */}
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute -inset-x-3 -inset-y-2 rounded-[28px] blur-2xl transition-opacity duration-500 ${
-              phase === 'listening'
-                ? 'opacity-80 bg-gradient-to-r from-sky-500/15 via-indigo-400/15 to-cyan-500/15 dark:from-sky-400/20 dark:via-indigo-400/16 dark:to-emerald-400/16'
-                : phase === 'speaking'
-                ? 'opacity-70 bg-gradient-to-r from-zinc-400/15 via-sky-400/15 to-zinc-400/15 dark:from-white/10 dark:via-sky-400/16 dark:to-white/10'
-                : 'opacity-0'
-            }`}
-          />
+        <div className="max-w-3xl mx-auto relative space-y-2.5">
+          {pendingInteractionOverlay}
 
-          <form
-            onSubmit={handleSendTextDraft}
-            className="relative rounded-[22px] border border-zinc-200/90 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/50 focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2] transition-colors"
-          >
-            {/* Voice Style / Quick Controls Popover */}
-            {styleMenuOpen && (
-              <div
-                ref={styleMenuRef}
-                data-testid="voice-chat-style-menu"
-                className="absolute bottom-full left-3 mb-2 w-80 max-w-[92vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/20 dark:shadow-black/60 p-3.5 z-30 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                    Voice & Live Controls
-                  </span>
-                  <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[140px]">
-                    {voiceConfig.ttsProvider === 'local'
-                      ? voiceConfig.ttsModel || activePreset.defaultModel
-                      : 'Browser TTS'}
-                  </span>
-                </div>
+          <div className="relative">
+            {/* Subtle ambient glow behind the composer when voice is active */}
+            <div
+              aria-hidden="true"
+              className={`pointer-events-none absolute -inset-x-3 -inset-y-2 rounded-[28px] blur-2xl transition-opacity duration-500 ${
+                phase === 'listening'
+                  ? 'opacity-80 bg-gradient-to-r from-sky-500/15 via-indigo-400/15 to-cyan-500/15 dark:from-sky-400/20 dark:via-indigo-400/16 dark:to-emerald-400/16'
+                  : phase === 'speaking'
+                  ? 'opacity-70 bg-gradient-to-r from-zinc-400/15 via-sky-400/15 to-zinc-400/15 dark:from-white/10 dark:via-sky-400/16 dark:to-white/10'
+                  : 'opacity-0'
+              }`}
+            />
 
-                {voiceConfig.ttsProvider === 'local' && activePreset.suggestedVoices.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Speaker voice</div>
-                    <div className="flex flex-wrap gap-1">
-                      {activePreset.suggestedVoices.map((v) => {
-                        const selected =
-                          (voiceConfig.ttsVoice || activePreset.defaultVoice) === v.value;
-                        return (
-                          <button
-                            key={v.value}
-                            type="button"
-                            title={v.description || v.label}
-                            onClick={() => onUpdateVoiceSettings({ ttsVoice: v.value })}
-                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
-                                : 'bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/80 dark:hover:bg-white/[0.1]'
-                            }`}
-                          >
-                            {selected && <Check className="w-2.5 h-2.5" />}
-                            <span>{v.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
+            <form
+              onSubmit={handleSendTextDraft}
+              className="relative rounded-[22px] border border-zinc-200/90 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/50 focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2] transition-colors"
+            >
+              {/* Voice Style / Quick Controls Popover */}
+              {styleMenuOpen && (
+                <div
+                  ref={styleMenuRef}
+                  data-testid="voice-chat-style-menu"
+                  className="absolute bottom-full left-3 mb-2 w-80 max-w-[92vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/20 dark:shadow-black/60 p-3.5 z-30 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                      Voice & Live Controls
+                    </span>
+                    <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate max-w-[140px]">
+                      {voiceConfig.ttsProvider === 'local'
+                        ? voiceConfig.ttsModel || activePreset.defaultModel
+                        : 'Browser TTS'}
+                    </span>
                   </div>
-                )}
 
-                <div className="space-y-2 pt-2 border-t border-zinc-200/70 dark:border-white/[0.07]">
-                  <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
-                    <span>Real-time barge-in</span>
-                    <input
-                      type="checkbox"
-                      data-testid="voice-chat-bargein-toggle"
-                      checked={voiceConfig.voiceChatBargeIn}
-                      onChange={(e) =>
-                        onUpdateVoiceSettings({ voiceChatBargeIn: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
-                    <span>VAD auto-send on pause</span>
-                    <input
-                      type="checkbox"
-                      data-testid="voice-chat-vad-toggle"
-                      checked={voiceConfig.voiceChatVadAutoSend}
-                      onChange={(e) =>
-                        onUpdateVoiceSettings({ voiceChatVadAutoSend: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                    />
-                  </label>
-
-                  {voiceConfig.voiceChatVadAutoSend && (
-                    <div className="pl-2 border-l-2 border-zinc-200/80 dark:border-white/[0.08] space-y-1.5 py-0.5">
-                      <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                        <label htmlFor="voice-popover-vad-silence">Pause delay</label>
-                        <span className="font-mono tabular-nums">
-                          {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
-                        </span>
+                  {voiceConfig.ttsProvider === 'local' && activePreset.suggestedVoices.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Speaker voice</div>
+                      <div className="flex flex-wrap gap-1">
+                        {activePreset.suggestedVoices.map((v) => {
+                          const selected =
+                            (voiceConfig.ttsVoice || activePreset.defaultVoice) === v.value;
+                          return (
+                            <button
+                              key={v.value}
+                              type="button"
+                              title={v.description || v.label}
+                              onClick={() => onUpdateVoiceSettings({ ttsVoice: v.value })}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                                  : 'bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/80 dark:hover:bg-white/[0.1]'
+                              }`}
+                            >
+                              {selected && <Check className="w-2.5 h-2.5" />}
+                              <span>{v.label}</span>
+                            </button>
+                          );
+                        })}
                       </div>
-                      <input
-                        id="voice-popover-vad-silence"
-                        data-testid="voice-chat-vad-silence-slider"
-                        type="range"
-                        min={600}
-                        max={3000}
-                        step={50}
-                        value={voiceConfig.voiceChatVadSilenceMs}
-                        onChange={(e) =>
-                          onUpdateVoiceSettings({ voiceChatVadSilenceMs: Number(e.target.value) })
-                        }
-                        className="w-full h-1.5 accent-zinc-900 dark:accent-zinc-100"
-                      />
                     </div>
                   )}
 
-                  <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
-                    <span>Hands-free auto-listen</span>
-                    <input
-                      type="checkbox"
-                      data-testid="voice-chat-autolisten-toggle"
-                      checked={voiceConfig.voiceChatAutoListen}
-                      onChange={(e) =>
-                        onUpdateVoiceSettings({ voiceChatAutoListen: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                    />
-                  </label>
+                  <div className="space-y-2 pt-2 border-t border-zinc-200/70 dark:border-white/[0.07]">
+                    <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
+                      <span>Real-time barge-in</span>
+                      <input
+                        type="checkbox"
+                        data-testid="voice-chat-bargein-toggle"
+                        checked={voiceConfig.voiceChatBargeIn}
+                        onChange={(e) =>
+                          onUpdateVoiceSettings({ voiceChatBargeIn: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                    </label>
 
-                  <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
-                    <span>Save to chat history</span>
-                    <input
-                      type="checkbox"
-                      data-testid="voice-chat-save-toggle"
-                      checked={voiceConfig.voiceChatSaveToHistory}
-                      onChange={(e) =>
-                        onUpdateVoiceSettings({ voiceChatSaveToHistory: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                    />
-                  </label>
+                    <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
+                      <span>VAD auto-send on pause</span>
+                      <input
+                        type="checkbox"
+                        data-testid="voice-chat-vad-toggle"
+                        checked={voiceConfig.voiceChatVadAutoSend}
+                        onChange={(e) =>
+                          onUpdateVoiceSettings({ voiceChatVadAutoSend: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                    </label>
 
-                  <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
-                    <span>Concise spoken replies</span>
-                    <input
-                      type="checkbox"
-                      data-testid="voice-chat-concise-toggle"
-                      checked={voiceConfig.voiceChatConciseReplies}
-                      onChange={(e) =>
-                        onUpdateVoiceSettings({ voiceChatConciseReplies: e.target.checked })
-                      }
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                    />
-                  </label>
+                    {voiceConfig.voiceChatVadAutoSend && (
+                      <div className="pl-2 border-l-2 border-zinc-200/80 dark:border-white/[0.08] space-y-1.5 py-0.5">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <label htmlFor="voice-popover-vad-silence">Pause delay</label>
+                          <span className="font-mono tabular-nums">
+                            {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
+                          </span>
+                        </div>
+                        <input
+                          id="voice-popover-vad-silence"
+                          data-testid="voice-chat-vad-silence-slider"
+                          type="range"
+                          min={600}
+                          max={3000}
+                          step={50}
+                          value={voiceConfig.voiceChatVadSilenceMs}
+                          onChange={(e) =>
+                            onUpdateVoiceSettings({ voiceChatVadSilenceMs: Number(e.target.value) })
+                          }
+                          className="w-full h-1.5 accent-zinc-900 dark:accent-zinc-100"
+                        />
+                      </div>
+                    )}
+
+                    <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
+                      <span>Hands-free auto-listen</span>
+                      <input
+                        type="checkbox"
+                        data-testid="voice-chat-autolisten-toggle"
+                        checked={voiceConfig.voiceChatAutoListen}
+                        onChange={(e) =>
+                          onUpdateVoiceSettings({ voiceChatAutoListen: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
+                      <span>Save to chat history</span>
+                      <input
+                        type="checkbox"
+                        data-testid="voice-chat-save-toggle"
+                        checked={voiceConfig.voiceChatSaveToHistory}
+                        onChange={(e) =>
+                          onUpdateVoiceSettings({ voiceChatSaveToHistory: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-2 text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer select-none">
+                      <span>Concise spoken replies</span>
+                      <input
+                        type="checkbox"
+                        data-testid="voice-chat-concise-toggle"
+                        checked={voiceConfig.voiceChatConciseReplies}
+                        onChange={(e) =>
+                          onUpdateVoiceSettings({ voiceChatConciseReplies: e.target.checked })
+                        }
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.07]">
+                    <button
+                      type="button"
+                      data-testid="voice-chat-open-settings-btn"
+                      onClick={() => {
+                        setStyleMenuOpen(false);
+                        stopAllVoiceActivity();
+                        onOpenVoiceSettings();
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                    >
+                      <span>Configure local voice models…</span>
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />
+                    </button>
+                  </div>
                 </div>
+              )}
 
-                <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.07]">
+              {/* Top Row: Text input just like normal chat */}
+              <div className="px-4 pt-3.5 pb-2 flex items-center gap-2">
+                <input
+                  ref={inputRef}
+                  type="text"
+                  data-testid="voice-chat-text-input"
+                  aria-label="Ask or speak to Foundry"
+                  value={textDraft}
+                  onChange={(e) => setTextDraft(e.target.value)}
+                  disabled={phase === 'thinking' || phase === 'transcribing'}
+                  placeholder="Ask Foundry or start speaking…"
+                  className="flex-1 bg-transparent text-[14.5px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
+                />
+              </div>
+
+              {/* Bottom Row: Tailored Voice Controls + Primary Start/Stop */}
+              <div className="px-3 pb-3 pt-1 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {/* Mic + Live Mini Level Meter */}
                   <button
                     type="button"
-                    data-testid="voice-chat-open-settings-btn"
-                    onClick={() => {
-                      setStyleMenuOpen(false);
-                      stopAllVoiceActivity();
-                      onOpenVoiceSettings();
-                    }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                    data-testid="voice-chat-mic-btn"
+                    onClick={handleMicToggle}
+                    aria-pressed={phase === 'listening'}
+                    aria-label={
+                      phase === 'listening'
+                        ? 'Finish speaking and send'
+                        : phase === 'speaking'
+                        ? 'Interrupt speech and listen'
+                        : 'Start microphone'
+                    }
+                    title={
+                      phase === 'listening'
+                        ? 'Listening — click to finish speaking (Space)'
+                        : phase === 'speaking'
+                        ? 'Speaking — click or speak to interrupt (Space)'
+                        : 'Click to speak (Space)'
+                    }
+                    className={`inline-flex items-center gap-2 h-8 px-3 rounded-full border text-xs font-medium transition-colors shrink-0 cursor-pointer ${
+                      phase === 'listening'
+                        ? 'border-zinc-900 dark:border-white/30 bg-zinc-900/5 dark:bg-white/[0.1] text-zinc-900 dark:text-white'
+                        : 'border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+                    }`}
                   >
-                    <span>Configure local voice models…</span>
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Top Row: Text input just like normal chat */}
-            <div className="px-4 pt-3.5 pb-2 flex items-center gap-2">
-              <input
-                ref={inputRef}
-                type="text"
-                data-testid="voice-chat-text-input"
-                aria-label="Ask or speak to Foundry"
-                value={textDraft}
-                onChange={(e) => setTextDraft(e.target.value)}
-                disabled={phase === 'thinking' || phase === 'transcribing'}
-                placeholder="Ask Foundry or start speaking…"
-                className="flex-1 bg-transparent text-[14.5px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none disabled:opacity-50"
-              />
-            </div>
-
-            {/* Bottom Row: Tailored Voice Controls + Primary Start/Stop */}
-            <div className="px-3 pb-3 pt-1 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {/* Mic + Live Mini Level Meter */}
-                <button
-                  type="button"
-                  data-testid="voice-chat-mic-btn"
-                  onClick={handleMicToggle}
-                  aria-pressed={phase === 'listening'}
-                  aria-label={
-                    phase === 'listening'
-                      ? 'Finish speaking and send'
-                      : phase === 'speaking'
-                      ? 'Interrupt speech and listen'
-                      : 'Start microphone'
-                  }
-                  title={
-                    phase === 'listening'
-                      ? 'Listening — click to finish speaking (Space)'
-                      : phase === 'speaking'
-                      ? 'Speaking — click or speak to interrupt (Space)'
-                      : 'Click to speak (Space)'
-                  }
-                  className={`inline-flex items-center gap-2 h-8 px-3 rounded-full border text-xs font-medium transition-colors shrink-0 cursor-pointer ${
-                    phase === 'listening'
-                      ? 'border-zinc-900 dark:border-white/30 bg-zinc-900/5 dark:bg-white/[0.1] text-zinc-900 dark:text-white'
-                      : 'border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex items-center gap-[2.5px] h-3.5"
-                  >
-                    {Array.from({ length: MINI_BAR_COUNT }).map((_, i) => {
-                      const activeLevel =
-                        phase === 'listening'
-                          ? Math.max(
-                              3,
-                              Math.round(
-                                3 +
-                                  (hasLiveSpectrum
-                                    ? (miniBars[i] ?? 0) * 11
-                                    : Math.max(0.25, amplitude) *
-                                      10 *
-                                      (0.45 + 0.55 * Math.sin(waveTick * 0.5 + i * 1.1)))
-                              )
-                            )
-                          : 3;
-                      return (
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex items-center gap-[2.5px] h-3.5"
+                    >
+                      {Array.from({ length: MINI_BAR_COUNT }).map((_, i) => (
                         <span
                           key={i}
+                          ref={(el) => {
+                            miniBarRefs.current[i] = el;
+                          }}
                           className={`w-[2.5px] rounded-full transition-[height,background-color] duration-75 ${
                             phase === 'listening' && vadSpeechActive
                               ? 'bg-sky-600 dark:bg-sky-400'
@@ -1774,109 +2149,114 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                               ? 'bg-zinc-900 dark:bg-white'
                               : 'bg-zinc-400/70 dark:bg-zinc-500/80'
                           }`}
-                          style={{ height: `${activeLevel}px` }}
+                          style={{ height: '3px' }}
                         />
-                      );
-                    })}
-                  </span>
-                  {phase === 'listening' ? (
-                    <Mic className="w-3.5 h-3.5" />
-                  ) : (
-                    <MicOff className="w-3.5 h-3.5 opacity-80" />
-                  )}
-                </button>
-
-                {/* Speaker Output Mute / Unmute */}
-                <button
-                  type="button"
-                  data-testid="voice-chat-speaker-btn"
-                  onClick={() => {
-                    const next = !outputMuted;
-                    setOutputMuted(next);
-                    outputMutedRef.current = next;
-                    if (next) {
-                      stopBargeInMonitor();
-                      stopLocalVoicePlayback();
-                      setReplayingMsgId(null);
-                      if (phase === 'speaking') {
-                        resetWaveform();
-                        setPhase('idle');
-                      }
-                    }
-                  }}
-                  aria-pressed={!outputMuted}
-                  aria-label={outputMuted ? 'Unmute voice output' : 'Mute voice output'}
-                  title={
-                    outputMuted
-                      ? 'Audio output muted — click to unmute'
-                      : 'Audio output on — click to mute'
-                  }
-                  className={`inline-flex items-center justify-center w-8 h-8 rounded-full border transition-colors shrink-0 cursor-pointer ${
-                    outputMuted
-                      ? 'border-zinc-200/90 dark:border-white/[0.08] text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200'
-                      : 'border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-                  }`}
-                >
-                  {outputMuted ? (
-                    <VolumeX className="w-3.5 h-3.5" />
-                  ) : (
-                    <Volume2 className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {/* Voice & Live Controls Selector Pill */}
-                <button
-                  type="button"
-                  data-testid="voice-chat-style-btn"
-                  aria-expanded={styleMenuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => setStyleMenuOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs transition-colors min-w-0 cursor-pointer ${
-                    styleMenuOpen
-                      ? 'border-zinc-400 dark:border-white/[0.22] bg-zinc-100 dark:bg-white/[0.09] text-zinc-950 dark:text-white'
-                      : 'border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
-                  <span className="font-medium truncate max-w-[100px]">{voiceShortName}</span>
-                  <span className="text-zinc-400 dark:text-zinc-500 hidden sm:inline">·</span>
-                  <span className="text-zinc-500 dark:text-zinc-400 hidden sm:inline truncate">
-                    {styleTag}
-                  </span>
-                  <ChevronDown
-                    className={`w-3 h-3 text-zinc-400 shrink-0 transition-transform ${
-                      styleMenuOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {/* Right Side: Inline Text Send (when typing) + Primary Start / Stop Pill */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                {textDraft.trim().length > 0 && (
-                  <button
-                    type="submit"
-                    data-testid="voice-chat-text-send"
-                    disabled={phase === 'thinking' || phase === 'transcribing'}
-                    aria-label="Send message to voice chat"
-                    title="Send message (Enter)"
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-zinc-200 dark:border-white/[0.14] bg-zinc-100 hover:bg-zinc-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-zinc-900 dark:text-white disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                      ))}
+                    </span>
+                    {phase === 'listening' ? (
+                      <Mic className="w-3.5 h-3.5" />
+                    ) : (
+                      <MicOff className="w-3.5 h-3.5 opacity-80" />
+                    )}
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  data-testid="voice-chat-primary-btn"
-                  onClick={handlePrimarySessionButton}
-                  className="inline-flex items-center justify-center h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {isActiveVoice ? 'Stop' : 'Start'}
-                </button>
+                  {/* Speaker Output Mute / Unmute */}
+                  <button
+                    type="button"
+                    data-testid="voice-chat-speaker-btn"
+                    onClick={() => {
+                      const next = !outputMuted;
+                      setOutputMuted(next);
+                      outputMutedRef.current = next;
+                      if (next) {
+                        stopBargeInMonitor();
+                        stopLocalVoicePlayback();
+                        setReplayingMsgId(null);
+                        setSpeakingAudioStarted(false);
+                        speakingAudioStartedRef.current = false;
+                        setActiveTtsEngine(null);
+                        activeTtsEngineRef.current = null;
+                        if (phaseRef.current === 'speaking') {
+                          resetWaveform();
+                          phaseRef.current = 'idle';
+                          setPhase('idle');
+                        }
+                      }
+                    }}
+                    aria-pressed={!outputMuted}
+                    aria-label={outputMuted ? 'Unmute voice output' : 'Mute voice output'}
+                    title={
+                      outputMuted
+                        ? 'Audio output muted — click to unmute'
+                        : 'Audio output on — click to mute'
+                    }
+                    className={`inline-flex items-center justify-center w-8 h-8 rounded-full border transition-colors shrink-0 cursor-pointer ${
+                      outputMuted
+                        ? 'border-zinc-200/90 dark:border-white/[0.08] text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200'
+                        : 'border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    {outputMuted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {/* Voice & Live Controls Selector Pill */}
+                  <button
+                    type="button"
+                    data-testid="voice-chat-style-btn"
+                    aria-expanded={styleMenuOpen}
+                    aria-haspopup="menu"
+                    onClick={() => setStyleMenuOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs transition-colors min-w-0 cursor-pointer ${
+                      styleMenuOpen
+                        ? 'border-zinc-400 dark:border-white/[0.22] bg-zinc-100 dark:bg-white/[0.09] text-zinc-950 dark:text-white'
+                        : 'border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+                    <span className="font-medium truncate max-w-[100px]">{voiceShortName}</span>
+                    <span className="text-zinc-400 dark:text-zinc-500 hidden sm:inline">·</span>
+                    <span className="text-zinc-500 dark:text-zinc-400 hidden sm:inline truncate">
+                      {styleTag}
+                    </span>
+                    <ChevronDown
+                      className={`w-3 h-3 text-zinc-400 shrink-0 transition-transform ${
+                        styleMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Right Side: Inline Text Send (when typing) + Primary Start / Stop Pill */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {textDraft.trim().length > 0 && (
+                    <button
+                      type="submit"
+                      data-testid="voice-chat-text-send"
+                      disabled={phase === 'thinking' || phase === 'transcribing'}
+                      aria-label="Send message to voice chat"
+                      title="Send message (Enter)"
+                      className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-zinc-200 dark:border-white/[0.14] bg-zinc-100 hover:bg-zinc-200 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-zinc-900 dark:text-white disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      <ArrowUp className="w-4 h-4 stroke-[2.25]" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="voice-chat-primary-btn"
+                    onClick={handlePrimarySessionButton}
+                    className="inline-flex items-center justify-center h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isActiveVoice ? 'Stop' : 'Start'}
+                  </button>
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
       </div>
     </section>

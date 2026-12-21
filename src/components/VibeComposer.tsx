@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import {
   AlertTriangle,
   ArrowUp,
+  AudioLines,
   BookMarked,
   Bot,
   Brain,
@@ -18,6 +19,7 @@ import {
   Globe,
   Image as ImageIcon,
   ListPlus,
+  Loader2,
   MessageSquare,
   Mic,
   MicOff,
@@ -42,6 +44,7 @@ import type {
   SkillEntry,
   ThinkingEffort,
   UploadedAttachment,
+  VoiceSettings,
   WorkspaceFile,
 } from '../types/harness';
 import type { QueuedPrompt } from '../utils/promptQueue';
@@ -62,6 +65,7 @@ import {
   type ExecutionMode,
   type ModeSlashCommand,
 } from '../utils/modeSlashCommands';
+import { resolveVoiceSettings, transcribeWithLocalStt } from '../utils/localVoice';
 import { ModelSelector } from './ModelSelector';
 
 const ThinkingDepthBars: React.FC<{ level: ThinkingEffort; className?: string }> = ({
@@ -159,6 +163,8 @@ interface VibeComposerProps {
   isSpeaking?: boolean;
   ttsSupported?: boolean;
   onToggleTts?: () => void;
+  voiceSettings?: Partial<VoiceSettings>;
+  onOpenVoiceChat?: () => void;
   canSynthesizeNow?: boolean;
   synthesizeNowPending?: boolean;
   onSynthesizeNow?: () => void;
@@ -234,6 +240,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   isSpeaking = false,
   ttsSupported = true,
   onToggleTts,
+  voiceSettings,
+  onOpenVoiceChat,
   canSynthesizeNow = false,
   synthesizeNowPending = false,
   onSynthesizeNow,
@@ -247,6 +255,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
   const [budgetMenuOpen, setBudgetMenuOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
+  const [dictationTranscribing, setDictationTranscribing] = useState(false);
   const [dictationInterim, setDictationInterim] = useState('');
   const [dictationError, setDictationError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -292,24 +301,93 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     stop: () => void;
     abort?: () => void;
   } | null>(null);
+  const dictationRecorderRef = useRef<MediaRecorder | null>(null);
+  const dictationStreamRef = useRef<MediaStream | null>(null);
+  const dictationChunksRef = useRef<Blob[]>([]);
+  const dictationAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const promptLatestRef = useRef(prompt);
   promptLatestRef.current = prompt;
 
-  const stopDictation = () => {
+  const cleanupDictationStream = () => {
+    if (dictationStreamRef.current) {
+      for (const track of dictationStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      dictationStreamRef.current = null;
+    }
+  };
+
+  const cancelLocalDictation = () => {
+    if (dictationAbortRef.current) {
+      try {
+        dictationAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      dictationAbortRef.current = null;
+    }
+    if (dictationRecorderRef.current) {
+      const rec = dictationRecorderRef.current;
+      dictationRecorderRef.current = null;
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      rec.onerror = null;
+      dictationChunksRef.current = [];
+      try {
+        if (rec.state !== 'inactive') rec.stop();
+      } catch {
+        // ignore
+      }
+    } else {
+      dictationChunksRef.current = [];
+    }
+    cleanupDictationStream();
+    setDictationTranscribing(false);
+  };
+
+  const stopDictation = (cancel = false) => {
     if (recognitionRef.current) {
       try {
-        recognitionRef.current.stop();
+        if (cancel) {
+          recognitionRef.current.abort?.();
+        } else {
+          recognitionRef.current.stop();
+        }
       } catch {
         // ignore stop errors
       }
       recognitionRef.current = null;
+    }
+    if (dictationRecorderRef.current) {
+      if (cancel) {
+        cancelLocalDictation();
+      } else {
+        try {
+          if (dictationRecorderRef.current.state === 'recording') {
+            dictationRecorderRef.current.stop();
+          } else {
+            cancelLocalDictation();
+          }
+        } catch {
+          cancelLocalDictation();
+        }
+      }
+    } else if (cancel) {
+      cancelLocalDictation();
     }
     setDictating(false);
     setDictationInterim('');
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort?.();
@@ -318,13 +396,130 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         }
         recognitionRef.current = null;
       }
+      cancelLocalDictation();
     };
   }, []);
 
+  const startLocalSttDictation = async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setDictationError('Microphone capture is unavailable in this browser.');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      setDictationError('MediaRecorder is unavailable. Switch Speech Input to Browser Web Speech in Settings → Voice.');
+      return;
+    }
+
+    const resolvedVoice = resolveVoiceSettings(voiceSettings);
+    dictationChunksRef.current = [];
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      dictationStreamRef.current = stream;
+
+      const mimeCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/ogg;codecs=opus',
+        'audio/mp4',
+      ];
+      const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+      dictationRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          dictationChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const chunks = [...dictationChunksRef.current];
+        dictationChunksRef.current = [];
+        dictationRecorderRef.current = null;
+        cleanupDictationStream();
+
+        if (!mountedRef.current || chunks.length === 0) {
+          setDictating(false);
+          setDictationTranscribing(false);
+          return;
+        }
+
+        const audioBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (audioBlob.size < 400) {
+          setDictating(false);
+          setDictationTranscribing(false);
+          return;
+        }
+
+        setDictating(false);
+        setDictationTranscribing(true);
+        const controller = new AbortController();
+        dictationAbortRef.current = controller;
+
+        const sttRes = await transcribeWithLocalStt({
+          audioBlob,
+          voiceSettings: resolvedVoice,
+          signal: controller.signal,
+        });
+        dictationAbortRef.current = null;
+
+        if (!mountedRef.current) return;
+        setDictationTranscribing(false);
+
+        if (!sttRes.ok) {
+          if (!controller.signal.aborted) {
+            setDictationError(sttRes.error || 'Local speech transcription failed.');
+          }
+          return;
+        }
+        if (sttRes.text.trim()) {
+          const current = promptLatestRef.current;
+          const spacer = current && !/\s$/.test(current) ? ' ' : '';
+          onPromptChange(`${current}${spacer}${sttRes.text.trim()}`);
+          textareaRef.current?.focus();
+        }
+      };
+
+      setDictating(true);
+      recorder.start(250);
+      textareaRef.current?.focus();
+    } catch (err) {
+      cancelLocalDictation();
+      setDictating(false);
+      setDictationError(
+        err instanceof Error && err.name === 'NotAllowedError'
+          ? 'Microphone access was denied.'
+          : 'Could not start local voice dictation.'
+      );
+    }
+  };
+
   const handleToggleDictation = () => {
     setDictationError(null);
+    if (dictationTranscribing) {
+      cancelLocalDictation();
+      return;
+    }
     if (dictating) {
-      stopDictation();
+      stopDictation(false);
+      return;
+    }
+
+    const resolvedVoice = resolveVoiceSettings(voiceSettings);
+    if (resolvedVoice.sttProvider === 'local') {
+      void startLocalSttDictation();
       return;
     }
 
@@ -352,7 +547,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     };
     const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechCtor) {
-      setDictationError('Voice dictation is not supported in this browser.');
+      setDictationError(
+        'Browser voice dictation is not supported here. Configure a Local Whisper/STT server in Settings → Voice.'
+      );
       return;
     }
 
@@ -704,7 +901,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!hasDraftInput) return;
-      if (dictating) stopDictation();
+      if (dictating || dictationTranscribing) stopDictation(true);
       if (isStreaming) {
         if ((e.metaKey || e.ctrlKey) && canLiveSteer && onSteerPrompt) {
           onSteerPrompt();
@@ -1328,20 +1525,30 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           </div>
         )}
 
-        {(dictating || dictationError) && (
+        {(dictating || dictationTranscribing || dictationError) && (
           <div
             data-testid="composer-dictation-status"
+            role={dictationError ? 'alert' : 'status'}
+            aria-live={dictationError ? 'assertive' : 'polite'}
             className={`px-4 pt-3 flex items-center justify-between gap-2 text-xs ${
               dictationError
                 ? 'text-red-500 dark:text-red-400'
+                : dictationTranscribing
+                ? 'text-sky-600 dark:text-sky-400'
                 : 'text-rose-600 dark:text-rose-400'
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              {dictating && <Mic className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
+              {dictationTranscribing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : dictating ? (
+                <Mic className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              ) : null}
               <span className="truncate">
                 {dictationError
                   ? dictationError
+                  : dictationTranscribing
+                  ? 'Transcribing recording with local STT…'
                   : dictationInterim
                   ? `Listening: ${dictationInterim}`
                   : 'Listening — speak to dictate...'}
@@ -1350,12 +1557,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (dictating) stopDictation();
+                if (dictating) stopDictation(false);
+                else if (dictationTranscribing) cancelLocalDictation();
                 setDictationError(null);
               }}
-              className="text-[11px] font-medium hover:underline shrink-0"
+              className="text-[11px] font-medium hover:underline shrink-0 cursor-pointer"
             >
-              {dictating ? 'Stop' : 'Dismiss'}
+              {dictating ? 'Stop' : dictationTranscribing ? 'Cancel' : 'Dismiss'}
             </button>
           </div>
         )}
@@ -1783,16 +1991,36 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               type="button"
               data-testid="composer-dictation-btn"
               onClick={handleToggleDictation}
-              aria-pressed={dictating}
-              aria-label={dictating ? 'Stop voice dictation' : 'Start voice dictation'}
-              title={dictating ? 'Stop voice dictation' : 'Voice dictation'}
-              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 ${
-                dictating
+              aria-pressed={dictating || dictationTranscribing}
+              aria-label={
+                dictationTranscribing
+                  ? 'Cancel local transcription'
+                  : dictating
+                  ? 'Stop voice dictation'
+                  : 'Start voice dictation'
+              }
+              title={
+                dictationTranscribing
+                  ? 'Transcribing — click to cancel'
+                  : dictating
+                  ? 'Stop voice dictation'
+                  : 'Voice dictation'
+              }
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 cursor-pointer ${
+                dictationTranscribing
+                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                  : dictating
                   ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
               }`}
             >
-              {dictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              {dictationTranscribing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : dictating ? (
+                <MicOff className="w-3.5 h-3.5" />
+              ) : (
+                <Mic className="w-3.5 h-3.5" />
+              )}
             </button>
 
             {onToggleTts && (
@@ -1818,7 +2046,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     ? 'Auto-read aloud ON — click to turn off'
                     : 'Read replies aloud (Text-to-Speech)'
                 }
-                className={`relative inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 disabled:opacity-35 disabled:pointer-events-none ${
+                className={`relative inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
                   isSpeaking
                     ? 'bg-sky-500/18 text-sky-600 dark:text-sky-400'
                     : ttsEnabled
@@ -1838,6 +2066,22 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     }`}
                   />
                 )}
+              </button>
+            )}
+
+            {onOpenVoiceChat && (
+              <button
+                type="button"
+                data-testid="composer-voice-chat-btn"
+                onClick={() => {
+                  if (dictating || dictationTranscribing) stopDictation(true);
+                  onOpenVoiceChat();
+                }}
+                aria-label="Open live voice chat"
+                title="Open live hands-free Voice Chat"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
+              >
+                <AudioLines className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -2040,7 +2284,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (dictating) stopDictation();
+                  if (dictating || dictationTranscribing) stopDictation(true);
                   onSubmit();
                 }}
                 disabled={!hasDraftInput}

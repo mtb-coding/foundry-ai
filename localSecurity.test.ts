@@ -8,7 +8,9 @@ import {
   isAllowedApiOrigin,
   isLoopbackBindHost,
   isNullOriginStaticAssetPath,
+  isVoiceApiKeyAllowedForTarget,
   normalizeSafeOllamaBase,
+  normalizeSafeVoiceBase,
   requiresFoundryToken,
   tokensMatch,
 } from './localSecurity';
@@ -126,4 +128,34 @@ test('buildSafeSubprocessEnv strips host secrets while preserving runtime toolch
   assert.equal(safe.FOUNDRY_TOKEN, undefined);
   assert.equal(safe.CUSTOM_PASSWORD, undefined);
 });
+
+test('normalizeSafeVoiceBase requires explicit valid URL and rejects metadata/empty inputs', () => {
+  assert.equal(normalizeSafeVoiceBase(undefined), null);
+  assert.equal(normalizeSafeVoiceBase(''), null);
+  assert.equal(normalizeSafeVoiceBase('   '), null);
+  assert.equal(normalizeSafeVoiceBase('http://127.0.0.1:8880/v1///'), 'http://127.0.0.1:8880/v1');
+  assert.equal(normalizeSafeVoiceBase('http://169.254.169.254/v1'), null);
+  assert.equal(normalizeSafeVoiceBase('http://user:pass@127.0.0.1:8880/v1'), null);
+});
+
+test('isVoiceApiKeyAllowedForTarget limits LOCAL_VOICE_API_KEY to loopback or explicit allowlist', () => {
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://127.0.0.1:8880/v1', {}), true);
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://localhost:11434/v1', {}), true);
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://[::1]:8000/v1', {}), true);
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://tts.localhost:8880/v1', {}), true);
+
+  // Non-loopback hosts must not receive LOCAL_VOICE_API_KEY unless explicitly allowlisted
+  assert.equal(isVoiceApiKeyAllowedForTarget('https://evil.example/v1', {}), false);
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://192.168.1.50:8880/v1', {}), false);
+
+  const envWithAllowlist = {
+    LOCAL_VOICE_ALLOWED_HOSTS: '192.168.1.50:8880, voice.lan, https://audio.internal:8443',
+  };
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://192.168.1.50:8880/v1', envWithAllowlist), true);
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://192.168.1.50:9999/v1', envWithAllowlist), false);
+  assert.equal(isVoiceApiKeyAllowedForTarget('http://voice.lan:8000/v1', envWithAllowlist), true);
+  assert.equal(isVoiceApiKeyAllowedForTarget('https://audio.internal:8443/v1', envWithAllowlist), true);
+  assert.equal(isVoiceApiKeyAllowedForTarget('https://evil.example/v1', envWithAllowlist), false);
+});
+
 

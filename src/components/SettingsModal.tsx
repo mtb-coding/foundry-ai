@@ -103,9 +103,11 @@ import {
   resolveVoiceSettings,
   speakWithLocalVoice,
   stopLocalVoicePlayback,
+  unlockLocalVoiceAudioContext,
   type LocalVoiceHealthResult,
 } from '../utils/localVoice';
 import { getBrowserSpeechVoices } from '../utils/speechSynthesis';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
 interface SettingsModalProps {
   open: boolean;
@@ -174,6 +176,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [runningModels, setRunningModels] = useState<RunningOllamaModel[]>([]);
   const [loadingPs, setLoadingPs] = useState(false);
   const [confirmDeleteModel, setConfirmDeleteModel] = useState<string | null>(null);
+  const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState<string | null>(null);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
   const [profileFormOpen, setProfileFormOpen] = useState(false);
   const [editingProfileId, setEditingProfileId] = useState<string | undefined>(undefined);
@@ -191,14 +194,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [ruleActionDraft, setRuleActionDraft] = useState<ApprovalRuleAction>('allow');
   const [rulePatternDraft, setRulePatternDraft] = useState('');
   const [activeNavSection, setActiveNavSection] = useState<string>('settings-sec-provider');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const settingsScrollRef = useRef<HTMLDivElement | null>(null);
   const [ttsHealth, setTtsHealth] = useState<LocalVoiceHealthResult | null>(null);
   const [checkingTtsHealth, setCheckingTtsHealth] = useState(false);
   const [sttHealth, setSttHealth] = useState<LocalVoiceHealthResult | null>(null);
   const [checkingSttHealth, setCheckingSttHealth] = useState(false);
   const [previewSpeaking, setPreviewSpeaking] = useState(false);
+  const previewSpeakingRef = useRef(false);
+  previewSpeakingRef.current = previewSpeaking;
   const [previewNotice, setPreviewNotice] = useState<string | null>(null);
   const [browserVoices, setBrowserVoices] = useState<SpeechSynthesisVoice[]>([]);
+
+  useModalFocusTrap({
+    open,
+    containerRef: dialogRef,
+    onClose,
+  });
 
   const refreshCloudProviders = useCallback(async () => {
     setLoadingCloudProviders(true);
@@ -255,8 +267,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) {
-      stopLocalVoicePlayback();
-      setPreviewSpeaking(false);
+      // Only stop playback if SettingsModal itself initiated a voice preview,
+      // so opening/closing Settings never interrupts active chat TTS.
+      if (previewSpeakingRef.current) {
+        stopLocalVoicePlayback();
+        previewSpeakingRef.current = false;
+        setPreviewSpeaking(false);
+      }
       return;
     }
     setBrowserVoices(getBrowserSpeechVoices());
@@ -281,6 +298,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
     return () => window.cancelAnimationFrame(raf);
   }, [open, initialSection]);
+
+  // Keep active section nav pill synced while scrolling Settings
+  useEffect(() => {
+    if (!open || typeof IntersectionObserver === 'undefined') return;
+    const container = settingsScrollRef.current;
+    if (!container) return;
+    const sections = Array.from(container.querySelectorAll<HTMLElement>('section[id^="settings-sec-"]'));
+    if (sections.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0 && visible[0].target.id) {
+          setActiveNavSection(visible[0].target.id);
+        }
+      },
+      {
+        root: container,
+        rootMargin: '-8% 0px -70% 0px',
+        threshold: 0,
+      }
+    );
+    for (const sec of sections) observer.observe(sec);
+    return () => observer.disconnect();
+  }, [open]);
 
   if (!open) return null;
 
@@ -315,12 +359,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleToggleVoicePreview = () => {
-    if (previewSpeaking) {
+    unlockLocalVoiceAudioContext();
+    if (previewSpeakingRef.current) {
       stopLocalVoicePlayback();
+      previewSpeakingRef.current = false;
       setPreviewSpeaking(false);
       return;
     }
     setPreviewNotice(null);
+    previewSpeakingRef.current = true;
     setPreviewSpeaking(true);
     const started = speakWithLocalVoice(
       'Foundry local voice is ready. You can listen to model responses or start a hands-free voice chat anytime.',
@@ -331,15 +378,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           if (fallbackNotice) setPreviewNotice(fallbackNotice);
         },
         onEnd: () => {
+          previewSpeakingRef.current = false;
           setPreviewSpeaking(false);
         },
         onError: (err) => {
+          previewSpeakingRef.current = false;
           setPreviewSpeaking(false);
           setPreviewNotice(err);
         },
       }
     );
     if (!started) {
+      previewSpeakingRef.current = false;
       setPreviewSpeaking(false);
       setPreviewNotice('No audio playback engine is available in this browser.');
     }
@@ -499,10 +549,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Ollama & Harness Settings"
-        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="flex items-center gap-2.5">
@@ -515,11 +566,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Mobile horizontal section jumper */}
+        <nav
+          aria-label="Settings sections (mobile)"
+          data-testid="settings-mobile-nav"
+          className="flex sm:hidden items-center gap-1 overflow-x-auto px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] shrink-0"
+        >
+          {navSections.map((sec) => {
+            const active = activeNavSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                onClick={() => scrollToSettingsSection(sec.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                {sec.label}
+              </button>
+            );
+          })}
+        </nav>
 
         <div className="flex-1 min-h-0 flex overflow-hidden">
           <nav
@@ -2558,6 +2634,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {previewNotice && (
               <p
                 data-testid="settings-voice-preview-notice"
+                role="status"
+                aria-live="polite"
                 className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03]"
               >
                 {previewNotice}
@@ -2666,14 +2744,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {ttsHealth && (
                     <div
                       data-testid="settings-voice-tts-health"
+                      role="status"
+                      aria-live="polite"
                       className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
-                        ttsHealth.ok
+                        ttsHealth.ok && ttsHealth.hasVoiceModels !== false
                           ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
                           : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
                       }`}
                     >
                       {ttsHealth.ok
-                        ? `Connected · ${ttsHealth.voices.length} voice${ttsHealth.voices.length === 1 ? '' : 's'}, ${ttsHealth.models.length} model${ttsHealth.models.length === 1 ? '' : 's'} discovered`
+                        ? ttsHealth.warning ||
+                          `Connected · ${ttsHealth.voices.length} voice${ttsHealth.voices.length === 1 ? '' : 's'}, ${ttsHealth.models.length} model${ttsHealth.models.length === 1 ? '' : 's'} discovered`
                         : ttsHealth.error || 'Voice server unreachable'}
                     </div>
                   )}
@@ -2975,14 +3056,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {sttHealth && (
                     <div
                       data-testid="settings-voice-stt-health"
+                      role="status"
+                      aria-live="polite"
                       className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
-                        sttHealth.ok
+                        sttHealth.ok && sttHealth.hasVoiceModels !== false
                           ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
                           : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
                       }`}
                     >
                       {sttHealth.ok
-                        ? `Connected · ${sttHealth.models.length} model${sttHealth.models.length === 1 ? '' : 's'} discovered`
+                        ? sttHealth.warning ||
+                          `Connected · ${sttHealth.models.length} model${sttHealth.models.length === 1 ? '' : 's'} discovered`
                         : sttHealth.error || 'STT server unreachable'}
                     </div>
                   )}
@@ -2991,14 +3075,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
                       Whisper / STT Model
                     </label>
-                    <input
-                      type="text"
-                      aria-label="Local STT model"
-                      data-testid="settings-voice-stt-model"
+                    <SettingsSelect
+                      ariaLabel="Local STT model"
+                      testId="settings-voice-stt-model"
+                      mono
+                      compact
+                      searchable
+                      allowCustom
+                      searchPlaceholder="Filter or enter STT model ID (e.g. Systran/faster-whisper-small)…"
+                      customLabelPrefix="Use model"
                       value={voiceConfig.sttModel}
-                      onChange={(e) => updateVoice({ sttModel: e.target.value })}
-                      placeholder="Systran/faster-whisper-small"
-                      className={`${inputClass} font-mono`}
+                      onChange={(val) => updateVoice({ sttModel: val })}
+                      options={(() => {
+                        const seen = new Set<string>();
+                        const merged: SettingsSelectOption[] = [];
+                        if (voiceConfig.sttPreset === 'ollama') {
+                          for (const m of models) {
+                            if (!isLikelyOllamaVoiceModel(m.name) || seen.has(m.name)) continue;
+                            seen.add(m.name);
+                            merged.push({
+                              value: m.name,
+                              label: m.name,
+                              group: 'Installed Ollama Audio Models',
+                            });
+                          }
+                        }
+                        for (const m of sttHealth?.models || []) {
+                          if (seen.has(m)) continue;
+                          seen.add(m);
+                          merged.push({ value: m, label: m, group: 'Server Models' });
+                        }
+                        const presetDefault =
+                          LOCAL_STT_PRESETS[voiceConfig.sttPreset]?.defaultModel;
+                        if (presetDefault && !seen.has(presetDefault)) {
+                          seen.add(presetDefault);
+                          merged.push({
+                            value: presetDefault,
+                            label: presetDefault,
+                            group: 'Preset Default',
+                          });
+                        }
+                        if (voiceConfig.sttModel && !seen.has(voiceConfig.sttModel)) {
+                          merged.unshift({
+                            value: voiceConfig.sttModel,
+                            label: voiceConfig.sttModel,
+                            group: 'Current',
+                          });
+                        }
+                        return merged;
+                      })()}
                     />
                   </div>
                 </div>
@@ -3381,14 +3506,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <Pencil className="w-3 h-3" />
                             </button>
                             {onDeleteCustomProfile && (
-                              <button
-                                type="button"
-                                aria-label={`Delete profile ${prof.name}`}
-                                onClick={() => onDeleteCustomProfile(prof.id)}
-                                className="p-1 rounded text-zinc-400 hover:text-red-500 transition-colors"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
+                              confirmDeleteProfileId === prof.id ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteProfileId(null);
+                                      onDeleteCustomProfile(prof.id);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 transition-colors cursor-pointer"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteProfileId(null)}
+                                    className="px-1 py-0.5 rounded text-[10.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={`Delete profile ${prof.name}`}
+                                  onClick={() => setConfirmDeleteProfileId(prof.id)}
+                                  className="p-1 rounded text-zinc-400 hover:text-red-500 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )
                             )}
                           </div>
                         )}

@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  AudioLines,
   BookMarked,
   Bot,
   Brain,
@@ -14,6 +15,7 @@ import {
   Search,
   SlidersHorizontal,
   Sun,
+  Volume2,
 } from 'lucide-react';
 import type {
   OllamaModelInfo,
@@ -21,6 +23,7 @@ import type {
   StudioSession,
   WorkspaceFile,
 } from '../types/harness';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
 export interface PaletteItem {
   id: string;
@@ -41,6 +44,8 @@ interface CommandPaletteProps {
   activeSessionId: string;
   agentMode: boolean;
   deepResearchMode?: boolean;
+  activeView?: 'chat' | 'routines' | 'voice';
+  ttsAutoRead?: boolean;
   theme: 'dark' | 'light';
   onNewSession: () => void;
   onSelectSession: (id: string) => void;
@@ -49,6 +54,10 @@ interface CommandPaletteProps {
   onOpenArtifact: (art: ParsedArtifact) => void;
   onToggleAgentMode: () => void;
   onToggleDeepResearchMode?: () => void;
+  onToggleVoiceChat?: () => void;
+  onNewVoiceChat?: () => void;
+  onOpenVoiceSettings?: () => void;
+  onToggleTtsAutoRead?: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
   onOpenMemory?: () => void;
@@ -72,6 +81,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   activeSessionId,
   agentMode,
   deepResearchMode = false,
+  activeView = 'chat',
+  ttsAutoRead = false,
   theme,
   onNewSession,
   onSelectSession,
@@ -80,6 +91,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenArtifact,
   onToggleAgentMode,
   onToggleDeepResearchMode,
+  onToggleVoiceChat,
+  onNewVoiceChat,
+  onOpenVoiceSettings,
+  onToggleTtsAutoRead,
   onToggleTheme,
   onOpenSettings,
   onOpenMemory,
@@ -93,6 +108,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useModalFocusTrap({
+    open,
+    containerRef: dialogRef,
+    onClose,
+    initialFocusRef: searchInputRef,
+  });
 
   useEffect(() => {
     if (open) {
@@ -110,6 +134,50 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: 'Workspace',
         onSelect: onNewSession,
       },
+      ...(onToggleVoiceChat
+        ? [
+            {
+              id: 'act-voice-chat',
+              category: 'Actions' as const,
+              label: activeView === 'voice' ? 'Exit Live Voice Chat' : 'Open Live Voice Chat',
+              hint: activeView === 'voice' ? 'Return to text chat' : 'Hands-free audio',
+              onSelect: onToggleVoiceChat,
+            },
+          ]
+        : []),
+      ...(onNewVoiceChat
+        ? [
+            {
+              id: 'act-new-voice-chat',
+              category: 'Actions' as const,
+              label: 'New Voice Chat',
+              hint: 'Fresh voice session',
+              onSelect: onNewVoiceChat,
+            },
+          ]
+        : []),
+      ...(onToggleTtsAutoRead
+        ? [
+            {
+              id: 'act-toggle-tts',
+              category: 'Actions' as const,
+              label: ttsAutoRead ? 'Disable Read Aloud (TTS)' : 'Enable Read Aloud (TTS)',
+              hint: ttsAutoRead ? 'Auto-read ON' : 'Read replies aloud',
+              onSelect: onToggleTtsAutoRead,
+            },
+          ]
+        : []),
+      ...(onOpenVoiceSettings
+        ? [
+            {
+              id: 'act-voice-settings',
+              category: 'Actions' as const,
+              label: 'Open Voice & Audio Settings',
+              hint: 'TTS · STT · VAD · Barge-in',
+              onSelect: onOpenVoiceSettings,
+            },
+          ]
+        : []),
       {
         id: 'act-toggle-agent',
         category: 'Actions',
@@ -282,8 +350,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     activeSessionId,
     agentMode,
     deepResearchMode,
+    activeView,
+    ttsAutoRead,
     theme,
     onNewSession,
+    onToggleVoiceChat,
+    onNewVoiceChat,
+    onToggleTtsAutoRead,
+    onOpenVoiceSettings,
     onToggleAgentMode,
     onToggleDeepResearchMode,
     onOpenMemory,
@@ -323,6 +397,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const getIcon = (item: PaletteItem) => {
     if (item.id === 'act-new-session') return <Plus className="w-3.5 h-3.5 text-blue-500" />;
+    if (item.id === 'act-voice-chat' || item.id === 'act-new-voice-chat') {
+      return <AudioLines className="w-3.5 h-3.5 text-sky-500" />;
+    }
+    if (item.id === 'act-toggle-tts') return <Volume2 className="w-3.5 h-3.5 text-sky-500" />;
+    if (item.id === 'act-voice-settings') {
+      return <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />;
+    }
     if (item.id === 'act-toggle-agent') return <Bot className="w-3.5 h-3.5 text-emerald-500" />;
     if (item.id === 'act-toggle-research') return <Compass className="w-3.5 h-3.5 text-cyan-500" />;
     if (item.id === 'act-memory') return <Brain className="w-3.5 h-3.5 text-blue-500" />;
@@ -373,20 +454,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
-        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center gap-3 px-4 py-3 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <Search className="w-4 h-4 text-zinc-400 shrink-0" />
           <input
+            ref={searchInputRef}
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search files, models, artifacts, sessions, or actions..."
+            placeholder="Search files, models, artifacts, sessions, voice, or actions..."
             aria-label="Command palette search"
             className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
           />

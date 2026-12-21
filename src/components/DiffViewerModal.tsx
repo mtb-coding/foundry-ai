@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   Columns2,
   FileCode2,
@@ -37,6 +38,9 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
 }) => {
   const [selectedPath, setSelectedPath] = useState<string>('');
   const [layout, setLayout] = useState<'split' | 'unified'>('split');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap({ open, containerRef: dialogRef, onClose });
 
   useEffect(() => {
     if (!open) return;
@@ -44,15 +48,6 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
       prev && entries.some((e) => e.path === prev) ? prev : entries[0]?.path || ''
     );
   }, [open, entries]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
 
   const activeEntry = useMemo(
     () => entries.find((e) => e.path === selectedPath) || entries[0] || null,
@@ -89,7 +84,8 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-6xl h-[82vh] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] shadow-2xl flex flex-col overflow-hidden"
+        ref={dialogRef}
+        className="w-full max-w-6xl h-[82vh] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-card)] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

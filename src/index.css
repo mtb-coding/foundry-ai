@@ -5,6 +5,21 @@
   :root {
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --surface-canvas: #fafafa;
+    --surface-sidebar: #f4f4f5;
+    --surface-panel: #ffffff;
+    --surface-card: #fafafa;
+    --surface-elevated: #ffffff;
+    --surface-subtle: #f4f4f5;
+  }
+
+  .dark {
+    --surface-canvas: #111113;
+    --surface-sidebar: #0b0b0d;
+    --surface-panel: #18181b;
+    --surface-card: #141418;
+    --surface-elevated: #16161a;
+    --surface-subtle: #111113;
   }
 
   html {
@@ -16,6 +31,19 @@
   code, pre, kbd, samp, .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a[href]:focus-visible,
+  summary:focus-visible,
+  select:focus-visible,
+  input[type='checkbox']:focus-visible,
+  input[type='range']:focus-visible,
+  [role='button']:focus-visible,
+  [role='tab']:focus-visible,
+  [role='option']:focus-visible {
+    outline: 2px solid rgba(14, 165, 233, 0.7);
+    outline-offset: 2px;
   }
 }
 

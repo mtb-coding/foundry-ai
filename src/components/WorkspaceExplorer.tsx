@@ -259,7 +259,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           type="button"
           onClick={() => onDeleteFile(node.path)}
           aria-label={`Delete ${node.path}`}
-          className="opacity-0 group-hover:opacity-100 p-1 text-zinc-400 hover:text-red-500 transition-opacity"
+          className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-red-500 transition-opacity"
         >
           <Trash2 className="w-3 h-3" />
         </button>

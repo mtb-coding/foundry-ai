@@ -6,6 +6,7 @@ import {
   clampVadSilenceMs,
   computeFrequencyBins,
   computeRmsFromPcm,
+  computeVocalBandEnergy,
   createBargeInState,
   createVadState,
   sensitivityToVadThreshold,
@@ -195,3 +196,67 @@ test('buildVoiceSessionTitle extracts and truncates the first user utterance cle
   assert.ok(longTitle.endsWith('…'));
   assert.ok(longTitle.length <= 45);
 });
+
+test('computeVocalBandEnergy isolates human vocal frequencies and rejects sub-300Hz rumble', () => {
+  const rumbleOnly = new Uint8Array(128);
+  rumbleOnly[0] = 240; // DC / <187Hz at 48kHz / 256 FFT
+  assert.equal(computeVocalBandEnergy(rumbleOnly, 48_000, 256), 0);
+
+  const vocalSpectrum = new Uint8Array(128);
+  for (let i = 2; i <= 18; i++) vocalSpectrum[i] = 200; // ~375Hz–3375Hz
+  const vocalEnergy = computeVocalBandEnergy(vocalSpectrum, 48_000, 256);
+  assert.ok(vocalEnergy > 0.7);
+});
+
+test('stepVadState adapts to steady ambient noise floor, rejects low-vocal thumps, and applies hysteresis', () => {
+  const cfg = {
+    speechThreshold: 0.03,
+    minSpeechMs: 300,
+    silenceMs: 800,
+    maxUtteranceMs: 25_000,
+  };
+
+  let state = createVadState(0);
+  // Feed 8 frames of steady noisy room hum (rms=0.025 below base threshold)
+  for (let i = 1; i <= 8; i++) {
+    const r = stepVadState(state, { rms: 0.025, nowMs: i * 50, vocalEnergy: 0.02 }, cfg);
+    assert.equal(r.action, 'none');
+    state = r.state;
+  }
+  // Effective threshold should now be elevated above ambient hum (~0.025 * 2.1 + 0.008 = ~0.0605)
+  const humSpike = stepVadState(state, { rms: 0.045, nowMs: 450, vocalEnergy: 0.02 }, cfg);
+  assert.equal(humSpike.state.isSpeechActive, false);
+  state = humSpike.state;
+
+  // Low-frequency desk thump (high rms=0.08, near-zero vocalEnergy=0.01) is rejected
+  const thump = stepVadState(state, { rms: 0.08, nowMs: 500, vocalEnergy: 0.01 }, cfg);
+  assert.equal(thump.state.isSpeechActive, false);
+  state = thump.state;
+
+  // Clear human voice triggers speech_started
+  const voiceStart = stepVadState(state, { rms: 0.14, nowMs: 550, vocalEnergy: 0.35 }, cfg);
+  assert.equal(voiceStart.action, 'speech_started');
+  assert.equal(voiceStart.state.isSpeechActive, true);
+  state = voiceStart.state;
+
+  // Hysteresis sustains speech across a quieter syllable strictly below the ~0.0626 start threshold yet above the ~0.0451 release threshold
+  const quietSyllable = stepVadState(state, { rms: 0.052, nowMs: 650, vocalEnergy: 0.2 }, cfg);
+  assert.equal(quietSyllable.state.isSpeechActive, true);
+});
+
+test('stepBargeInState ignores low-frequency bumps when vocalEnergy is absent', () => {
+  const cfg = { threshold: 0.06, holdMs: 200, dropoutToleranceMs: 80 };
+  let state = createBargeInState();
+  // Desk bump with low vocal energy does not accumulate barge-in hold
+  let res = stepBargeInState(state, { rms: 0.09, nowMs: 100, vocalEnergy: 0.01 }, cfg);
+  assert.equal(res.triggered, false);
+  assert.equal(res.progress, 0);
+  state = res.state;
+
+  // Genuine voice with vocalEnergy triggers after holdMs
+  res = stepBargeInState(state, { rms: 0.09, nowMs: 200, vocalEnergy: 0.25 }, cfg);
+  state = res.state;
+  res = stepBargeInState(state, { rms: 0.09, nowMs: 420, vocalEnergy: 0.25 }, cfg);
+  assert.equal(res.triggered, true);
+});
+

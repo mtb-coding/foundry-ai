@@ -728,7 +728,7 @@ function MarkdownTable({
   );
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
   text,
   theme = 'dark',
   sources,
@@ -1051,4 +1051,5 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
       })}
     </div>
   );
-};
+});
+MarkdownRenderer.displayName = 'MarkdownRenderer';

@@ -164,6 +164,71 @@ export function normalizeSafeOpenAiBase(
   }
 }
 
+/**
+ * Validates a local voice server base URL. Unlike normalizeSafeOpenAiBase,
+ * missing/empty URLs return null instead of silently defaulting to LM Studio.
+ */
+export function normalizeSafeVoiceBase(rawUrl: string | undefined): string | null {
+  const candidate = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!candidate) return null;
+  return normalizeSafeOpenAiBase(candidate, '');
+}
+
+function isLoopbackVoiceHostname(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return false;
+  if (LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost')) return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true;
+  const v4Mapped = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4Mapped && /^127\./.test(v4Mapped[1])) return true;
+  const v4MappedHex = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (v4MappedHex) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    if (((hi >> 8) & 255) === 127) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true when it is safe to forward LOCAL_VOICE_API_KEY to targetBaseUrl:
+ * either the target is a loopback address or explicitly listed in LOCAL_VOICE_ALLOWED_HOSTS.
+ */
+export function isVoiceApiKeyAllowedForTarget(
+  targetBaseUrl: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  try {
+    const parsed = new URL(targetBaseUrl);
+    if (isLoopbackVoiceHostname(parsed.hostname)) return true;
+
+    const rawAllowlist = (env.LOCAL_VOICE_ALLOWED_HOSTS || '').trim();
+    if (!rawAllowlist) return false;
+
+    const targetHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const targetHostPort = parsed.host.toLowerCase();
+    const targetOrigin = parsed.origin.toLowerCase();
+
+    for (const rawEntry of rawAllowlist.split(',')) {
+      const entry = rawEntry.trim().toLowerCase().replace(/\/+$/, '');
+      if (!entry) continue;
+      if (entry === targetOrigin || entry === targetHostPort || entry === targetHost) {
+        return true;
+      }
+      if (entry.startsWith('http://') || entry.startsWith('https://')) {
+        try {
+          const allowedUrl = new URL(entry);
+          if (allowedUrl.origin.toLowerCase() === targetOrigin) return true;
+        } catch {
+          // ignore malformed allowlist entry
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function isPrivateOrLoopbackHost(rawHost: string): boolean {
   const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host || isBlockedOllamaHost(host)) return true;

@@ -284,7 +284,7 @@ function getStepDisplayArgs(step: AgentToolStep): string | null {
   }
 }
 
-export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
+export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React.memo(({
   entries: providedEntries,
   rounds,
   steps = [],
@@ -1128,4 +1128,5 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = ({
       })()}
     </div>
   );
-};
+});
+AgentActivityTimeline.displayName = 'AgentActivityTimeline';

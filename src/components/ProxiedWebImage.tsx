@@ -161,7 +161,7 @@ export const ProxiedWebImage: React.FC<ProxiedWebImageProps> = ({ image, compact
             onClick={() => setLightboxOpen(true)}
             aria-label={`Expand ${image.alt}`}
             title="View full size"
-            className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity hover:bg-black/90"
+            className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 text-white [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 transition-opacity hover:bg-black/90"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>

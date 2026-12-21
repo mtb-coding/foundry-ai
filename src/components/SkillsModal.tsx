@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   BookMarked,
   Check,
@@ -55,15 +56,9 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
   const [formOpen, setFormOpen] = useState(false);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  useModalFocusTrap({ open, containerRef: dialogRef, onClose });
 
   const filteredSkills = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -185,11 +180,12 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Agent Skills"
         data-testid="skills-modal"
-        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">

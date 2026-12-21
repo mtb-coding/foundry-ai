@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   FileText,
   FolderKanban,
@@ -58,14 +59,9 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
     setError(null);
   }, [open, project]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap({ open, containerRef: dialogRef, onClose });
 
   if (!open) return null;
 
@@ -152,12 +148,13 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={project ? 'Edit Project' : 'New Project'}
         data-testid="project-modal"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
       >
         <div className="px-5 py-4 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
