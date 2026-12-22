@@ -1640,6 +1640,11 @@ export default function App() {
     return chatModels[0]?.name || availableModels[0]?.name || DEMO_LOCAL_MODELS[0].name;
   }, [chatModels, availableModels, activeSession.model]);
 
+  const isVerifiedLiveModel = useMemo(
+    () => liveModels.some((m) => m.name === activeModel),
+    [liveModels, activeModel]
+  );
+
   useEffect(() => {
     let cancelled = false;
     const currentInfo = availableModels.find((m) => m.name === activeModel);
@@ -1671,6 +1676,11 @@ export default function App() {
       setThinkingCapability(optimisticCap);
       setThinkingSupported(optimisticCap.mode !== 'none');
       setVisionSupported(Boolean(currentInfo.isVision));
+    }
+    const isOllamaProvider = !settings.provider || settings.provider === 'ollama';
+    if (isOllamaProvider && !isVerifiedLiveModel) {
+      // Avoid calling /api/ollama/show with DEMO_LOCAL_MODELS before liveModels loads
+      return;
     }
     resolveModelCapabilities({
       model: activeModel,
@@ -1712,6 +1722,7 @@ export default function App() {
   }, [
     activeModel,
     availableModels,
+    isVerifiedLiveModel,
     settings.demoMode,
     settings.endpoint,
     settings.transport,
