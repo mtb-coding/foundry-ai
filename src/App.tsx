@@ -90,6 +90,7 @@ import { normalizeFilePath } from './utils/workspaceTree';
 import { mergeMessageAttachments } from './utils/chatAttachments';
 import {
   checkProviderHealth,
+  clearThinkingSupportCache,
   extractMemoriesWithModel,
   generateChatTitleWithOllama,
   generateFollowUpsWithOllama,
@@ -598,6 +599,7 @@ export default function App() {
   const settingsRef = useRef<InferenceSettings>(settings);
   settingsRef.current = settings;
   const [liveModels, setLiveModels] = useState<OllamaModelInfo[]>([]);
+  const [liveModelsVersion, setLiveModelsVersion] = useState(0);
   const [connectionStatus, setConnectionStatus] = useState<{
     ok: boolean;
     version: string | null;
@@ -1514,12 +1516,16 @@ export default function App() {
         checking: false,
       });
       if (result.ok && result.models.length > 0) {
+        clearThinkingSupportCache();
         setLiveModels(result.models);
+        setLiveModelsVersion((v) => v + 1);
         if (autoSwitchToLive) {
           setSettings((prev) => ({ ...prev, demoMode: false }));
         }
       } else if (!autoSwitchToLive) {
+        clearThinkingSupportCache();
         setLiveModels([]);
+        setLiveModelsVersion((v) => v + 1);
       }
     },
     [
@@ -1723,6 +1729,8 @@ export default function App() {
     activeModel,
     availableModels,
     isVerifiedLiveModel,
+    liveModelsVersion,
+    connectionStatus.ok,
     settings.demoMode,
     settings.endpoint,
     settings.transport,
@@ -2241,7 +2249,9 @@ export default function App() {
           checking: false,
         });
         if (probe.ok && probe.models.length > 0) {
+          clearThinkingSupportCache();
           setLiveModels(probe.models);
+          setLiveModelsVersion((v) => v + 1);
         }
       }
 

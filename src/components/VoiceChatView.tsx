@@ -432,6 +432,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   voiceConfigRef.current = voiceConfig;
   const turnTokenRef = useRef(0);
   const pttHoldingRef = useRef(false);
+  const pttListenTokenRef = useRef<number | null>(null);
   const activeStreamSpeechRef = useRef<StreamingSpeechSession | null>(null);
 
   // High-frequency acoustic meter values kept in refs and painted directly to DOM bars
@@ -724,6 +725,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
   const stopAllVoiceActivity = useCallback(() => {
     turnTokenRef.current += 1;
     pttHoldingRef.current = false;
+    pttListenTokenRef.current = null;
     setPttHolding(false);
     clearTimers();
     stopBargeInMonitor();
@@ -1076,6 +1078,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     ) => {
       const myTurnToken = ++turnTokenRef.current;
       pttHoldingRef.current = false;
+      pttListenTokenRef.current = null;
       setPttHolding(false);
       clearTimers();
       stopBargeInMonitor();
@@ -1369,7 +1372,12 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
             : {}),
         },
       });
-      if (!mountedRef.current || turnTokenRef.current !== listenToken) {
+      if (
+        !mountedRef.current ||
+        turnTokenRef.current !== listenToken ||
+        (pttListenTokenRef.current === listenToken && !pttHoldingRef.current)
+      ) {
+        if (pttListenTokenRef.current === listenToken) pttListenTokenRef.current = null;
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -1443,11 +1451,23 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
         void submitVoiceUtterance(sttRes.text);
       };
 
+      if (
+        !mountedRef.current ||
+        turnTokenRef.current !== listenToken ||
+        (pttListenTokenRef.current === listenToken && !pttHoldingRef.current)
+      ) {
+        if (pttListenTokenRef.current === listenToken) pttListenTokenRef.current = null;
+        stopMicHardware({ cancel: true });
+        return;
+      }
+      if (pttListenTokenRef.current === listenToken) pttListenTokenRef.current = null;
       phaseRef.current = 'listening';
       setPhase('listening');
       attachMicWaveformAnalyser(stream, true);
       recorder.start(250);
     } catch (err) {
+      if (pttListenTokenRef.current === listenToken) pttListenTokenRef.current = null;
+      if (!mountedRef.current || turnTokenRef.current !== listenToken) return;
       stopMicHardware({ cancel: true });
       phaseRef.current = 'idle';
       setPhase('idle');
@@ -1742,16 +1762,28 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
     setPttHolding(true);
     setNotice(null);
     startListening();
+    if (pttHoldingRef.current) {
+      pttListenTokenRef.current = turnTokenRef.current;
+    }
   }, [clearTimers, isStreaming, onStopGeneration, startListening]);
 
   const handlePttRelease = useCallback(() => {
     if (!pttHoldingRef.current) return;
     pttHoldingRef.current = false;
     setPttHolding(false);
+    const pendingToken = pttListenTokenRef.current;
+    pttListenTokenRef.current = null;
     if (phaseRef.current === 'listening') {
       finishListeningAndSubmit();
+      return;
     }
-  }, [finishListeningAndSubmit]);
+    if (pendingToken !== null && turnTokenRef.current === pendingToken) {
+      turnTokenRef.current += 1;
+      stopMicHardware({ cancel: true });
+      phaseRef.current = 'idle';
+      setPhase('idle');
+    }
+  }, [finishListeningAndSubmit, stopMicHardware]);
 
   const handleMicToggle = useCallback(() => {
     unlockLocalVoiceAudioContext();

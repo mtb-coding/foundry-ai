@@ -223,6 +223,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const micCalStreamRef = useRef<MediaStream | null>(null);
   const micCalCtxRef = useRef<AudioContext | null>(null);
   const micCalRafRef = useRef<number | null>(null);
+  const micCalTokenRef = useRef(0);
+  const micCalStartingRef = useRef(false);
+  const settingsOpenRef = useRef(open);
+  settingsOpenRef.current = open;
+  const mountedRef = useRef(true);
   const micMeterFillRef = useRef<HTMLDivElement | null>(null);
   const micMeterRmsRef = useRef<HTMLSpanElement | null>(null);
   const voiceSensitivityRef = useRef<number>(
@@ -231,7 +236,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   voiceSensitivityRef.current = resolveVoiceSettings(settings.voice).voiceChatVadSensitivity;
   const audioOutputSupported = isAudioOutputSelectionSupported();
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const stopMicCalibration = useCallback(() => {
+    micCalTokenRef.current += 1;
+    micCalStartingRef.current = false;
     if (micCalRafRef.current !== null && typeof window !== 'undefined') {
       window.cancelAnimationFrame(micCalRafRef.current);
       micCalRafRef.current = null;
@@ -460,7 +474,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleToggleMicCalibration = async () => {
-    if (micCalibrating) {
+    if (micCalibrating || micCalStartingRef.current) {
       stopMicCalibration();
       return;
     }
@@ -477,6 +491,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
 
+    const token = ++micCalTokenRef.current;
+    micCalStartingRef.current = true;
+    const isStale = () =>
+      !mountedRef.current || !settingsOpenRef.current || micCalTokenRef.current !== token;
+
+    let acquiredStream: MediaStream | null = null;
+    let createdCtx: AudioContext | null = null;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -486,11 +508,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ...(voiceConfig.inputDeviceId ? { deviceId: { ideal: voiceConfig.inputDeviceId } } : {}),
         },
       });
+      if (isStale()) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      acquiredStream = stream;
       micCalStreamRef.current = stream;
       const ctx = new AudioCtx();
+      createdCtx = ctx;
       micCalCtxRef.current = ctx;
       if (ctx.state === 'suspended') {
         await ctx.resume().catch(() => {});
+      }
+      if (isStale()) {
+        if (micCalCtxRef.current === ctx) micCalCtxRef.current = null;
+        try {
+          void ctx.close();
+        } catch {
+          // ignore
+        }
+        if (micCalStreamRef.current === stream) micCalStreamRef.current = null;
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+        return;
       }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -500,6 +551,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       const timeData = new Uint8Array(analyser.frequencyBinCount);
       const freqData = new Uint8Array(analyser.frequencyBinCount);
+      micCalStartingRef.current = false;
       setMicCalibrating(true);
       void refreshAudioDevices();
 
@@ -524,12 +576,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       micCalRafRef.current = window.requestAnimationFrame(tick);
     } catch (err) {
+      if (createdCtx && micCalCtxRef.current !== createdCtx) {
+        try {
+          void createdCtx.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (acquiredStream && micCalStreamRef.current !== acquiredStream) {
+        for (const track of acquiredStream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (isStale()) return;
       stopMicCalibration();
       setMicCalibrationError(
         err instanceof Error && err.name === 'NotAllowedError'
           ? 'Microphone permission was denied.'
           : 'Could not open the selected microphone.'
       );
+    } finally {
+      if (micCalTokenRef.current === token) {
+        micCalStartingRef.current = false;
+      }
     }
   };
 
