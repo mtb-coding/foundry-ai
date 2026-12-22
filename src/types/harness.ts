@@ -535,6 +535,14 @@ export interface VoiceSettings {
   voiceChatVadSilenceMs: number;
   /** Mic VAD sensitivity (0.1 = strict / noisy room, 1.0 = very sensitive). */
   voiceChatVadSensitivity: number;
+  /** Voice Chat input capture mode ('vad' hands-free auto-send or 'ptt' hold-to-speak push-to-talk). */
+  voiceChatInputMode: 'vad' | 'ptt';
+  /** Speech-to-text language hint ('auto' or BCP-47 / ISO-639-1 tag such as 'en', 'es', 'ja'). */
+  sttLanguage: string;
+  /** Preferred audio input (microphone) MediaDeviceInfo.deviceId (empty = system default). */
+  inputDeviceId?: string;
+  /** Preferred audio output (speaker) MediaDeviceInfo.deviceId (empty = system default, applied via setSinkId when supported). */
+  outputDeviceId?: string;
   /** Automatically persist Voice Chat turns directly into Foundry's chat history. */
   voiceChatSaveToHistory: boolean;
 }

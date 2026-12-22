@@ -99,6 +99,7 @@ import {
   RECOMMENDED_OLLAMA_VOICE_MODELS,
   checkLocalVoiceServer,
   deriveOllamaVoiceEndpoint,
+  isAudioOutputSelectionSupported,
   isLikelyOllamaVoiceModel,
   resolveVoiceSettings,
   speakWithLocalVoice,
@@ -106,6 +107,13 @@ import {
   unlockLocalVoiceAudioContext,
   type LocalVoiceHealthResult,
 } from '../utils/localVoice';
+import {
+  STT_LANGUAGE_OPTIONS,
+  computeRmsFromPcm,
+  computeVocalBandEnergy,
+  normalizeSttLanguage,
+  sensitivityToVadThreshold,
+} from '../utils/voiceActivity';
 import { getBrowserSpeechVoices } from '../utils/speechSynthesis';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
@@ -205,6 +213,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   previewSpeakingRef.current = previewSpeaking;
   const [previewNotice, setPreviewNotice] = useState<string | null>(null);
   const [browserVoices, setBrowserVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [audioOutputDevices, setAudioOutputDevices] = useState<MediaDeviceInfo[]>([]);
+  const [loadingAudioDevices, setLoadingAudioDevices] = useState(false);
+  const [audioDeviceNotice, setAudioDeviceNotice] = useState<string | null>(null);
+  const [micCalibrating, setMicCalibrating] = useState(false);
+  const [micCalibrationError, setMicCalibrationError] = useState<string | null>(null);
+  const [micSpeechDetected, setMicSpeechDetected] = useState(false);
+  const micCalStreamRef = useRef<MediaStream | null>(null);
+  const micCalCtxRef = useRef<AudioContext | null>(null);
+  const micCalRafRef = useRef<number | null>(null);
+  const micMeterFillRef = useRef<HTMLDivElement | null>(null);
+  const micMeterRmsRef = useRef<HTMLSpanElement | null>(null);
+  const voiceSensitivityRef = useRef<number>(
+    resolveVoiceSettings(settings.voice).voiceChatVadSensitivity
+  );
+  voiceSensitivityRef.current = resolveVoiceSettings(settings.voice).voiceChatVadSensitivity;
+  const audioOutputSupported = isAudioOutputSelectionSupported();
+
+  const stopMicCalibration = useCallback(() => {
+    if (micCalRafRef.current !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(micCalRafRef.current);
+      micCalRafRef.current = null;
+    }
+    if (micCalCtxRef.current) {
+      try {
+        void micCalCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      micCalCtxRef.current = null;
+    }
+    if (micCalStreamRef.current) {
+      for (const track of micCalStreamRef.current.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      micCalStreamRef.current = null;
+    }
+    if (micMeterFillRef.current) {
+      micMeterFillRef.current.style.width = '0%';
+    }
+    if (micMeterRmsRef.current) {
+      micMeterRmsRef.current.textContent = '0.000';
+    }
+    setMicCalibrating(false);
+    setMicSpeechDetected(false);
+  }, []);
+
+  const refreshAudioDevices = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+      setAudioInputDevices([]);
+      setAudioOutputDevices([]);
+      return;
+    }
+    setLoadingAudioDevices(true);
+    setAudioDeviceNotice(null);
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter((d) => d.kind === 'audioinput' && d.deviceId);
+      const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.deviceId);
+      setAudioInputDevices(inputs);
+      setAudioOutputDevices(outputs);
+      const hasUnlabeled = [...inputs, ...outputs].some((d) => !d.label);
+      if (hasUnlabeled && (inputs.length > 0 || outputs.length > 0)) {
+        setAudioDeviceNotice(
+          'Click Test Mic below or allow microphone permission to show full device names.'
+        );
+      }
+    } catch {
+      setAudioDeviceNotice('Unable to enumerate audio devices in this browser.');
+    } finally {
+      setLoadingAudioDevices(false);
+    }
+  }, []);
 
   useModalFocusTrap({
     open,
@@ -274,17 +359,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         previewSpeakingRef.current = false;
         setPreviewSpeaking(false);
       }
+      stopMicCalibration();
       return;
     }
     setBrowserVoices(getBrowserSpeechVoices());
+    void refreshAudioDevices();
+    const cleanups: Array<() => void> = [];
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const handleVoicesChanged = () => setBrowserVoices(getBrowserSpeechVoices());
       window.speechSynthesis.addEventListener?.('voiceschanged', handleVoicesChanged);
-      return () => {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', handleVoicesChanged);
-      };
+      cleanups.push(() =>
+        window.speechSynthesis.removeEventListener?.('voiceschanged', handleVoicesChanged)
+      );
     }
-  }, [open]);
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      const handleDeviceChange = () => {
+        void refreshAudioDevices();
+      };
+      navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+      cleanups.push(() =>
+        navigator.mediaDevices.removeEventListener?.('devicechange', handleDeviceChange)
+      );
+    }
+    return () => {
+      stopMicCalibration();
+      for (const fn of cleanups) fn();
+    };
+  }, [open, refreshAudioDevices, stopMicCalibration]);
 
   useEffect(() => {
     if (!open || !initialSection) return;
@@ -356,6 +457,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const res = await checkLocalVoiceServer(voiceConfig.sttEndpoint);
     setSttHealth(res);
     setCheckingSttHealth(false);
+  };
+
+  const handleToggleMicCalibration = async () => {
+    if (micCalibrating) {
+      stopMicCalibration();
+      return;
+    }
+    setMicCalibrationError(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicCalibrationError('Microphone access is unavailable in this browser.');
+      return;
+    }
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      setMicCalibrationError('Web Audio API is unavailable for live mic metering.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          ...(voiceConfig.inputDeviceId ? { deviceId: { ideal: voiceConfig.inputDeviceId } } : {}),
+        },
+      });
+      micCalStreamRef.current = stream;
+      const ctx = new AudioCtx();
+      micCalCtxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.65;
+      source.connect(analyser);
+
+      const timeData = new Uint8Array(analyser.frequencyBinCount);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      setMicCalibrating(true);
+      void refreshAudioDevices();
+
+      const tick = () => {
+        if (!micCalCtxRef.current || micCalCtxRef.current !== ctx) return;
+        analyser.getByteTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
+        const rms = computeRmsFromPcm(timeData, true);
+        const vocalEnergy = computeVocalBandEnergy(freqData, ctx.sampleRate, analyser.fftSize);
+        const { speechThreshold } = sensitivityToVadThreshold(voiceSensitivityRef.current);
+        const pct = Math.max(0, Math.min(100, (rms / 0.16) * 100));
+        if (micMeterFillRef.current) {
+          micMeterFillRef.current.style.width = `${pct.toFixed(1)}%`;
+        }
+        if (micMeterRmsRef.current) {
+          micMeterRmsRef.current.textContent = rms.toFixed(3);
+        }
+        const detected = rms >= speechThreshold && vocalEnergy >= 0.05;
+        setMicSpeechDetected((prev) => (prev === detected ? prev : detected));
+        micCalRafRef.current = window.requestAnimationFrame(tick);
+      };
+
+      micCalRafRef.current = window.requestAnimationFrame(tick);
+    } catch (err) {
+      stopMicCalibration();
+      setMicCalibrationError(
+        err instanceof Error && err.name === 'NotAllowedError'
+          ? 'Microphone permission was denied.'
+          : 'Could not open the selected microphone.'
+      );
+    }
   };
 
   const handleToggleVoicePreview = () => {
@@ -3129,6 +3304,184 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
+              {/* STT Language & Capture Mode (shared by Browser Web Speech & Local Whisper) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                    Speech Input Language
+                  </label>
+                  <SettingsSelect
+                    ariaLabel="Speech input language"
+                    testId="settings-voice-stt-language"
+                    compact
+                    searchable
+                    allowCustom
+                    searchPlaceholder="Filter or enter ISO language code (e.g. en, es, ja, pt-BR)…"
+                    customLabelPrefix="Use language"
+                    value={voiceConfig.sttLanguage}
+                    onChange={(val) => updateVoice({ sttLanguage: normalizeSttLanguage(val) })}
+                    options={(() => {
+                      const base: SettingsSelectOption[] = STT_LANGUAGE_OPTIONS.map((opt) => ({
+                        value: opt.value,
+                        label: opt.label,
+                        description:
+                          opt.value === 'auto'
+                            ? 'Uses browser locale or Whisper auto-detection'
+                            : `Browser ${opt.browserLocale} · Whisper "${opt.value}"`,
+                      }));
+                      if (
+                        voiceConfig.sttLanguage &&
+                        !base.some((o) => o.value === voiceConfig.sttLanguage)
+                      ) {
+                        base.unshift({
+                          value: voiceConfig.sttLanguage,
+                          label: `Custom (${voiceConfig.sttLanguage})`,
+                        });
+                      }
+                      return base;
+                    })()}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                    Voice Chat Capture Mode
+                  </label>
+                  <SettingsSelect
+                    ariaLabel="Voice chat capture mode"
+                    testId="settings-voice-input-mode"
+                    compact
+                    value={voiceConfig.voiceChatInputMode}
+                    onChange={(val) =>
+                      updateVoice({ voiceChatInputMode: val === 'ptt' ? 'ptt' : 'vad' })
+                    }
+                    options={[
+                      {
+                        value: 'vad',
+                        label: 'Hands-free (VAD)',
+                        description: 'Open mic with automatic pause detection',
+                      },
+                      {
+                        value: 'ptt',
+                        label: 'Push-to-Talk (Hold Space)',
+                        description: 'Hold Space or mic button to speak; ideal for noisy rooms',
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {/* Audio Input & Output Devices */}
+              <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    Audio Devices
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-voice-refresh-devices-btn"
+                    disabled={loadingAudioDevices}
+                    onClick={() => void refreshAudioDevices()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${loadingAudioDevices ? 'animate-spin' : ''}`}
+                    />
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                      Input Microphone
+                    </label>
+                    <SettingsSelect
+                      ariaLabel="Input microphone device"
+                      testId="settings-voice-input-device"
+                      compact
+                      value={voiceConfig.inputDeviceId || ''}
+                      onChange={(val) => {
+                        updateVoice({ inputDeviceId: val });
+                        if (micCalibrating) {
+                          stopMicCalibration();
+                        }
+                      }}
+                      options={(() => {
+                        const opts: SettingsSelectOption[] = [
+                          {
+                            value: '',
+                            label: 'System default microphone',
+                            description: 'Follow OS audio input device',
+                          },
+                          ...audioInputDevices.map((dev, idx) => ({
+                            value: dev.deviceId,
+                            label: dev.label || `Microphone ${idx + 1}`,
+                          })),
+                        ];
+                        if (
+                          voiceConfig.inputDeviceId &&
+                          !opts.some((o) => o.value === voiceConfig.inputDeviceId)
+                        ) {
+                          opts.push({
+                            value: voiceConfig.inputDeviceId,
+                            label: 'Saved microphone (disconnected)',
+                          });
+                        }
+                        return opts;
+                      })()}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                      Speaker Output
+                    </label>
+                    <SettingsSelect
+                      ariaLabel="Speaker output device"
+                      testId="settings-voice-output-device"
+                      compact
+                      disabled={!audioOutputSupported}
+                      value={voiceConfig.outputDeviceId || ''}
+                      onChange={(val) => updateVoice({ outputDeviceId: val })}
+                      options={(() => {
+                        const opts: SettingsSelectOption[] = [
+                          {
+                            value: '',
+                            label: audioOutputSupported
+                              ? 'System default speaker'
+                              : 'System default (browser controlled)',
+                            description: audioOutputSupported
+                              ? 'Follow OS output device (applies to local TTS audio)'
+                              : 'This browser does not expose setSinkId output switching',
+                          },
+                          ...audioOutputDevices.map((dev, idx) => ({
+                            value: dev.deviceId,
+                            label: dev.label || `Speaker ${idx + 1}`,
+                          })),
+                        ];
+                        if (
+                          voiceConfig.outputDeviceId &&
+                          !opts.some((o) => o.value === voiceConfig.outputDeviceId)
+                        ) {
+                          opts.push({
+                            value: voiceConfig.outputDeviceId,
+                            label: 'Saved speaker (disconnected)',
+                          });
+                        }
+                        return opts;
+                      })()}
+                    />
+                  </div>
+                </div>
+
+                {audioDeviceNotice && (
+                  <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                    {audioDeviceNotice}
+                  </p>
+                )}
+              </div>
+
               <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <div>
@@ -3154,7 +3507,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       VAD auto-send on natural pause
                     </div>
                     <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                      Automatically detects when you stop speaking and sends your turn.
+                      Automatically detects when you stop speaking and sends your turn
+                      {voiceConfig.voiceChatInputMode === 'ptt'
+                        ? ' (paused while Push-to-Talk is active).'
+                        : '.'}
                     </div>
                   </div>
                   <input
@@ -3166,62 +3522,172 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </label>
 
-                {voiceConfig.voiceChatVadAutoSend && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pl-2.5 border-l-2 border-zinc-200/80 dark:border-white/[0.08]">
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] mb-1">
-                        <label
-                          htmlFor="settings-voice-vad-silence"
-                          className="text-zinc-600 dark:text-zinc-300"
-                        >
-                          Silence pause before send
-                        </label>
-                        <span className="font-mono text-zinc-500 tabular-nums">
-                          {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
-                        </span>
+                {(voiceConfig.voiceChatVadAutoSend || voiceConfig.voiceChatBargeIn) && (() => {
+                  const thresholds = sensitivityToVadThreshold(voiceConfig.voiceChatVadSensitivity);
+                  const speechMarkerPct = Math.min(98, Math.max(2, (thresholds.speechThreshold / 0.16) * 100));
+                  const bargeInMarkerPct = Math.min(98, Math.max(4, (thresholds.bargeInThreshold / 0.16) * 100));
+                  return (
+                    <div className="space-y-3 pl-2.5 border-l-2 border-zinc-200/80 dark:border-white/[0.08]">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {voiceConfig.voiceChatVadAutoSend && (
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] mb-1">
+                              <label
+                                htmlFor="settings-voice-vad-silence"
+                                className="text-zinc-600 dark:text-zinc-300"
+                              >
+                                Silence pause before send
+                              </label>
+                              <span className="font-mono text-zinc-500 tabular-nums">
+                                {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
+                              </span>
+                            </div>
+                            <input
+                              id="settings-voice-vad-silence"
+                              data-testid="settings-voice-vad-silence"
+                              type="range"
+                              min={600}
+                              max={3000}
+                              step={50}
+                              value={voiceConfig.voiceChatVadSilenceMs}
+                              onChange={(e) =>
+                                updateVoice({ voiceChatVadSilenceMs: Number(e.target.value) })
+                              }
+                              className="w-full accent-zinc-900 dark:accent-zinc-100"
+                            />
+                          </div>
+                        )}
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] mb-1">
+                            <label
+                              htmlFor="settings-voice-vad-sensitivity"
+                              className="text-zinc-600 dark:text-zinc-300"
+                            >
+                              Mic VAD sensitivity
+                            </label>
+                            <span className="font-mono text-zinc-500 tabular-nums">
+                              {Math.round(voiceConfig.voiceChatVadSensitivity * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id="settings-voice-vad-sensitivity"
+                            data-testid="settings-voice-vad-sensitivity"
+                            type="range"
+                            min={0.1}
+                            max={1.0}
+                            step={0.05}
+                            value={voiceConfig.voiceChatVadSensitivity}
+                            onChange={(e) =>
+                              updateVoice({ voiceChatVadSensitivity: Number(e.target.value) })
+                            }
+                            className="w-full accent-zinc-900 dark:accent-zinc-100"
+                          />
+                        </div>
                       </div>
-                      <input
-                        id="settings-voice-vad-silence"
-                        data-testid="settings-voice-vad-silence"
-                        type="range"
-                        min={600}
-                        max={3000}
-                        step={50}
-                        value={voiceConfig.voiceChatVadSilenceMs}
-                        onChange={(e) =>
-                          updateVoice({ voiceChatVadSilenceMs: Number(e.target.value) })
-                        }
-                        className="w-full accent-zinc-900 dark:accent-zinc-100"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between text-[11px] mb-1">
-                        <label
-                          htmlFor="settings-voice-vad-sensitivity"
-                          className="text-zinc-600 dark:text-zinc-300"
+
+                      {/* Real-time Mic / VAD Calibration Meter */}
+                      <div
+                        data-testid="settings-voice-vad-calibration-meter"
+                        className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white/80 dark:bg-[#141418] p-2.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="settings-voice-test-mic-btn"
+                              onClick={() => void handleToggleMicCalibration()}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                                micCalibrating
+                                  ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                                  : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
+                              }`}
+                            >
+                              {micCalibrating ? (
+                                <>
+                                  <Square className="w-2.5 h-2.5 fill-current" />
+                                  Stop Mic Test
+                                </>
+                              ) : (
+                                <>
+                                  <Mic className="w-3 h-3" />
+                                  Test Mic &amp; Calibrate
+                                </>
+                              )}
+                            </button>
+                            {micCalibrating && (
+                              <span
+                                data-testid="settings-voice-mic-speech-status"
+                                className={`text-[11px] font-medium ${
+                                  micSpeechDetected
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-zinc-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                {micSpeechDetected ? 'Speech detected' : 'Ambient room level'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                            <span>
+                              RMS <span ref={micMeterRmsRef}>0.000</span>
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>VAD {thresholds.speechThreshold.toFixed(3)}</span>
+                          </div>
+                        </div>
+
+                        <div
+                          className="relative h-2.5 w-full rounded-full bg-zinc-200/90 dark:bg-white/[0.08] overflow-visible"
+                          aria-label="Live microphone RMS calibration level"
                         >
-                          Mic VAD sensitivity
-                        </label>
-                        <span className="font-mono text-zinc-500 tabular-nums">
-                          {Math.round(voiceConfig.voiceChatVadSensitivity * 100)}%
-                        </span>
+                          <div className="absolute inset-0 rounded-full overflow-hidden">
+                            <div
+                              ref={micMeterFillRef}
+                              className={`h-full rounded-full transition-[background-color] duration-100 ${
+                                micSpeechDetected
+                                  ? 'bg-emerald-500 dark:bg-emerald-400'
+                                  : 'bg-sky-500/80 dark:bg-sky-400/80'
+                              }`}
+                              style={{ width: '0%' }}
+                            />
+                          </div>
+                          <div
+                            data-testid="settings-voice-vad-threshold-marker"
+                            title={`Speech VAD threshold (${thresholds.speechThreshold.toFixed(3)} RMS)`}
+                            className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-zinc-900 dark:bg-white rounded-full"
+                            style={{ left: `${speechMarkerPct}%` }}
+                          />
+                          <div
+                            data-testid="settings-voice-bargein-threshold-marker"
+                            title={`Barge-in interrupt threshold (${thresholds.bargeInThreshold.toFixed(3)} RMS)`}
+                            className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-amber-500 dark:bg-amber-400 rounded-full"
+                            style={{ left: `${bargeInMarkerPct}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                          <span className="inline-flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="inline-block w-1.5 h-2.5 rounded-full bg-zinc-900 dark:bg-white" />
+                              Speech threshold
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="inline-block w-1.5 h-2.5 rounded-full bg-amber-500 dark:bg-amber-400" />
+                              Barge-in ({thresholds.bargeInThreshold.toFixed(3)})
+                            </span>
+                          </span>
+                          <span>Keep room noise left of the marker</span>
+                        </div>
+
+                        {micCalibrationError && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                            {micCalibrationError}
+                          </div>
+                        )}
                       </div>
-                      <input
-                        id="settings-voice-vad-sensitivity"
-                        data-testid="settings-voice-vad-sensitivity"
-                        type="range"
-                        min={0.1}
-                        max={1.0}
-                        step={0.05}
-                        value={voiceConfig.voiceChatVadSensitivity}
-                        onChange={(e) =>
-                          updateVoice({ voiceChatVadSensitivity: Number(e.target.value) })
-                        }
-                        className="w-full accent-zinc-900 dark:accent-zinc-100"
-                      />
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <label className="flex items-center justify-between gap-3 cursor-pointer">
                   <span className="text-xs text-zinc-700 dark:text-zinc-300">

@@ -16,6 +16,10 @@ import {
   clampVadSilenceMs,
   computeFrequencyBins,
   computeRmsFromPcm,
+  createSentenceStreamBuffer,
+  flushSentenceStreamBuffer,
+  normalizeSttLanguage,
+  pushSentenceStreamText,
 } from './voiceActivity';
 
 export interface LocalTtsPresetDefinition {
@@ -230,6 +234,10 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceChatVadAutoSend: true,
   voiceChatVadSilenceMs: 1250,
   voiceChatVadSensitivity: 0.55,
+  voiceChatInputMode: 'vad',
+  sttLanguage: 'auto',
+  inputDeviceId: '',
+  outputDeviceId: '',
   voiceChatSaveToHistory: true,
 };
 
@@ -244,7 +252,34 @@ export function resolveVoiceSettings(voice?: Partial<VoiceSettings>): VoiceSetti
     voiceChatVadSensitivity: clampVadSensitivity(
       voice?.voiceChatVadSensitivity ?? DEFAULT_VOICE_SETTINGS.voiceChatVadSensitivity
     ),
+    voiceChatInputMode: voice?.voiceChatInputMode === 'ptt' ? 'ptt' : 'vad',
+    sttLanguage: normalizeSttLanguage(voice?.sttLanguage),
+    inputDeviceId: typeof voice?.inputDeviceId === 'string' ? voice.inputDeviceId.trim() : '',
+    outputDeviceId: typeof voice?.outputDeviceId === 'string' ? voice.outputDeviceId.trim() : '',
   };
+}
+
+export function isAudioOutputSelectionSupported(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const htmlAudioProto =
+      typeof HTMLAudioElement !== 'undefined'
+        ? (HTMLAudioElement.prototype as HTMLAudioElement & { setSinkId?: unknown })
+        : null;
+    if (htmlAudioProto && typeof htmlAudioProto.setSinkId === 'function') return true;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (
+      AudioCtx &&
+      typeof (AudioCtx.prototype as AudioContext & { setSinkId?: unknown }).setSinkId === 'function'
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export function clampTtsSpeed(speed: number): number {
@@ -375,17 +410,22 @@ export async function transcribeWithLocalStt(params: {
   const baseMime = rawMime.split(';')[0].trim().toLowerCase() || 'audio/webm';
   const contentType = baseMime.startsWith('audio/') ? baseMime : 'application/octet-stream';
   const model = (voiceSettings.sttModel || 'whisper-1').trim() || 'whisper-1';
+  const sttLanguage = normalizeSttLanguage(voiceSettings.sttLanguage);
 
   try {
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': contentType,
+      'x-voice-stt-url': endpoint,
+      'x-voice-stt-mime': rawMime || 'audio/webm',
+      'x-voice-stt-model': model,
+      ...foundryAuthHeaders(),
+    };
+    if (sttLanguage !== 'auto') {
+      reqHeaders['x-voice-stt-language'] = sttLanguage;
+    }
     const res = await fetch('/api/voice/stt', {
       method: 'POST',
-      headers: {
-        'Content-Type': contentType,
-        'x-voice-stt-url': endpoint,
-        'x-voice-stt-mime': rawMime || 'audio/webm',
-        'x-voice-stt-model': model,
-        ...foundryAuthHeaders(),
-      },
+      headers: reqHeaders,
       body: audioBlob,
       signal,
     });
@@ -467,6 +507,7 @@ interface ActivePlaybackState {
   rafId: number | null;
   objectUrls: string[];
   envelopeTimer: number | null;
+  settleActiveAudio: (() => void) | null;
 }
 
 let playbackSeq = 0;
@@ -537,6 +578,16 @@ function cleanupPlaybackState(state: ActivePlaybackState | null): void {
     }
   }
   state.objectUrls = [];
+  // Ensure any awaited playAudioBlobWithMeter promise settles immediately when interrupted.
+  const settle = state.settleActiveAudio;
+  state.settleActiveAudio = null;
+  if (settle) {
+    try {
+      settle();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function stopLocalVoicePlayback(): void {
@@ -604,9 +655,12 @@ async function playAudioBlobWithMeter(
   state: ActivePlaybackState,
   onAmplitude?: (level: number) => void,
   onFrequencyBins?: (bins: number[]) => void,
-  waveformBarCount = 24
+  waveformBarCount = 24,
+  outputDeviceId?: string
 ): Promise<void> {
   if (state.aborted) return;
+
+  const cleanOutputId = (outputDeviceId || '').trim();
 
   // Attempt to resume the shared AudioContext BEFORE wiring MediaElementSource;
   // only route <audio> through Web Audio when ctx is actually running so suspended
@@ -620,7 +674,27 @@ async function playAudioBlobWithMeter(
       }
       if (state.aborted) return;
       if (ctx.state === 'running') {
-        runningCtx = ctx;
+        if (cleanOutputId) {
+          const ctxWithSink = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+          if (typeof ctxWithSink.setSinkId === 'function') {
+            try {
+              await ctxWithSink.setSinkId(cleanOutputId);
+              runningCtx = ctx;
+            } catch {
+              // Fall back to direct <audio> sink routing below if AudioContext setSinkId fails.
+              runningCtx = null;
+            }
+          } else {
+            // AudioContext lacks setSinkId — prefer honoring the user's explicit speaker choice on <audio> if supported.
+            const htmlAudioHasSink =
+              typeof HTMLAudioElement !== 'undefined' &&
+              typeof (HTMLAudioElement.prototype as HTMLAudioElement & { setSinkId?: unknown })
+                .setSinkId === 'function';
+            runningCtx = htmlAudioHasSink ? null : ctx;
+          }
+        } else {
+          runningCtx = ctx;
+        }
       }
     }
   }
@@ -638,6 +712,9 @@ async function playAudioBlobWithMeter(
 
     let settled = false;
     const teardownChunk = () => {
+      if (state.settleActiveAudio === settleOnAbort) {
+        state.settleActiveAudio = null;
+      }
       if (state.rafId !== null && typeof window !== 'undefined') {
         window.cancelAnimationFrame(state.rafId);
         state.rafId = null;
@@ -652,6 +729,14 @@ async function playAudioBlobWithMeter(
       onAmplitude?.(0);
       onFrequencyBins?.(Array.from({ length: waveformBarCount }, () => 0));
     };
+
+    const settleOnAbort = () => {
+      if (settled) return;
+      settled = true;
+      teardownChunk();
+      resolve();
+    };
+    state.settleActiveAudio = settleOnAbort;
 
     // Optional live amplitude & spectrum metering via running shared Web Audio API context
     if (runningCtx && (onAmplitude || onFrequencyBins)) {
@@ -704,18 +789,36 @@ async function playAudioBlobWithMeter(
       }
     };
 
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch((err) => {
-        if (settled) return;
-        settled = true;
-        teardownChunk();
-        if (state.aborted) {
-          resolve();
-        } else {
-          reject(err instanceof Error ? err : new Error('Audio playback failed.'));
-        }
-      });
+    const startPlay = () => {
+      if (settled || state.aborted) {
+        settleOnAbort();
+        return;
+      }
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch((err) => {
+          if (settled) return;
+          settled = true;
+          teardownChunk();
+          if (state.aborted) {
+            resolve();
+          } else {
+            reject(err instanceof Error ? err : new Error('Audio playback failed.'));
+          }
+        });
+      }
+    };
+
+    const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
+    if (cleanOutputId && !runningCtx && typeof audioWithSink.setSinkId === 'function') {
+      audioWithSink
+        .setSinkId(cleanOutputId)
+        .catch(() => {
+          // Ignore sink errors (e.g. unplugged device) and continue with default output.
+        })
+        .finally(startPlay);
+    } else {
+      startPlay();
     }
   });
 }
@@ -840,6 +943,7 @@ export function speakWithLocalVoice(
     rafId: null,
     objectUrls: [],
     envelopeTimer: null,
+    settleActiveAudio: null,
   };
   activePlayback = state;
 
@@ -899,7 +1003,8 @@ export function speakWithLocalVoice(
           state,
           options.onAmplitude,
           options.onFrequencyBins,
-          options.waveformBarCount ?? 24
+          options.waveformBarCount ?? 24,
+          resolved.outputDeviceId
         );
       }
 
@@ -925,3 +1030,272 @@ export function speakWithLocalVoice(
 
   return true;
 }
+
+export interface StreamingSpeechSession {
+  /** Feed the latest accumulated raw assistant text from the LLM stream. */
+  pushText: (accumulatedRawText: string) => void;
+  /** Flush any trailing sentence when the LLM stream completes. */
+  finish: (finalRawText?: string) => void;
+  /** Abort in-flight synthesis and stop playback immediately. */
+  cancel: () => void;
+  /** Returns true once at least one sentence has been queued or started playing. */
+  hasStarted: () => boolean;
+}
+
+/**
+ * Sentence-level LLM -> TTS streaming pipeline: extracts completed sentences directly
+ * from the streaming assistant response, prefetches each local neural TTS chunk immediately,
+ * and plays them sequentially (with automatic browser SpeechSynthesis fallback).
+ */
+export function createStreamingSpeechSession(
+  options: LocalVoicePlaybackOptions = {}
+): StreamingSpeechSession {
+  stopLocalVoicePlayback();
+
+  const resolved = resolveVoiceSettings(options.voiceSettings);
+  const barCount = options.waveformBarCount ?? 24;
+  const state: ActivePlaybackState = {
+    id: ++playbackSeq,
+    aborted: false,
+    abortController: new AbortController(),
+    audioEl: null,
+    sourceNode: null,
+    analyserNode: null,
+    rafId: null,
+    objectUrls: [],
+    envelopeTimer: null,
+    settleActiveAudio: null,
+  };
+  activePlayback = state;
+
+  let sentenceBuffer = createSentenceStreamBuffer();
+  let lastRawText = '';
+  let inputFinished = false;
+  let startedAny = false;
+  let notifiedStart = false;
+  let endedNotified = false;
+  let useBrowserEngine = resolved.ttsProvider === 'browser' || Boolean(options.demoMode);
+  let fallbackNotice: string | undefined =
+    options.demoMode && resolved.ttsProvider === 'local'
+      ? 'Demo Mode · using browser speech preview (connect a local TTS server in Settings → Voice for neural voices)'
+      : undefined;
+
+  type QueuedChunk = {
+    text: string;
+    prefetch: Promise<PrefetchResult> | null;
+  };
+  const queue: QueuedChunk[] = [];
+  let draining = false;
+  let browserSpeaking = false;
+
+  const startSyntheticEnvelope = () => {
+    if ((!options.onAmplitude && !options.onFrequencyBins) || typeof window === 'undefined') return;
+    if (state.envelopeTimer !== null) return;
+    let phase = 0;
+    state.envelopeTimer = window.setInterval(() => {
+      if (state.aborted) {
+        options.onAmplitude?.(0);
+        options.onFrequencyBins?.(Array.from({ length: barCount }, () => 0));
+        return;
+      }
+      phase += 0.42;
+      const level = 0.28 + Math.abs(Math.sin(phase) * Math.cos(phase * 0.55)) * 0.58;
+      options.onAmplitude?.(level);
+      if (options.onFrequencyBins) {
+        const center = (barCount - 1) / 2;
+        const bins = Array.from({ length: barCount }, (_, i) => {
+          const dist = Math.abs(i - center) / Math.max(1, center);
+          const env = Math.max(0.18, 1 - dist * 0.72);
+          const harmonic =
+            0.5 +
+            0.3 * Math.sin(phase * 1.15 + i * 0.52) +
+            0.2 * Math.cos(phase * 0.65 - i * 0.85);
+          return Math.max(0, Math.min(1, level * env * (0.55 + 0.55 * harmonic)));
+        });
+        options.onFrequencyBins(bins);
+      }
+    }, 65);
+  };
+
+  const stopSyntheticEnvelope = () => {
+    if (state.envelopeTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(state.envelopeTimer);
+      state.envelopeTimer = null;
+    }
+    options.onAmplitude?.(0);
+    options.onFrequencyBins?.(Array.from({ length: barCount }, () => 0));
+  };
+
+  const finalizeIfDone = () => {
+    if (state.aborted || endedNotified) return;
+    if (!inputFinished || queue.length > 0 || draining || browserSpeaking) return;
+    endedNotified = true;
+    stopSyntheticEnvelope();
+    if (activePlayback?.id === state.id) activePlayback = null;
+    cleanupPlaybackState(state);
+    options.onEnd?.();
+  };
+
+  const drainBrowserQueue = () => {
+    if (state.aborted || browserSpeaking) return;
+    const next = queue.shift();
+    if (!next) {
+      finalizeIfDone();
+      return;
+    }
+    if (!isSpeechSynthesisSupported()) {
+      if (activePlayback?.id === state.id) activePlayback = null;
+      cleanupPlaybackState(state);
+      options.onError?.(
+        fallbackNotice || 'Browser speech synthesis is not supported in this environment.'
+      );
+      return;
+    }
+    browserSpeaking = true;
+    if (!notifiedStart) {
+      notifiedStart = true;
+      startSyntheticEnvelope();
+      options.onStart?.('browser', fallbackNotice);
+    }
+
+    const ok = speakText(next.text, {
+      rate: resolved.ttsSpeed,
+      voiceName: resolved.browserVoiceName,
+      onEnd: () => {
+        browserSpeaking = false;
+        if (state.aborted) return;
+        drainBrowserQueue();
+      },
+      onError: () => {
+        browserSpeaking = false;
+        stopSyntheticEnvelope();
+        if (state.aborted) return;
+        if (activePlayback?.id === state.id) activePlayback = null;
+        cleanupPlaybackState(state);
+        options.onError?.(fallbackNotice || 'Browser speech playback failed.');
+      },
+    });
+
+    if (!ok) {
+      browserSpeaking = false;
+      drainBrowserQueue();
+    }
+  };
+
+  const drainLocalQueue = async () => {
+    if (draining || state.aborted) return;
+    draining = true;
+    try {
+      while (!state.aborted && queue.length > 0) {
+        const item = queue.shift()!;
+        const prefetchPromise =
+          item.prefetch ||
+          startTtsChunkPrefetch(item.text, resolved, state.abortController.signal);
+        const fetched = await prefetchPromise;
+        if (state.aborted) return;
+
+        if (!fetched.ok) {
+          const errMsg =
+            fetched.error instanceof Error
+              ? fetched.error.message
+              : 'Local TTS server unreachable.';
+          if (!notifiedStart && resolved.fallbackToBrowserTts && isSpeechSynthesisSupported()) {
+            useBrowserEngine = true;
+            fallbackNotice = `Local TTS unavailable (${errMsg}) · switched to browser speech`;
+            queue.unshift({ text: item.text, prefetch: null });
+            draining = false;
+            drainBrowserQueue();
+            return;
+          }
+          if (activePlayback?.id === state.id) activePlayback = null;
+          cleanupPlaybackState(state);
+          options.onError?.(errMsg);
+          return;
+        }
+
+        if (!notifiedStart) {
+          notifiedStart = true;
+          options.onStart?.('local');
+        }
+
+        await playAudioBlobWithMeter(
+          fetched.blob,
+          state,
+          options.onAmplitude,
+          options.onFrequencyBins,
+          barCount,
+          resolved.outputDeviceId
+        );
+      }
+    } catch (err) {
+      if (state.aborted) return;
+      const errMsg = err instanceof Error ? err.message : 'Local TTS playback failed.';
+      if (activePlayback?.id === state.id) activePlayback = null;
+      cleanupPlaybackState(state);
+      options.onError?.(errMsg);
+      return;
+    } finally {
+      draining = false;
+    }
+
+    finalizeIfDone();
+  };
+
+  const enqueueSentences = (sentences: string[]) => {
+    if (state.aborted || sentences.length === 0) return;
+    for (const sentence of sentences) {
+      const subChunks = splitTextIntoSpeechChunks(sentence, 280);
+      for (const chunk of subChunks) {
+        if (!chunk) continue;
+        startedAny = true;
+        const prefetch = useBrowserEngine
+          ? null
+          : startTtsChunkPrefetch(chunk, resolved, state.abortController.signal);
+        queue.push({ text: chunk, prefetch });
+      }
+    }
+    if (useBrowserEngine) {
+      drainBrowserQueue();
+    } else {
+      void drainLocalQueue();
+    }
+  };
+
+  return {
+    pushText(accumulatedRawText: string) {
+      if (state.aborted || inputFinished) return;
+      lastRawText = accumulatedRawText;
+      const res = pushSentenceStreamText(
+        sentenceBuffer,
+        accumulatedRawText,
+        stripMarkdownForSpeech
+      );
+      sentenceBuffer = res.buffer;
+      if (res.sentences.length > 0) {
+        enqueueSentences(res.sentences);
+      }
+    },
+    finish(finalRawText?: string) {
+      if (state.aborted || inputFinished) return;
+      inputFinished = true;
+      const sourceText = finalRawText !== undefined ? finalRawText : lastRawText;
+      const res = flushSentenceStreamBuffer(sentenceBuffer, sourceText, stripMarkdownForSpeech);
+      sentenceBuffer = res.buffer;
+      if (res.sentences.length > 0) {
+        enqueueSentences(res.sentences);
+      } else {
+        finalizeIfDone();
+      }
+    },
+    cancel() {
+      if (activePlayback?.id === state.id) activePlayback = null;
+      cleanupPlaybackState(state);
+      stopSpeaking();
+      queue.length = 0;
+    },
+    hasStarted() {
+      return startedAny;
+    },
+  };
+}
+

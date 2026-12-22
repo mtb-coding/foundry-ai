@@ -3828,7 +3828,8 @@ export default function App() {
       planModeOverride?: boolean,
       deepResearchModeOverride?: boolean,
       agentModeOverride?: boolean,
-      extraTurnDirective?: string
+      extraTurnDirective?: string,
+      onStreamText?: (accumulatedText: string) => void
     ): Promise<string> => {
       const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
       const effectiveDeepResearchMode =
@@ -4203,6 +4204,7 @@ export default function App() {
                 ),
               }));
               syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
+              onStreamText?.(accumulated);
             },
           });
 
@@ -4302,6 +4304,7 @@ export default function App() {
               }));
               syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
               syncStreamingToolArtifactsToSession(assistantMsgId, steps, effectivePlanMode);
+              onStreamText?.(accumulated);
             },
             onUpsertFile: (path, content) => {
               handleUpsertFile(path, content, 'model');
@@ -4487,6 +4490,7 @@ export default function App() {
                 ),
               }));
               syncParsedOutputToSession(assistantMsgId, accumulated, false, effectivePlanMode);
+              onStreamText?.(accumulated);
             },
           });
 
@@ -4904,7 +4908,10 @@ export default function App() {
   );
 
   const handleVoiceChatTurn = useCallback(
-    async (spokenText: string): Promise<{ messageId: string; text: string } | null> => {
+    async (
+      spokenText: string,
+      opts?: { onStreamText?: (accumulatedText: string) => void }
+    ): Promise<{ messageId: string; text: string } | null> => {
       const trimmed = spokenText.trim();
       if (!trimmed || isStreaming) return null;
 
@@ -4955,7 +4962,77 @@ export default function App() {
         false,
         false,
         undefined,
-        voiceDirective
+        voiceDirective,
+        opts?.onStreamText
+      );
+
+      if (!replyText.trim()) return null;
+      return { messageId: assistantMsgId, text: replyText };
+    },
+    [activeModel, executeAssistantTurn, isStreaming, settings.voice, updateActiveSession]
+  );
+
+  const handleEditVoiceMessage = useCallback(
+    async (
+      messageId: string,
+      newContent: string,
+      opts?: { onStreamText?: (accumulatedText: string) => void }
+    ): Promise<{ messageId: string; text: string } | null> => {
+      const trimmed = newContent.trim();
+      if (!trimmed || isStreaming) return null;
+
+      const currentSess = activeSessionRef.current;
+      const idx = currentSess.messages.findIndex((m) => m.id === messageId);
+      if (idx < 0) return null;
+
+      const now = Date.now();
+      const editedUserMsg: ChatMessage = {
+        ...currentSess.messages[idx],
+        id: `msg-u-${now}-${Math.random().toString(36).slice(2, 5)}`,
+        content: trimmed,
+        createdAt: now,
+      };
+      const assistantMsgId = `msg-a-${now + 1}`;
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        createdAt: now + 1,
+        model: activeModel,
+      };
+      const historyPrefix = [...currentSess.messages.slice(0, idx), editedUserMsg];
+      const resolvedVoice = resolveVoiceSettings(settings.voice);
+      const voiceDirective = resolvedVoice.voiceChatConciseReplies
+        ? 'Live Voice Chat turn: respond naturally in clear, concise spoken prose (2–4 sentences unless more detail is explicitly requested). Avoid raw markdown tables or boilerplate.'
+        : 'Live Voice Chat turn: respond in clear spoken prose suitable for reading aloud.';
+
+      updateActiveSession((sess) => {
+        const branched = createVersionBranch({
+          messages: sess.messages,
+          versionGroups: sess.versionGroups,
+          startIndex: idx,
+          newTail: [editedUserMsg, assistantPlaceholder],
+        });
+        return {
+          ...sess,
+          updatedAt: now,
+          messages: branched.messages,
+          versionGroups: branched.versionGroups,
+        };
+      });
+
+      const replyText = await executeAssistantTurn(
+        historyPrefix,
+        assistantMsgId,
+        currentSess.files,
+        currentSess.diskRoot,
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        voiceDirective,
+        opts?.onStreamText
       );
 
       if (!replyText.trim()) return null;
@@ -6669,19 +6746,9 @@ export default function App() {
                 Scheduled Routines
               </span>
             ) : activeView === 'voice' ? (
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
-                  Voice Chat
-                </span>
-                <button
-                  type="button"
-                  data-testid="voice-chat-back-to-chat-btn"
-                  onClick={handleToggleVoiceChat}
-                  className="text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 px-2 py-0.5 rounded-md hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Text chat
-                </button>
-              </div>
+              <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                Voice Chat
+              </span>
             ) : activeSession.incognito ? (
               <span
                 data-testid="header-incognito-label"
@@ -7063,7 +7130,11 @@ export default function App() {
           />
         ) : activeView === 'voice' ? (
           <VoiceChatView
+            models={chatModels}
             activeModel={activeModel}
+            onSelectModel={(model) =>
+              updateActiveSession((sess) => ({ ...sess, model }))
+            }
             demoMode={settings.demoMode}
             isStreaming={isStreaming}
             messages={activeSession.messages}
@@ -7177,6 +7248,7 @@ export default function App() {
               setSettingsOpen(true);
             }}
             onSendVoiceTurn={handleVoiceChatTurn}
+            onEditVoiceMessage={handleEditVoiceMessage}
             onStopGeneration={handleStop}
             onNewVoiceChat={handleNewVoiceSession}
             onSaveToHistory={handleSaveVoiceToHistory}

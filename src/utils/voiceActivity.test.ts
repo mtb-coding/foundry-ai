@@ -8,12 +8,18 @@ import {
   computeRmsFromPcm,
   computeVocalBandEnergy,
   createBargeInState,
+  createSentenceStreamBuffer,
   createVadState,
+  flushSentenceStreamBuffer,
+  normalizeSttLanguage,
+  pushSentenceStreamText,
+  resolveBrowserSttLang,
   sensitivityToVadThreshold,
   smoothWaveformBars,
   stepBargeInState,
   stepVadState,
 } from './voiceActivity';
+import { stripMarkdownForSpeech } from './speechSynthesis';
 
 test('clampVadSilenceMs and clampVadSensitivity enforce bounds and handle NaN', () => {
   assert.equal(clampVadSilenceMs(200), 600);
@@ -259,4 +265,56 @@ test('stepBargeInState ignores low-frequency bumps when vocalEnergy is absent', 
   res = stepBargeInState(state, { rms: 0.09, nowMs: 420, vocalEnergy: 0.25 }, cfg);
   assert.equal(res.triggered, true);
 });
+
+test('normalizeSttLanguage and resolveBrowserSttLang normalize locales and reject invalid values', () => {
+  assert.equal(normalizeSttLanguage(undefined), 'auto');
+  assert.equal(normalizeSttLanguage('AUTO'), 'auto');
+  assert.equal(normalizeSttLanguage('es_es'), 'es-ES');
+  assert.equal(normalizeSttLanguage('ja'), 'ja');
+  assert.equal(normalizeSttLanguage('en; drop table'), 'auto');
+
+  assert.equal(resolveBrowserSttLang('auto', 'fr-CA'), 'fr-CA');
+  assert.equal(resolveBrowserSttLang('es', 'en-US'), 'es-ES');
+  assert.equal(resolveBrowserSttLang('pt-BR', 'en-US'), 'pt-BR');
+});
+
+test('sentence stream buffer emits completed sentences incrementally, skips code fences & thinking tags, and preserves abbreviations/decimals', () => {
+  let buf = createSentenceStreamBuffer();
+  const emitted: string[] = [];
+
+  // Thinking block + first sentence streaming in
+  let step = pushSentenceStreamText(
+    buf,
+    '<thinking>Internal reasoning should not be spoken.</thinking>Dr. Smith measured 3.14 volts today. Next ',
+    stripMarkdownForSpeech
+  );
+  buf = step.buffer;
+  emitted.push(...step.sentences);
+  assert.deepEqual(emitted, ['Dr. Smith measured 3.14 volts today.']);
+
+  // Second sentence followed by fenced code block that must be skipped
+  step = pushSentenceStreamText(
+    buf,
+    '<thinking>Internal reasoning should not be spoken.</thinking>Dr. Smith measured 3.14 volts today. Next we inspect the code:\n```ts\nconsole.log("never speak this");\n```\nAnd finally the summary wraps up',
+    stripMarkdownForSpeech
+  );
+  buf = step.buffer;
+  emitted.push(...step.sentences);
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[1], 'Next we inspect the code:');
+
+  // Flush trailing prose at stream completion
+  const flushed = flushSentenceStreamBuffer(
+    buf,
+    '<thinking>Internal reasoning should not be spoken.</thinking>Dr. Smith measured 3.14 volts today. Next we inspect the code:\n```ts\nconsole.log("never speak this");\n```\nAnd finally the summary wraps up',
+    stripMarkdownForSpeech
+  );
+  emitted.push(...flushed.sentences);
+  assert.deepEqual(emitted, [
+    'Dr. Smith measured 3.14 volts today.',
+    'Next we inspect the code:',
+    'And finally the summary wraps up',
+  ]);
+});
+
 

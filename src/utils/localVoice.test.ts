@@ -6,12 +6,15 @@ import {
   RECOMMENDED_OLLAMA_VOICE_MODELS,
   buildLocalTtsRequestPayload,
   clampTtsSpeed,
+  createStreamingSpeechSession,
   deriveOllamaVoiceEndpoint,
   getActiveVoiceDisplayLabel,
   isLikelyOllamaVoiceModel,
   normalizeVoiceEndpointBase,
   resolveVoiceSettings,
+  speakWithLocalVoice,
   splitTextIntoSpeechChunks,
+  stopLocalVoicePlayback,
 } from './localVoice';
 
 test('resolveVoiceSettings merges partial overrides onto defaults and clamps speed & VAD params', () => {
@@ -25,6 +28,10 @@ test('resolveVoiceSettings merges partial overrides onto defaults and clamps spe
   assert.equal(defaults.voiceChatVadSilenceMs, 1250);
   assert.equal(defaults.voiceChatVadSensitivity, 0.55);
   assert.equal(defaults.voiceChatSaveToHistory, true);
+  assert.equal(defaults.voiceChatInputMode, 'vad');
+  assert.equal(defaults.sttLanguage, 'auto');
+  assert.equal(defaults.inputDeviceId, '');
+  assert.equal(defaults.outputDeviceId, '');
 
   const custom = resolveVoiceSettings({
     ttsProvider: 'browser',
@@ -34,6 +41,10 @@ test('resolveVoiceSettings merges partial overrides onto defaults and clamps spe
     voiceChatVadSensitivity: 4.0,
     voiceChatBargeIn: false,
     voiceChatSaveToHistory: false,
+    voiceChatInputMode: 'ptt',
+    sttLanguage: 'es-ES',
+    inputDeviceId: 'mic-usb-1',
+    outputDeviceId: 'spk-dac-2',
   });
   assert.equal(custom.ttsProvider, 'browser');
   assert.equal(custom.ttsSpeed, 2.0);
@@ -43,6 +54,10 @@ test('resolveVoiceSettings merges partial overrides onto defaults and clamps spe
   assert.equal(custom.voiceChatVadSilenceMs, 600);
   assert.equal(custom.voiceChatVadSensitivity, 1.0);
   assert.equal(custom.voiceChatSaveToHistory, false);
+  assert.equal(custom.voiceChatInputMode, 'ptt');
+  assert.equal(custom.sttLanguage, 'es-ES');
+  assert.equal(custom.inputDeviceId, 'mic-usb-1');
+  assert.equal(custom.outputDeviceId, 'spk-dac-2');
 });
 
 test('clampTtsSpeed enforces [0.5, 2.0] and handles non-finite values', () => {
@@ -155,4 +170,211 @@ test('getActiveVoiceDisplayLabel reflects active local preset/voice or browser v
     browserVoiceName: 'Samantha',
   });
   assert.equal(browserNamed, 'Browser · Samantha');
+});
+
+test('interrupting local TTS playback cleans up audio, applies setSinkId, revokes URLs, and settles cleanly without dangling callbacks', async () => {
+  const origFetch = globalThis.fetch;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+
+  const createdAudios: Array<{
+    src: string;
+    paused: boolean;
+    sinkIds: string[];
+    onended: (() => void) | null;
+    onerror: (() => void) | null;
+  }> = [];
+  const revokedUrls: string[] = [];
+  let onPlayStarted: (() => void) | null = null;
+  const playStartedPromise = new Promise<void>((resolve) => {
+    onPlayStarted = resolve;
+  });
+
+  class MockAudio {
+    src: string;
+    crossOrigin = '';
+    paused = false;
+    sinkIds: string[] = [];
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      this.src = url;
+      createdAudios.push(this);
+    }
+    async setSinkId(id: string) {
+      this.sinkIds.push(id);
+    }
+    play() {
+      onPlayStarted?.();
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  let urlCounter = 0;
+  (globalThis as { Audio?: unknown }).Audio = MockAudio;
+  URL.createObjectURL = () => `blob:mock-${++urlCounter}`;
+  URL.revokeObjectURL = (url: string) => {
+    revokedUrls.push(url);
+  };
+  globalThis.fetch = (async () =>
+    new Response(new Uint8Array([1, 2, 3, 4]), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    })) as typeof fetch;
+
+  let startedEngine = '';
+  let endedCount = 0;
+  let errorCount = 0;
+
+  try {
+    const ok = speakWithLocalVoice('First sentence plays while we interrupt it mid-playback.', {
+      voiceSettings: {
+        ttsProvider: 'local',
+        ttsPreset: 'kokoro',
+        ttsEndpoint: 'http://127.0.0.1:8880/v1',
+        outputDeviceId: 'speaker-studio-1',
+        fallbackToBrowserTts: false,
+      },
+      onStart: (engine) => {
+        startedEngine = engine;
+      },
+      onEnd: () => {
+        endedCount++;
+      },
+      onError: () => {
+        errorCount++;
+      },
+    });
+    assert.equal(ok, true);
+
+    await playStartedPromise;
+    assert.equal(startedEngine, 'local');
+    assert.equal(createdAudios.length, 1);
+    assert.deepEqual(createdAudios[0].sinkIds, ['speaker-studio-1']);
+
+    // Interrupt playback while audio is actively playing (onended never fires)
+    stopLocalVoicePlayback();
+    // Yield a microtask tick to confirm settled promise exits cleanly without firing onEnd/onError
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(createdAudios[0].paused, true);
+    assert.equal(createdAudios[0].src, '');
+    assert.ok(revokedUrls.includes('blob:mock-1'));
+    assert.equal(endedCount, 0);
+    assert.equal(errorCount, 0);
+  } finally {
+    stopLocalVoicePlayback();
+    globalThis.fetch = origFetch;
+    (globalThis as { Audio?: unknown }).Audio = origAudio;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});
+
+test('createStreamingSpeechSession prefetches sentence 1 before finish() and plays sentences sequentially', async () => {
+  const origFetch = globalThis.fetch;
+  const origAudio = (globalThis as { Audio?: unknown }).Audio;
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+
+  const fetchedInputs: string[] = [];
+  const playedAudios: Array<{ finishPlayback: () => void }> = [];
+
+  class MockStreamingAudio {
+    src: string;
+    crossOrigin = '';
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      this.src = url;
+    }
+    play() {
+      playedAudios.push({
+        finishPlayback: () => {
+          this.onended?.();
+        },
+      });
+      return Promise.resolve();
+    }
+    pause() {}
+  }
+
+  let urlCounter = 0;
+  (globalThis as { Audio?: unknown }).Audio = MockStreamingAudio;
+  URL.createObjectURL = () => `blob:stream-${++urlCounter}`;
+  URL.revokeObjectURL = () => {};
+  globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body || '{}')) as { input?: string };
+    if (parsed.input) fetchedInputs.push(parsed.input);
+    return new Response(new Uint8Array([9, 8, 7]), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    });
+  }) as typeof fetch;
+
+  let starts = 0;
+  let ends = 0;
+  let endedResolve: (() => void) | null = null;
+  const endedPromise = new Promise<void>((resolve) => {
+    endedResolve = resolve;
+  });
+
+  try {
+    const session = createStreamingSpeechSession({
+      voiceSettings: {
+        ttsProvider: 'local',
+        ttsPreset: 'kokoro',
+        ttsEndpoint: 'http://127.0.0.1:8880/v1',
+        fallbackToBrowserTts: false,
+      },
+      onStart: () => {
+        starts++;
+      },
+      onEnd: () => {
+        ends++;
+        endedResolve?.();
+      },
+    });
+
+    // Push first completed sentence BEFORE LLM stream finishes
+    session.pushText('The first sentence arrives right away. Second sentence is still stre');
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(session.hasStarted(), true);
+    assert.deepEqual(fetchedInputs, ['The first sentence arrives right away.']);
+    assert.equal(starts, 1);
+    assert.equal(playedAudios.length, 1);
+
+    // Finish stream with remainder
+    session.finish(
+      'The first sentence arrives right away. Second sentence is still streaming and finishes now.'
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(fetchedInputs.length, 2);
+    assert.equal(
+      fetchedInputs[1],
+      'Second sentence is still streaming and finishes now.'
+    );
+
+    // Complete sentence 1 playback -> sentence 2 starts playing
+    playedAudios[0].finishPlayback();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(playedAudios.length, 2);
+
+    // Complete sentence 2 playback -> session ends cleanly
+    playedAudios[1].finishPlayback();
+    await endedPromise;
+    assert.equal(starts, 1);
+    assert.equal(ends, 1);
+  } finally {
+    stopLocalVoicePlayback();
+    globalThis.fetch = origFetch;
+    (globalThis as { Audio?: unknown }).Audio = origAudio;
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
 });

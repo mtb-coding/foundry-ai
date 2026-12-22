@@ -475,3 +475,283 @@ export function buildVoiceSessionTitle(
   if (cleaned.length <= 44) return cleaned;
   return `${cleaned.slice(0, 43).trimEnd()}…`;
 }
+
+export interface SttLanguageOption {
+  value: string;
+  label: string;
+  browserLocale: string;
+}
+
+export const STT_LANGUAGE_OPTIONS: readonly SttLanguageOption[] = [
+  { value: 'auto', label: 'Auto-detect', browserLocale: '' },
+  { value: 'en', label: 'English (en)', browserLocale: 'en-US' },
+  { value: 'es', label: 'Spanish (es)', browserLocale: 'es-ES' },
+  { value: 'fr', label: 'French (fr)', browserLocale: 'fr-FR' },
+  { value: 'de', label: 'German (de)', browserLocale: 'de-DE' },
+  { value: 'it', label: 'Italian (it)', browserLocale: 'it-IT' },
+  { value: 'pt', label: 'Portuguese (pt)', browserLocale: 'pt-BR' },
+  { value: 'ja', label: 'Japanese (ja)', browserLocale: 'ja-JP' },
+  { value: 'ko', label: 'Korean (ko)', browserLocale: 'ko-KR' },
+  { value: 'zh', label: 'Chinese (zh)', browserLocale: 'zh-CN' },
+  { value: 'hi', label: 'Hindi (hi)', browserLocale: 'hi-IN' },
+  { value: 'ar', label: 'Arabic (ar)', browserLocale: 'ar-SA' },
+  { value: 'ru', label: 'Russian (ru)', browserLocale: 'ru-RU' },
+  { value: 'nl', label: 'Dutch (nl)', browserLocale: 'nl-NL' },
+] as const;
+
+const VALID_STT_LANG_RE = /^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$/;
+
+export function normalizeSttLanguage(raw?: string): string {
+  const trimmed = (raw || '').trim().replace(/_/g, '-');
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return 'auto';
+  if (!VALID_STT_LANG_RE.test(trimmed)) return 'auto';
+  const parts = trimmed.split('-');
+  if (parts.length === 1) return parts[0].toLowerCase();
+  return `${parts[0].toLowerCase()}-${parts[1].length === 2 ? parts[1].toUpperCase() : parts[1]}`;
+}
+
+export function resolveBrowserSttLang(sttLanguage?: string, fallbackLocale = 'en-US'): string {
+  const normalized = normalizeSttLanguage(sttLanguage);
+  if (normalized === 'auto') {
+    return fallbackLocale || 'en-US';
+  }
+  if (normalized.includes('-')) return normalized;
+  const preset = STT_LANGUAGE_OPTIONS.find((opt) => opt.value === normalized);
+  return preset?.browserLocale || normalized;
+}
+
+export interface SentenceStreamBuffer {
+  cursor: number;
+  inCodeFence: boolean;
+  activeXmlTag: string | null;
+  emittedCount: number;
+}
+
+export function createSentenceStreamBuffer(): SentenceStreamBuffer {
+  return {
+    cursor: 0,
+    inCodeFence: false,
+    activeXmlTag: null,
+    emittedCount: 0,
+  };
+}
+
+const STREAM_SKIP_XML_TAGS = ['thinking', 'artifact', 'file'] as const;
+const ABBREVIATION_END_RE = /(?:^|[\s(])(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|e\.g|i\.e|fig|no|vol|dept|inc|ltd)\.$|(?:\b[a-zA-Z]\.)$/i;
+const NUMBERED_LIST_PREFIX_RE = /(?:^|\n)\s*\d{1,3}\.$/;
+
+function hasUnclosedInlineSyntax(segment: string): boolean {
+  // Avoid splitting mid-markdown link `[label](url` or mid-inline-code `` `code ``
+  const backticks = (segment.match(/`/g) || []).length;
+  if (backticks % 2 === 1) return true;
+  const lastOpenBracket = segment.lastIndexOf('[');
+  const lastCloseBracket = segment.lastIndexOf(']');
+  if (lastOpenBracket > lastCloseBracket) return true;
+  if (lastCloseBracket !== -1 && segment[lastCloseBracket + 1] === '(') {
+    const closeParen = segment.indexOf(')', lastCloseBracket + 2);
+    if (closeParen === -1) return true;
+  }
+  return false;
+}
+
+function findNextBlockMarker(text: string, from: number): { index: number; kind: 'fence' | 'xml'; tag?: string } | null {
+  let best: { index: number; kind: 'fence' | 'xml'; tag?: string } | null = null;
+  const fenceIdx = text.indexOf('```', from);
+  if (fenceIdx !== -1) {
+    best = { index: fenceIdx, kind: 'fence' };
+  }
+  for (const tag of STREAM_SKIP_XML_TAGS) {
+    const idx = text.indexOf(`<${tag}`, from);
+    if (idx !== -1 && (best === null || idx < best.index)) {
+      best = { index: idx, kind: 'xml', tag };
+    }
+  }
+  return best;
+}
+
+function findSentenceBreakIndex(text: string, minChars: number): number {
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    // Paragraph break (\n\n) always marks a natural sentence boundary once we have some text.
+    if (ch === '\n' && text[i + 1] === '\n') {
+      const candidate = text.slice(0, i).trim();
+      if (candidate.length >= Math.min(12, minChars) && !hasUnclosedInlineSyntax(candidate)) {
+        return i + 2;
+      }
+      continue;
+    }
+
+    // CJK sentence-ending punctuation
+    if (ch === '。' || ch === '！' || ch === '？') {
+      const candidate = text.slice(0, i + 1).trim();
+      if (candidate.length >= Math.min(10, minChars) && !hasUnclosedInlineSyntax(candidate)) {
+        return i + 1;
+      }
+      continue;
+    }
+
+    // Latin sentence-ending punctuation followed by whitespace or newline
+    if (ch === '.' || ch === '!' || ch === '?') {
+      // Collapse ellipsis `...` or `?!` to the end of the punctuation run
+      let endIdx = i;
+      while (endIdx + 1 < text.length && (text[endIdx + 1] === '.' || text[endIdx + 1] === '!' || text[endIdx + 1] === '?')) {
+        endIdx++;
+      }
+      // Allow closing quote or parenthesis right after punctuation
+      let afterPunct = endIdx + 1;
+      while (afterPunct < text.length && (text[afterPunct] === '"' || text[afterPunct] === "'" || text[afterPunct] === ')' || text[afterPunct] === ']')) {
+        afterPunct++;
+      }
+      const nextChar = text[afterPunct];
+      if (nextChar !== ' ' && nextChar !== '\n' && nextChar !== '\r' && nextChar !== '\t') {
+        i = endIdx;
+        continue;
+      }
+
+      const prefix = text.slice(0, endIdx + 1);
+      // Skip decimal numbers (e.g. "3.14") and version numbers ("v2.0")
+      if (ch === '.' && i > 0 && /\d/.test(text[i - 1]) && afterPunct < text.length && /\d/.test(text[afterPunct])) {
+        i = endIdx;
+        continue;
+      }
+      // Skip common abbreviations and numbered list markers ("1. ")
+      if (ch === '.' && endIdx === i && (ABBREVIATION_END_RE.test(prefix) || NUMBERED_LIST_PREFIX_RE.test(prefix))) {
+        i = endIdx;
+        continue;
+      }
+
+      const candidate = text.slice(0, afterPunct).trim();
+      if (candidate.length >= minChars && !hasUnclosedInlineSyntax(candidate)) {
+        return afterPunct + 1;
+      }
+      i = endIdx;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Incrementally extracts completed spoken sentences from an accumulated streaming
+ * assistant response while skipping fenced code blocks and <thinking>/<artifact>/<file> tags.
+ */
+export function pushSentenceStreamText(
+  prev: SentenceStreamBuffer,
+  accumulatedRaw: string,
+  cleanFn: (raw: string) => string,
+  options?: { minFirstSentenceChars?: number; minSentenceChars?: number }
+): { buffer: SentenceStreamBuffer; sentences: string[] } {
+  const minFirst = options?.minFirstSentenceChars ?? 16;
+  const minSubsequent = options?.minSentenceChars ?? 28;
+  let { cursor, inCodeFence, activeXmlTag, emittedCount } = prev;
+  const sentences: string[] = [];
+
+  // Guard against caller resetting/replacing accumulatedRaw with a shorter string
+  if (accumulatedRaw.length < cursor) {
+    cursor = 0;
+    inCodeFence = false;
+    activeXmlTag = null;
+  }
+
+  let safetyLoops = 0;
+  while (cursor < accumulatedRaw.length && safetyLoops < 128) {
+    safetyLoops++;
+
+    if (inCodeFence) {
+      const closeIdx = accumulatedRaw.indexOf('```', cursor);
+      if (closeIdx === -1) break;
+      cursor = closeIdx + 3;
+      inCodeFence = false;
+      continue;
+    }
+
+    if (activeXmlTag) {
+      const closeTag = `</${activeXmlTag}>`;
+      const closeIdx = accumulatedRaw.indexOf(closeTag, cursor);
+      if (closeIdx === -1) break;
+      cursor = closeIdx + closeTag.length;
+      activeXmlTag = null;
+      continue;
+    }
+
+    const marker = findNextBlockMarker(accumulatedRaw, cursor);
+    const proseEnd = marker ? marker.index : accumulatedRaw.length;
+    const proseSlice = accumulatedRaw.slice(cursor, proseEnd);
+
+    // Check for a completed sentence inside proseSlice
+    const minChars = emittedCount === 0 ? minFirst : minSubsequent;
+    const breakOffset = findSentenceBreakIndex(proseSlice, minChars);
+    if (breakOffset !== -1) {
+      const rawSentence = proseSlice.slice(0, breakOffset);
+      cursor += breakOffset;
+      const cleaned = cleanFn(rawSentence);
+      if (cleaned) {
+        sentences.push(cleaned);
+        emittedCount++;
+      }
+      continue;
+    }
+
+    // If a code fence or XML tag follows, emit any pending prose before entering it
+    if (marker) {
+      if (proseSlice.trim().length > 0 && !hasUnclosedInlineSyntax(proseSlice)) {
+        const cleaned = cleanFn(proseSlice);
+        if (cleaned) {
+          sentences.push(cleaned);
+          emittedCount++;
+        }
+      }
+      if (marker.kind === 'fence') {
+        cursor = marker.index + 3;
+        inCodeFence = true;
+      } else {
+        cursor = marker.index + 1 + (marker.tag?.length || 0);
+        activeXmlTag = marker.tag || null;
+      }
+      continue;
+    }
+
+    // No completed sentence yet in the trailing prose slice
+    break;
+  }
+
+  return {
+    buffer: { cursor, inCodeFence, activeXmlTag, emittedCount },
+    sentences,
+  };
+}
+
+/**
+ * Flushes any trailing un-emitted spoken prose once the LLM response finishes streaming.
+ */
+export function flushSentenceStreamBuffer(
+  prev: SentenceStreamBuffer,
+  finalRaw: string,
+  cleanFn: (raw: string) => string
+): { buffer: SentenceStreamBuffer; sentences: string[] } {
+  const { buffer, sentences } = pushSentenceStreamText(prev, finalRaw, cleanFn, {
+    minFirstSentenceChars: 1,
+    minSentenceChars: 1,
+  });
+
+  if (buffer.inCodeFence || buffer.activeXmlTag) {
+    return {
+      buffer: { ...buffer, cursor: finalRaw.length },
+      sentences,
+    };
+  }
+
+  const remainder = finalRaw.slice(buffer.cursor);
+  const cleaned = cleanFn(remainder);
+  const nextSentences = cleaned ? [...sentences, cleaned] : sentences;
+  return {
+    buffer: {
+      cursor: finalRaw.length,
+      inCodeFence: false,
+      activeXmlTag: null,
+      emittedCount: buffer.emittedCount + (cleaned ? 1 : 0),
+    },
+    sentences: nextSentences,
+  };
+}
+

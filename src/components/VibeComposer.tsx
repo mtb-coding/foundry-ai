@@ -66,6 +66,16 @@ import {
   type ModeSlashCommand,
 } from '../utils/modeSlashCommands';
 import { resolveVoiceSettings, transcribeWithLocalStt } from '../utils/localVoice';
+import { resolveBrowserSttLang } from '../utils/voiceActivity';
+import {
+  beginPendingDictation,
+  cancelDictationGate,
+  completeDictationTranscription,
+  createDictationGateState,
+  finishRecordingForTranscription,
+  isDictationActiveOrPending,
+  resolvePendingDictation,
+} from '../utils/voiceStateMachine';
 import { ModelSelector } from './ModelSelector';
 
 const ThinkingDepthBars: React.FC<{ level: ThinkingEffort; className?: string }> = ({
@@ -255,6 +265,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
   const [budgetMenuOpen, setBudgetMenuOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
+  const [dictationPending, setDictationPending] = useState(false);
   const [dictationTranscribing, setDictationTranscribing] = useState(false);
   const [dictationInterim, setDictationInterim] = useState('');
   const [dictationError, setDictationError] = useState<string | null>(null);
@@ -305,6 +316,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const dictationStreamRef = useRef<MediaStream | null>(null);
   const dictationChunksRef = useRef<Blob[]>([]);
   const dictationAbortRef = useRef<AbortController | null>(null);
+  const dictationGateRef = useRef(createDictationGateState());
   const mountedRef = useRef(true);
   const promptLatestRef = useRef(prompt);
   promptLatestRef.current = prompt;
@@ -323,6 +335,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   };
 
   const cancelLocalDictation = () => {
+    dictationGateRef.current = cancelDictationGate(dictationGateRef.current);
     if (dictationAbortRef.current) {
       try {
         dictationAbortRef.current.abort();
@@ -347,6 +360,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       dictationChunksRef.current = [];
     }
     cleanupDictationStream();
+    setDictationPending(false);
+    setDictating(false);
     setDictationTranscribing(false);
   };
 
@@ -377,9 +392,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           cancelLocalDictation();
         }
       }
-    } else if (cancel) {
+    } else if (cancel || isDictationActiveOrPending(dictationGateRef.current)) {
       cancelLocalDictation();
     }
+    setDictationPending(false);
     setDictating(false);
     setDictationInterim('');
   };
@@ -410,6 +426,12 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       return;
     }
 
+    const begun = beginPendingDictation(dictationGateRef.current);
+    if (!begun.started) return;
+    dictationGateRef.current = begun.state;
+    const gateToken = begun.token;
+    setDictationPending(true);
+
     const resolvedVoice = resolveVoiceSettings(voiceSettings);
     dictationChunksRef.current = [];
     try {
@@ -418,12 +440,19 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          ...(resolvedVoice.inputDeviceId
+            ? { deviceId: { ideal: resolvedVoice.inputDeviceId } }
+            : {}),
         },
       });
-      if (!mountedRef.current) {
+      const resolvedGate = resolvePendingDictation(dictationGateRef.current, gateToken);
+      if (!mountedRef.current || resolvedGate.shouldReleaseStream) {
         stream.getTracks().forEach((t) => t.stop());
+        if (mountedRef.current) setDictationPending(false);
         return;
       }
+      dictationGateRef.current = resolvedGate.state;
+      setDictationPending(false);
       dictationStreamRef.current = stream;
 
       const mimeCandidates = [
@@ -439,6 +468,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       dictationRecorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
+        if (dictationGateRef.current.token !== gateToken) return;
         if (ev.data && ev.data.size > 0) {
           dictationChunksRef.current.push(ev.data);
         }
@@ -450,19 +480,29 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         dictationRecorderRef.current = null;
         cleanupDictationStream();
 
-        if (!mountedRef.current || chunks.length === 0) {
-          setDictating(false);
-          setDictationTranscribing(false);
+        const txGate = finishRecordingForTranscription(dictationGateRef.current, gateToken);
+        if (!mountedRef.current || !txGate.accepted || chunks.length === 0) {
+          if (txGate.accepted) {
+            dictationGateRef.current = completeDictationTranscription(txGate.state, gateToken).state;
+          }
+          if (mountedRef.current) {
+            setDictating(false);
+            setDictationPending(false);
+            setDictationTranscribing(false);
+          }
           return;
         }
 
         const audioBlob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (audioBlob.size < 400) {
+          dictationGateRef.current = completeDictationTranscription(txGate.state, gateToken).state;
           setDictating(false);
+          setDictationPending(false);
           setDictationTranscribing(false);
           return;
         }
 
+        dictationGateRef.current = txGate.state;
         setDictating(false);
         setDictationTranscribing(true);
         const controller = new AbortController();
@@ -473,9 +513,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           voiceSettings: resolvedVoice,
           signal: controller.signal,
         });
-        dictationAbortRef.current = null;
+        if (dictationAbortRef.current === controller) {
+          dictationAbortRef.current = null;
+        }
 
-        if (!mountedRef.current) return;
+        const completed = completeDictationTranscription(dictationGateRef.current, gateToken);
+        if (!mountedRef.current || !completed.accepted) return;
+        dictationGateRef.current = completed.state;
         setDictationTranscribing(false);
 
         if (!sttRes.ok) {
@@ -496,24 +540,30 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       recorder.start(250);
       textareaRef.current?.focus();
     } catch (err) {
+      if (dictationGateRef.current.token !== gateToken) return;
       cancelLocalDictation();
-      setDictating(false);
-      setDictationError(
-        err instanceof Error && err.name === 'NotAllowedError'
-          ? 'Microphone access was denied.'
-          : 'Could not start local voice dictation.'
-      );
+      if (mountedRef.current) {
+        setDictationError(
+          err instanceof Error && err.name === 'NotAllowedError'
+            ? 'Microphone access was denied.'
+            : 'Could not start local voice dictation.'
+        );
+      }
     }
   };
 
   const handleToggleDictation = () => {
     setDictationError(null);
-    if (dictationTranscribing) {
+    if (dictationPending || dictationTranscribing) {
       cancelLocalDictation();
       return;
     }
     if (dictating) {
       stopDictation(false);
+      return;
+    }
+    if (isDictationActiveOrPending(dictationGateRef.current)) {
+      cancelLocalDictation();
       return;
     }
 
@@ -557,7 +607,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       const recognition = new SpeechCtor();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = navigator.language || 'en-US';
+      recognition.lang = resolveBrowserSttLang(
+        resolvedVoice.sttLanguage,
+        navigator.language || 'en-US'
+      );
 
       recognition.onresult = (event) => {
         let finalChunk = '';
@@ -901,7 +954,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!hasDraftInput) return;
-      if (dictating || dictationTranscribing) stopDictation(true);
+      if (
+        dictating ||
+        dictationPending ||
+        dictationTranscribing ||
+        isDictationActiveOrPending(dictationGateRef.current)
+      ) {
+        stopDictation(true);
+      }
       if (isStreaming) {
         if ((e.metaKey || e.ctrlKey) && canLiveSteer && onSteerPrompt) {
           onSteerPrompt();
@@ -1993,28 +2053,32 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               onClick={handleToggleDictation}
               aria-pressed={dictating || dictationTranscribing}
               aria-label={
-                dictationTranscribing
+                dictationPending
+                  ? 'Cancel microphone permission request'
+                  : dictationTranscribing
                   ? 'Cancel local transcription'
                   : dictating
                   ? 'Stop voice dictation'
                   : 'Start voice dictation'
               }
               title={
-                dictationTranscribing
+                dictationPending
+                  ? 'Waiting for microphone permission — click to cancel'
+                  : dictationTranscribing
                   ? 'Transcribing — click to cancel'
                   : dictating
                   ? 'Stop voice dictation'
                   : 'Voice dictation'
               }
               className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                dictationTranscribing
+                dictationPending || dictationTranscribing
                   ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
                   : dictating
                   ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                   : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
               }`}
             >
-              {dictationTranscribing ? (
+              {dictationPending || dictationTranscribing ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : dictating ? (
                 <MicOff className="w-3.5 h-3.5" />
@@ -2074,7 +2138,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 type="button"
                 data-testid="composer-voice-chat-btn"
                 onClick={() => {
-                  if (dictating || dictationTranscribing) stopDictation(true);
+                  if (
+                    dictating ||
+                    dictationPending ||
+                    dictationTranscribing ||
+                    isDictationActiveOrPending(dictationGateRef.current)
+                  ) {
+                    stopDictation(true);
+                  }
                   onOpenVoiceChat();
                 }}
                 aria-label="Open live voice chat"
@@ -2284,7 +2355,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (dictating || dictationTranscribing) stopDictation(true);
+                  if (
+                    dictating ||
+                    dictationPending ||
+                    dictationTranscribing ||
+                    isDictationActiveOrPending(dictationGateRef.current)
+                  ) {
+                    stopDictation(true);
+                  }
                   onSubmit();
                 }}
                 disabled={!hasDraftInput}

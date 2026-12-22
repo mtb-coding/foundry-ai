@@ -13,12 +13,18 @@ interface ModelSelectorProps {
   models: OllamaModelInfo[];
   selectedModel: string;
   onSelectModel: (model: string) => void;
+  menuPlacement?: 'top' | 'bottom';
+  testId?: string;
+  compact?: boolean;
 }
 
 export const ModelSelector: React.FC<ModelSelectorProps> = ({
   models,
   selectedModel,
   onSelectModel,
+  menuPlacement = 'top',
+  testId = 'composer-model-select-btn',
+  compact = false,
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -99,11 +105,18 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="relative min-w-[84px] flex-1 max-w-[152px] @[640px]:max-w-[178px]">
+    <div
+      ref={containerRef}
+      className={
+        compact
+          ? 'relative inline-flex max-w-[210px]'
+          : 'relative min-w-[84px] flex-1 max-w-[152px] @[640px]:max-w-[178px]'
+      }
+    >
       <button
         ref={triggerRef}
         type="button"
-        data-testid="composer-model-select-btn"
+        data-testid={testId}
         aria-label="Active model"
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -134,7 +147,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           aria-label="Available models"
           data-testid="composer-model-menu"
           onKeyDown={handleListKeyDown}
-          className="absolute bottom-full left-0 mb-2 w-[332px] sm:w-[360px] max-w-[min(92vw,372px)] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 overflow-hidden z-40"
+          className={`absolute ${
+            menuPlacement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
+          } left-0 w-[332px] sm:w-[360px] max-w-[min(92vw,372px)] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 overflow-hidden z-40`}
         >
           {/* Search & count header */}
           <div className="px-3 py-2 border-b border-zinc-200/75 dark:border-white/[0.07] flex items-center gap-2">
