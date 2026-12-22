@@ -260,6 +260,8 @@ export interface StreamThinkingMeta {
 const thinkingSupportCache = new Map<string, boolean>();
 const thinkingCapabilityCache = new Map<string, ModelThinkingCapability>();
 const visionSupportCache = new Map<string, boolean>();
+const showMissCache = new Map<string, number>();
+const SHOW_MISS_CACHE_TTL_MS = 60_000;
 
 function modelCapCacheKey(endpoint: string, transport: string, model: string): string {
   return `${transport}::${getCleanEndpoint(endpoint)}::${model}`;
@@ -269,6 +271,7 @@ export function clearThinkingSupportCache(): void {
   thinkingSupportCache.clear();
   thinkingCapabilityCache.clear();
   visionSupportCache.clear();
+  showMissCache.clear();
 }
 
 export function peekThinkingSupport(
@@ -425,6 +428,21 @@ export async function resolveModelCapabilities(params: {
     };
   }
 
+  const missedAt = showMissCache.get(key);
+  if (missedAt !== undefined && Date.now() - missedAt < SHOW_MISS_CACHE_TTL_MS) {
+    const fallbackCapability =
+      cachedCapability ??
+      resolveModelThinkingCapability({
+        model,
+        showSupportsThinking: cachedThinking ?? null,
+      });
+    return {
+      thinking: fallbackCapability.mode !== 'none',
+      vision: cachedVision ?? isVisionModelName(model),
+      thinkingCapability: fallbackCapability,
+    };
+  }
+
   const cleanEndpoint = getCleanEndpoint(endpoint);
   const url = transport === 'proxy' ? '/api/ollama/show' : `${cleanEndpoint}/api/show`;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -440,6 +458,7 @@ export async function resolveModelCapabilities(params: {
       body: JSON.stringify({ model, name: model }),
     });
     if (res.ok) {
+      showMissCache.delete(key);
       const data = await res.json();
       const thinkingFromShow = supportsThinkingFromShow(data);
       const multiLevelFromTemplate = hasMultiLevelThinkingTemplate(data);
@@ -460,8 +479,10 @@ export async function resolveModelCapabilities(params: {
       }
       return { thinking, vision, thinkingCapability };
     }
+    showMissCache.set(key, Date.now());
   } catch {
     // Fall back to model-name heuristics when /api/show is unavailable.
+    showMissCache.set(key, Date.now());
   }
 
   const fallbackCapability =

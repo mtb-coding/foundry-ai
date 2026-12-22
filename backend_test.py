@@ -663,9 +663,304 @@ class BackendTest(unittest.TestCase):
         finally:
             store.close()
 
+    def test_voice_helpers_and_proxy_routes(self) -> None:
+        from unittest import mock
+        from backend import (
+            is_voice_api_key_allowed_for_target,
+            normalize_safe_voice_base,
+            sanitize_stt_language_param,
+        )
+
+        # Helper checks
+        self.assertIsNone(sanitize_stt_language_param("auto"))
+        self.assertIsNone(sanitize_stt_language_param(""))
+        self.assertIsNone(sanitize_stt_language_param("../en"))
+        self.assertIsNone(sanitize_stt_language_param("english"))
+        self.assertEqual(sanitize_stt_language_param("es-ES"), "es")
+        self.assertEqual(sanitize_stt_language_param("en_US"), "en")
+        self.assertEqual(sanitize_stt_language_param("ja"), "ja")
+
+        self.assertIsNone(normalize_safe_voice_base(""))
+        self.assertIsNone(normalize_safe_voice_base(None))
+        self.assertIsNone(normalize_safe_voice_base("file:///etc/passwd"))
+        self.assertIsNone(normalize_safe_voice_base("http://169.254.169.254/v1"))
+        self.assertIsNone(normalize_safe_voice_base("http://user:pass@127.0.0.1:11434/v1"))
+        self.assertEqual(
+            normalize_safe_voice_base("http://127.0.0.1:11434/v1/"),
+            "http://127.0.0.1:11434/v1",
+        )
+
+        self.assertTrue(is_voice_api_key_allowed_for_target("http://127.0.0.1:11434/v1", {}))
+        self.assertTrue(is_voice_api_key_allowed_for_target("http://localhost:8880/v1", {}))
+        self.assertTrue(is_voice_api_key_allowed_for_target("http://tts.localhost:8880/v1", {}))
+        self.assertTrue(is_voice_api_key_allowed_for_target("http://[::1]:8880/v1", {}))
+        self.assertFalse(is_voice_api_key_allowed_for_target("https://voice.example.com/v1", {}))
+        self.assertTrue(
+            is_voice_api_key_allowed_for_target(
+                "https://voice.example.com/v1",
+                {"LOCAL_VOICE_ALLOWED_HOSTS": "voice.example.com"},
+            )
+        )
+        self.assertTrue(
+            is_voice_api_key_allowed_for_target(
+                "http://192.168.1.50:8880/v1",
+                {"LOCAL_VOICE_ALLOWED_HOSTS": "http://192.168.1.50:8880"},
+            )
+        )
+        self.assertFalse(
+            is_voice_api_key_allowed_for_target(
+                "http://192.168.1.51:8880/v1",
+                {"LOCAL_VOICE_ALLOWED_HOSTS": "http://192.168.1.50:8880"},
+            )
+        )
+
+        captured: dict[str, object] = {}
+        mode = {"tags_only": False, "tags_models": [{"name": "qwen2.5:7b"}], "tts_oversize": False}
+
+        class FakeVoiceHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                captured["last_auth"] = self.headers.get("Authorization")
+                if self.path == "/v1/models" and not mode["tags_only"]:
+                    data = json.dumps({"data": [{"id": "lfm3-audio"}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                elif self.path == "/v1/audio/voices" and not mode["tags_only"]:
+                    data = json.dumps({"voices": ["default", "Zoey"]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                elif self.path == "/api/tags":
+                    data = json.dumps({"models": mode["tags_models"]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(length) if length > 0 else b""
+                captured["last_auth"] = self.headers.get("Authorization")
+                if self.path == "/v1/audio/speech":
+                    captured["tts_payload"] = json.loads(raw.decode("utf-8"))
+                    if mode["tts_oversize"]:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "audio/wav")
+                        self.send_header("Content-Length", str(30 * 1024 * 1024))
+                        self.end_headers()
+                        return
+                    audio = b"RIFFdemoWAVEfmt "
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(audio)))
+                    self.end_headers()
+                    self.wfile.write(audio)
+                elif self.path == "/v1/audio/transcriptions":
+                    captured["stt_content_type"] = self.headers.get("Content-Type")
+                    captured["stt_body"] = raw
+                    resp = json.dumps({"text": "hello from fake stt"}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(resp)))
+                    self.end_headers()
+                    self.wfile.write(resp)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        fake_voice = ThreadingHTTPServer(("127.0.0.1", 0), FakeVoiceHandler)
+        voice_port = fake_voice.server_address[1]
+        threading.Thread(target=fake_voice.serve_forever, daemon=True).start()
+
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), FoundryHandler)
+        proxy_port = proxy.server_address[1]
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+
+        try:
+            with mock.patch.dict("os.environ", {"LOCAL_VOICE_API_KEY": "secret-local-key"}):
+                # Health: 401 without token
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(
+                        f"http://127.0.0.1:{proxy_port}/api/voice/health?url=http://127.0.0.1:{voice_port}/v1",
+                        timeout=3,
+                    )
+                self.assertEqual(ctx.exception.code, 401)
+
+                # Health: 400 on SSRF URL
+                req_ssrf = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/health",
+                    headers={
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-url": "http://169.254.169.254/latest/v1",
+                    },
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_ssrf, timeout=3)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # Health: OpenAI /models + /audio/voices
+                req_health = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/health",
+                    headers={
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-url": f"http://127.0.0.1:{voice_port}/v1",
+                    },
+                )
+                with urllib.request.urlopen(req_health, timeout=3) as res:
+                    data = json.loads(res.read().decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["models"], ["lfm3-audio"])
+                self.assertEqual(data["voices"], ["default", "Zoey"])
+                self.assertTrue(data["hasVoiceModels"])
+                self.assertEqual(captured.get("last_auth"), "Bearer secret-local-key")
+
+                # Health: Ollama /api/tags fallback with warning when no voice models
+                mode["tags_only"] = True
+                mode["tags_models"] = [{"name": "qwen2.5:7b"}]
+                with urllib.request.urlopen(req_health, timeout=3) as res:
+                    data_warn = json.loads(res.read().decode("utf-8"))
+                self.assertTrue(data_warn["ok"])
+                self.assertFalse(data_warn["hasVoiceModels"])
+                self.assertIn("lfm3-audio", data_warn.get("warning", ""))
+
+                # Health: Ollama /api/tags detects lfm3-audio
+                mode["tags_models"] = [{"name": "lfm3-audio:latest"}]
+                with urllib.request.urlopen(req_health, timeout=3) as res:
+                    data_lfm = json.loads(res.read().decode("utf-8"))
+                self.assertTrue(data_lfm["ok"])
+                self.assertTrue(data_lfm["hasVoiceModels"])
+                self.assertNotIn("warning", data_lfm)
+                mode["tags_only"] = False
+
+                # TTS: 400 on empty input
+                req_tts_empty = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/tts",
+                    data=json.dumps({"input": "   "}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-url": f"http://127.0.0.1:{voice_port}/v1",
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_tts_empty, timeout=3)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # TTS: 400 on > 4096 chars
+                req_tts_big = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/tts",
+                    data=json.dumps({"input": "a" * 4097}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-url": f"http://127.0.0.1:{voice_port}/v1",
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_tts_big, timeout=3)
+                self.assertEqual(ctx.exception.code, 400)
+
+                # TTS: streams audio & clamps speed
+                req_tts = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/tts",
+                    data=json.dumps(
+                        {
+                            "model": "lfm3-audio",
+                            "voice": "default",
+                            "input": "Hello from Foundry",
+                            "response_format": "wav",
+                            "speed": 9.0,
+                        }
+                    ).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-url": f"http://127.0.0.1:{voice_port}/v1",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_tts, timeout=3) as res:
+                    audio_bytes = res.read()
+                    self.assertEqual(res.headers.get("Content-Type"), "audio/wav")
+                    self.assertEqual(res.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(audio_bytes, b"RIFFdemoWAVEfmt ")
+                self.assertEqual(captured["tts_payload"]["model"], "lfm3-audio")
+                self.assertEqual(captured["tts_payload"]["speed"], 2.0)
+
+                # TTS: 502 on oversize Content-Length
+                mode["tts_oversize"] = True
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_tts, timeout=3)
+                self.assertEqual(ctx.exception.code, 502)
+                mode["tts_oversize"] = False
+
+                # STT: binary audio multipart with sanitized language
+                req_stt_bin = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/stt",
+                    data=b"FAKEWEBMBYTES",
+                    headers={
+                        "Content-Type": "audio/webm",
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-stt-url": f"http://127.0.0.1:{voice_port}/v1",
+                        "x-voice-stt-mime": "audio/webm;codecs=opus",
+                        "x-voice-stt-model": "lfm3-audio",
+                        "x-voice-stt-language": "es-ES",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_stt_bin, timeout=3) as res:
+                    stt_data = json.loads(res.read().decode("utf-8"))
+                self.assertTrue(stt_data["ok"])
+                self.assertEqual(stt_data["text"], "hello from fake stt")
+                stt_body = captured["stt_body"]
+                self.assertIn(b'name="language"\r\n\r\nes\r\n', stt_body)
+                self.assertIn(b'name="model"\r\n\r\nlfm3-audio\r\n', stt_body)
+                self.assertIn(b"FAKEWEBMBYTES", stt_body)
+
+                # STT: JSON audioBase64 omits 'auto' language
+                import base64
+                req_stt_json = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/api/voice/stt",
+                    data=json.dumps(
+                        {
+                            "audioBase64": base64.b64encode(b"WAVDATA").decode("ascii"),
+                            "mimeType": "audio/wav",
+                            "model": "whisper-1",
+                            "language": "auto",
+                        }
+                    ).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Foundry-Token": FOUNDRY_TOKEN,
+                        "x-voice-stt-url": f"http://127.0.0.1:{voice_port}/v1",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_stt_json, timeout=3) as res:
+                    stt_json_data = json.loads(res.read().decode("utf-8"))
+                self.assertTrue(stt_json_data["ok"])
+                self.assertNotIn(b'name="language"', captured["stt_body"])
+                self.assertIn(b'filename="speech.wav"', captured["stt_body"])
+                self.assertIn(b"WAVDATA", captured["stt_body"])
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+            fake_voice.shutdown()
+            fake_voice.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-

@@ -57,8 +57,30 @@ TOKEN_PROTECTED_PATHS = {
     "/api/ollama/unload",
     "/api/ollama/delete",
     "/api/ollama/pull",
+    "/api/voice/health",
+    "/api/voice/tts",
+    "/api/voice/stt",
 }
 MAX_REQUEST_BODY_BYTES = 50 * 1024 * 1024
+ALLOWED_TTS_FORMATS = {"mp3", "wav", "opus", "ogg", "flac", "aac"}
+ALLOWED_STT_MIMES = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mp4": "m4a",
+    "audio/m4a": "m4a",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/flac": "flac",
+}
+MAX_TTS_RESPONSE_BYTES = 25 * 1024 * 1024
+MAX_STT_AUDIO_BYTES = 15 * 1024 * 1024
+VOICE_MODEL_HINT_RE = re.compile(
+    r"(?:^|[:/_-])(lfm[\d.]*-?audio|phonon|kokoro|orpheus|piper|bark|parler|chatterbox|f5-?tts|xtts|cosyvoice|whisper|tts|speech|voice|audio)(?:$|[:/_-])",
+    re.IGNORECASE,
+)
+SAFE_STT_LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$")
 
 IGNORED_DIRS = {
     "node_modules",
@@ -233,6 +255,127 @@ def normalize_openai_base(raw_url: str | None, default_url: str = "http://127.0.
         return f"{parsed.scheme}://{parsed.netloc}{clean_path}"
     except Exception:
         return None
+
+
+def sanitize_stt_language_param(raw: object) -> str | None:
+    """Sanitize optional STT language hint (BCP-47 / ISO-639-1) for Whisper/Ollama."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().replace("_", "-")
+    if not cleaned or cleaned.lower() == "auto":
+        return None
+    if not SAFE_STT_LANGUAGE_RE.match(cleaned):
+        return None
+    return cleaned.split("-", 1)[0].lower()
+
+
+def normalize_safe_voice_base(raw_url: str | None) -> str | None:
+    """Validate a local voice server base URL; empty/missing URLs return None."""
+    candidate = (raw_url or "").strip().rstrip("/")
+    if not candidate:
+        return None
+    return normalize_openai_base(candidate, "")
+
+
+def is_loopback_voice_hostname(raw_host: str) -> bool:
+    host = raw_host.strip().lower().strip("[]").rstrip(".")
+    if not host:
+        return False
+    if host in LOOPBACK_HOSTS or host.endswith(".localhost"):
+        return True
+    if re.match(r"^127\.\d+\.\d+\.\d+$", host):
+        return True
+    v4_dotted = re.match(r"^(?:::ffff:|0:0:0:0:0:ffff:)(\d+\.\d+\.\d+\.\d+)$", host)
+    if v4_dotted and v4_dotted.group(1).startswith("127."):
+        return True
+    v4_hex = re.match(r"^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$", host)
+    if v4_hex:
+        hi = int(v4_hex.group(1), 16)
+        if ((hi >> 8) & 255) == 127:
+            return True
+    return False
+
+
+def is_voice_api_key_allowed_for_target(
+    target_base_url: str,
+    env: dict[str, str] | os._Environ[str] | None = None,
+) -> bool:
+    """Allow forwarding LOCAL_VOICE_API_KEY only to loopback or LOCAL_VOICE_ALLOWED_HOSTS."""
+    active_env = os.environ if env is None else env
+    try:
+        parsed = urllib.parse.urlparse(target_base_url)
+        if not parsed.hostname:
+            return False
+        if is_loopback_voice_hostname(parsed.hostname):
+            return True
+
+        raw_allowlist = (active_env.get("LOCAL_VOICE_ALLOWED_HOSTS") or "").strip()
+        if not raw_allowlist:
+            return False
+
+        target_host = parsed.hostname.lower().strip("[]")
+        target_host_port = parsed.netloc.lower()
+        target_origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+        for raw_entry in raw_allowlist.split(","):
+            entry = raw_entry.strip().lower().rstrip("/")
+            if not entry:
+                continue
+            if entry in (target_origin, target_host_port, target_host):
+                return True
+            if entry.startswith(("http://", "https://")):
+                try:
+                    allowed = urllib.parse.urlparse(entry)
+                    if allowed.scheme and allowed.netloc:
+                        allowed_origin = f"{allowed.scheme.lower()}://{allowed.netloc.lower()}"
+                        if allowed_origin == target_origin:
+                            return True
+                except Exception:
+                    continue
+        return False
+    except Exception:
+        return False
+
+
+def _build_voice_auth_headers(
+    target_base_url: str,
+    extra: dict[str, str] | None = None,
+    env: dict[str, str] | os._Environ[str] | None = None,
+) -> dict[str, str]:
+    active_env = os.environ if env is None else env
+    headers: dict[str, str] = dict(extra or {})
+    voice_api_key = (active_env.get("LOCAL_VOICE_API_KEY") or "").strip()
+    if voice_api_key and is_voice_api_key_allowed_for_target(target_base_url, active_env):
+        headers["Authorization"] = f"Bearer {voice_api_key}"
+    return headers
+
+
+def _build_multipart_form_data(
+    fields: list[tuple[str, str]],
+    file_field: tuple[str, str, str, bytes],
+) -> tuple[str, bytes]:
+    """Encode a multipart/form-data body using only Python stdlib."""
+    boundary = f"----FoundryVoiceBoundary{secrets.token_hex(16)}"
+    parts: list[bytes] = []
+    for name, value in fields:
+        safe_name = name.replace('"', "").replace("\r", "").replace("\n", "")
+        parts.append(f"--{boundary}\r\n".encode("ascii"))
+        parts.append(f'Content-Disposition: form-data; name="{safe_name}"\r\n\r\n'.encode("utf-8"))
+        parts.append(value.encode("utf-8"))
+        parts.append(b"\r\n")
+    field_name, filename, content_type, data = file_field
+    safe_field = field_name.replace('"', "").replace("\r", "").replace("\n", "")
+    safe_filename = filename.replace('"', "").replace("\r", "").replace("\n", "")
+    safe_ctype = content_type.replace("\r", "").replace("\n", "") or "application/octet-stream"
+    parts.append(f"--{boundary}\r\n".encode("ascii"))
+    parts.append(
+        f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_filename}"\r\n'.encode("utf-8")
+    )
+    parts.append(f"Content-Type: {safe_ctype}\r\n\r\n".encode("ascii"))
+    parts.append(data)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("ascii"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(parts)
+
 
 
 def _build_history_snippet(content: str, query: str, max_len: int = 180) -> str:
@@ -2678,6 +2821,8 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_ollama_ps()
         elif parsed.path == "/api/openai/models":
             self._handle_openai_models()
+        elif parsed.path == "/api/voice/health":
+            self._handle_voice_health()
         elif parsed.path == "/api/storage/state":
             self._handle_storage_state()
         elif parsed.path == "/api/storage/routines":
@@ -2707,6 +2852,10 @@ class FoundryHandler(BaseHTTPRequestHandler):
             self._handle_ollama_stream("/api/pull")
         elif parsed.path == "/api/openai/chat":
             self._handle_openai_chat()
+        elif parsed.path == "/api/voice/tts":
+            self._handle_voice_tts()
+        elif parsed.path == "/api/voice/stt":
+            self._handle_voice_stt()
         elif parsed.path == "/api/storage/sessions":
             self._handle_storage_save_sessions()
         elif parsed.path == "/api/storage/routines":
@@ -2899,6 +3048,412 @@ class FoundryHandler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             except Exception:
                 pass
+
+    def _handle_voice_health(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_url = self.headers.get("x-voice-url") or (qs.get("url", [None])[0])
+        base = normalize_safe_voice_base(raw_url)
+        if not base:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Missing or invalid local voice server URL."},
+            )
+            return
+
+        headers = _build_voice_auth_headers(base)
+        state_lock = threading.Lock()
+        any_reachable = False
+        voice_endpoint_reachable = False
+        ollama_tags_fallback_used = False
+        last_error = ""
+
+        def probe_json(url: str, is_voice_specific: bool = False) -> object | None:
+            nonlocal any_reachable, voice_endpoint_reachable, last_error
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with _OLLAMA_OPENER.open(req, timeout=4.5) as res:
+                    if res.status < 200 or res.status >= 300:
+                        with state_lock:
+                            last_error = f"HTTP {res.status}"
+                        return None
+                    with state_lock:
+                        any_reachable = True
+                        if is_voice_specific:
+                            voice_endpoint_reachable = True
+                    raw = res.read(2 * 1024 * 1024)
+                    try:
+                        return json.loads(raw.decode("utf-8"))
+                    except Exception:
+                        return None
+            except urllib.error.HTTPError as err:
+                with state_lock:
+                    last_error = f"HTTP {err.code}"
+                return None
+            except Exception as err:
+                with state_lock:
+                    last_error = str(err) or "Connection refused"
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            models_future = pool.submit(probe_json, f"{base}/models", False)
+            voices_future = pool.submit(probe_json, f"{base}/audio/voices", True)
+            models_payload = models_future.result()
+            voices_payload = voices_future.result()
+
+        discovered_models: list[str] = []
+        discovered_voices: list[str] = []
+
+        if isinstance(models_payload, dict) and isinstance(models_payload.get("data"), list):
+            for item in models_payload["data"]:
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+                    discovered_models.append(item["id"].strip())
+
+        if not discovered_models:
+            origin_parsed = urllib.parse.urlparse(base)
+            origin = f"{origin_parsed.scheme}://{origin_parsed.netloc}"
+            tags_payload = probe_json(f"{origin}/api/tags", False)
+            if isinstance(tags_payload, dict) and isinstance(tags_payload.get("models"), list):
+                ollama_tags_fallback_used = True
+                for item in tags_payload["models"]:
+                    if not isinstance(item, dict):
+                        continue
+                    raw_name = item.get("name") if isinstance(item.get("name"), str) else item.get("model")
+                    if isinstance(raw_name, str) and raw_name.strip():
+                        discovered_models.append(raw_name.strip())
+
+        if voices_payload is not None:
+            raw_voices: list[object] = []
+            if isinstance(voices_payload, list):
+                raw_voices = voices_payload
+            elif isinstance(voices_payload, dict):
+                if isinstance(voices_payload.get("voices"), list):
+                    raw_voices = voices_payload["voices"]
+                elif isinstance(voices_payload.get("data"), list):
+                    raw_voices = voices_payload["data"]
+            for v in raw_voices:
+                if isinstance(v, str) and v.strip():
+                    discovered_voices.append(v.strip())
+                elif isinstance(v, dict):
+                    vid = v.get("id") if v.get("id") is not None else v.get("name")
+                    if isinstance(vid, str) and vid.strip():
+                        discovered_voices.append(vid.strip())
+
+        if not any_reachable:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {
+                    "ok": False,
+                    "models": [],
+                    "voices": [],
+                    "error": f"Could not connect to local voice server ({last_error or 'unreachable'}).",
+                },
+            )
+            return
+
+        unique_models = list(dict.fromkeys(discovered_models))[:100]
+        unique_voices = list(dict.fromkeys(discovered_voices))[:200]
+        has_voice_models = (
+            voice_endpoint_reachable
+            or len(unique_voices) > 0
+            or any(VOICE_MODEL_HINT_RE.search(m) for m in unique_models)
+        )
+        result: dict[str, object] = {
+            "ok": True,
+            "models": unique_models,
+            "voices": unique_voices,
+            "hasVoiceModels": has_voice_models,
+        }
+        if not has_voice_models and (ollama_tags_fallback_used or unique_models):
+            result["warning"] = (
+                "Server is reachable, but no audio/voice models or voices were detected. "
+                "Pull a voice model (e.g. lfm3-audio or phonon) or point to a local TTS/STT server."
+            )
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_voice_tts(self) -> None:
+        base = normalize_safe_voice_base(self.headers.get("x-voice-url"))
+        if not base:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Missing or invalid local TTS server URL."},
+            )
+            return
+
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        raw_input = payload.get("input")
+        input_text = raw_input.strip() if isinstance(raw_input, str) else ""
+        if not input_text:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Missing text input for speech synthesis."},
+            )
+            return
+        if len(input_text) > 4096:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "TTS chunk exceeds maximum length of 4096 characters."},
+            )
+            return
+
+        raw_model = payload.get("model")
+        model = raw_model.strip()[:128] if isinstance(raw_model, str) and raw_model.strip() else "kokoro"
+        raw_voice = payload.get("voice")
+        voice = raw_voice.strip()[:128] if isinstance(raw_voice, str) and raw_voice.strip() else "af_heart"
+        raw_format = payload.get("response_format")
+        fmt_candidate = raw_format.strip().lower() if isinstance(raw_format, str) else "mp3"
+        response_format = fmt_candidate if fmt_candidate in ALLOWED_TTS_FORMATS else "mp3"
+        try:
+            raw_speed = float(payload.get("speed", 1.0))
+            if raw_speed != raw_speed or raw_speed in (float("inf"), float("-inf")):
+                speed = 1.0
+            else:
+                speed = max(0.5, min(2.0, raw_speed))
+        except Exception:
+            speed = 1.0
+
+        upstream_body = json.dumps(
+            {
+                "model": model,
+                "input": input_text,
+                "voice": voice,
+                "response_format": response_format,
+                "speed": speed,
+            }
+        ).encode("utf-8")
+        headers = _build_voice_auth_headers(base, {"Content-Type": "application/json"})
+        req = urllib.request.Request(
+            f"{base}/audio/speech",
+            data=upstream_body,
+            headers=headers,
+            method="POST",
+        )
+
+        try:
+            upstream = _OLLAMA_OPENER.open(req, timeout=45.0)
+        except urllib.error.HTTPError as err:
+            try:
+                err_text = err.read(4096).decode("utf-8", errors="replace").strip()
+            except Exception:
+                err_text = ""
+            status = err.code or HTTPStatus.BAD_GATEWAY
+            self._send_json(
+                status,
+                {"error": err_text[:400] or f"Local TTS server returned HTTP {err.code}"},
+            )
+            return
+        except Exception as err:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {"error": str(err) or "Failed to reach local TTS server."},
+            )
+            return
+
+        with upstream:
+            declared_len_raw = upstream.headers.get("Content-Length")
+            if declared_len_raw:
+                try:
+                    if int(declared_len_raw) > MAX_TTS_RESPONSE_BYTES:
+                        self._send_json(
+                            HTTPStatus.BAD_GATEWAY,
+                            {"error": "Local TTS audio response exceeded 25 MB safety cap."},
+                        )
+                        return
+                except ValueError:
+                    pass
+
+            raw_ct = (upstream.headers.get("Content-Type") or "").lower()
+            if raw_ct.startswith("audio/") or raw_ct.split(";", 1)[0].strip() == "application/octet-stream":
+                safe_ct = raw_ct.split(";", 1)[0].strip()
+            elif response_format == "wav":
+                safe_ct = "audio/wav"
+            elif response_format in ("ogg", "opus"):
+                safe_ct = "audio/ogg"
+            else:
+                safe_ct = "audio/mpeg"
+
+            total_bytes = 0
+            started_streaming = False
+            try:
+                while True:
+                    chunk = upstream.read(65536)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_TTS_RESPONSE_BYTES:
+                        if not started_streaming:
+                            self._send_json(
+                                HTTPStatus.BAD_GATEWAY,
+                                {"error": "Local TTS audio response exceeded 25 MB safety cap."},
+                            )
+                        return
+                    if not started_streaming:
+                        started_streaming = True
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", safe_ct)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.send_header("Referrer-Policy", "no-referrer")
+                        self.end_headers()
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            except Exception as err:
+                if not started_streaming:
+                    self._send_json(
+                        HTTPStatus.BAD_GATEWAY,
+                        {"error": str(err) or "Failed to read audio stream from local TTS server."},
+                    )
+                return
+
+            if not started_streaming:
+                self._send_json(
+                    HTTPStatus.BAD_GATEWAY,
+                    {"error": "Local TTS server returned empty audio."},
+                )
+
+    def _handle_voice_stt(self) -> None:
+        base = normalize_safe_voice_base(self.headers.get("x-voice-stt-url"))
+        if not base:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Missing or invalid local STT server URL."},
+            )
+            return
+
+        req_ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        is_binary = req_ct.startswith("audio/") or req_ct == "application/octet-stream"
+
+        audio_bytes = b""
+        raw_mime_input = "audio/webm"
+        raw_model_input: object = None
+        raw_language_input: object = None
+
+        if is_binary:
+            try:
+                content_length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Invalid Content-Length header."},
+                )
+                return
+            if content_length <= 0 or content_length > MAX_STT_AUDIO_BYTES:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Audio recording is empty or exceeds the 15 MB limit."},
+                )
+                return
+            audio_bytes = self.rfile.read(content_length)
+            raw_mime_input = (
+                self.headers.get("x-voice-stt-mime")
+                or self.headers.get("Content-Type")
+                or "audio/webm"
+            )
+            raw_model_input = self.headers.get("x-voice-stt-model")
+            raw_language_input = self.headers.get("x-voice-stt-language")
+        else:
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            raw_b64 = payload.get("audioBase64")
+            audio_b64 = raw_b64.strip() if isinstance(raw_b64, str) else ""
+            if not audio_b64:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Missing recorded audio payload."},
+                )
+                return
+            try:
+                audio_bytes = base64.b64decode(audio_b64, validate=True)
+            except Exception:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Invalid base64 audio payload."},
+                )
+                return
+            raw_mime_input = (
+                payload.get("mimeType") if isinstance(payload.get("mimeType"), str) else "audio/webm"
+            )
+            raw_model_input = payload.get("model")
+            raw_language_input = (
+                payload.get("language")
+                if payload.get("language") is not None
+                else self.headers.get("x-voice-stt-language")
+            )
+
+        if len(audio_bytes) == 0 or len(audio_bytes) > MAX_STT_AUDIO_BYTES:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Audio recording is empty or exceeds the 15 MB limit."},
+            )
+            return
+
+        raw_mime = raw_mime_input.split(";", 1)[0].strip().lower()
+        ext = ALLOWED_STT_MIMES.get(raw_mime, "webm")
+        safe_mime = raw_mime if raw_mime in ALLOWED_STT_MIMES else "audio/webm"
+        model = (
+            raw_model_input.strip()[:128]
+            if isinstance(raw_model_input, str) and raw_model_input.strip()
+            else "whisper-1"
+        )
+        safe_language = sanitize_stt_language_param(raw_language_input)
+
+        fields: list[tuple[str, str]] = [
+            ("model", model),
+            ("response_format", "json"),
+        ]
+        if safe_language:
+            fields.append(("language", safe_language))
+
+        multipart_ct, multipart_body = _build_multipart_form_data(
+            fields,
+            ("file", f"speech.{ext}", safe_mime, audio_bytes),
+        )
+        headers = _build_voice_auth_headers(base, {"Content-Type": multipart_ct})
+        req = urllib.request.Request(
+            f"{base}/audio/transcriptions",
+            data=multipart_body,
+            headers=headers,
+            method="POST",
+        )
+
+        try:
+            with _OLLAMA_OPENER.open(req, timeout=45.0) as res:
+                raw_text = res.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as err:
+            try:
+                err_text = err.read(4096).decode("utf-8", errors="replace").strip()
+            except Exception:
+                err_text = ""
+            status = err.code or HTTPStatus.BAD_GATEWAY
+            self._send_json(
+                status,
+                {
+                    "ok": False,
+                    "error": err_text[:400] or f"Local STT server returned HTTP {err.code}",
+                },
+            )
+            return
+        except Exception as err:
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {"ok": False, "error": str(err) or "Failed to reach local STT server."},
+            )
+            return
+
+        transcript = ""
+        try:
+            parsed_resp = json.loads(raw_text)
+            if isinstance(parsed_resp, dict) and isinstance(parsed_resp.get("text"), str):
+                transcript = parsed_resp["text"].strip()
+        except Exception:
+            transcript = raw_text.strip()
+
+        self._send_json(HTTPStatus.OK, {"ok": True, "text": transcript})
 
     def _handle_workspace_bind(self) -> None:
         data = self._read_json_body()

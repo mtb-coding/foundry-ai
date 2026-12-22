@@ -875,7 +875,21 @@ export default function App() {
   const ttsAutoReadRef = useRef(ttsAutoRead);
   ttsAutoReadRef.current = ttsAutoRead;
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+  const ttsNoticeTimerRef = useRef<number | null>(null);
   const lastAutoSpokenIdRef = useRef<string | null>(null);
+
+  const showTtsNotice = useCallback((message: string) => {
+    if (ttsNoticeTimerRef.current !== null) {
+      window.clearTimeout(ttsNoticeTimerRef.current);
+      ttsNoticeTimerRef.current = null;
+    }
+    setTtsNotice(message);
+    ttsNoticeTimerRef.current = window.setTimeout(() => {
+      setTtsNotice(null);
+      ttsNoticeTimerRef.current = null;
+    }, 7000);
+  }, []);
 
   const scrollChatToBottom = useCallback((smooth = false) => {
     const el = chatScrollRef.current;
@@ -912,22 +926,27 @@ export default function App() {
         return;
       }
       if (!ttsSupported) return;
+      setTtsNotice(null);
       setSpeakingMessageId(messageId);
       const started = speakWithLocalVoice(text, {
         voiceSettings: settings.voice,
         demoMode: settings.demoMode,
+        onStart: (_source, notice) => {
+          if (notice) showTtsNotice(notice);
+        },
         onEnd: () => {
           setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
         },
-        onError: () => {
+        onError: (errMsg) => {
           setSpeakingMessageId((curr) => (curr === messageId ? null : curr));
+          if (errMsg) showTtsNotice(errMsg);
         },
       });
       if (!started) {
         setSpeakingMessageId(null);
       }
     },
-    [speakingMessageId, ttsSupported, settings.voice, settings.demoMode]
+    [speakingMessageId, ttsSupported, settings.voice, settings.demoMode, showTtsNotice]
   );
 
   const handleComposerTtsToggle = useCallback(() => {
@@ -962,15 +981,20 @@ export default function App() {
         const speechSource = prose || latestAssistant.content;
         if (speechSource) {
           lastAutoSpokenIdRef.current = latestAssistant.id;
+          setTtsNotice(null);
           setSpeakingMessageId(latestAssistant.id);
           const started = speakWithLocalVoice(speechSource, {
             voiceSettings: settings.voice,
             demoMode: settings.demoMode,
+            onStart: (_source, notice) => {
+              if (notice) showTtsNotice(notice);
+            },
             onEnd: () => {
               setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
             },
-            onError: () => {
+            onError: (errMsg) => {
               setSpeakingMessageId((curr) => (curr === latestAssistant.id ? null : curr));
+              if (errMsg) showTtsNotice(errMsg);
             },
           });
           if (!started) {
@@ -982,7 +1006,7 @@ export default function App() {
       stopLocalVoicePlayback();
       setSpeakingMessageId(null);
     }
-  }, [speakingMessageId, ttsSupported, settings.voice, settings.demoMode]);
+  }, [speakingMessageId, ttsSupported, settings.voice, settings.demoMode, showTtsNotice]);
 
   const [promptQueues, setPromptQueues] = useState<SessionPromptQueues>(() => loadPromptQueues());
   const promptQueuesRef = useRef<SessionPromptQueues>(promptQueues);
@@ -1190,6 +1214,10 @@ export default function App() {
   useEffect(() => {
     return () => {
       stopLocalVoicePlayback();
+      if (ttsNoticeTimerRef.current !== null) {
+        window.clearTimeout(ttsNoticeTimerRef.current);
+        ttsNoticeTimerRef.current = null;
+      }
       if (deletedSessionUndoTimerRef.current !== null) {
         window.clearTimeout(deletedSessionUndoTimerRef.current);
         deletedSessionUndoTimerRef.current = null;
@@ -7760,6 +7788,25 @@ export default function App() {
                   synthesizeNowPending={synthesizeNowRequested}
                   onSynthesizeNow={handleSynthesizeNow}
                 />
+
+                {ttsNotice && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="read-aloud-notice"
+                    className="mx-2 flex items-center justify-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+                  >
+                    <span className="truncate">{ttsNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTtsNotice(null)}
+                      aria-label="Dismiss voice notice"
+                      className="shrink-0 text-amber-700/80 hover:text-amber-950 dark:text-amber-300/80 dark:hover:text-white underline underline-offset-2"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 {/* Quiet single-line status micro-footer below composer */}
                 <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-2 text-[11px] text-zinc-400 dark:text-zinc-500">
