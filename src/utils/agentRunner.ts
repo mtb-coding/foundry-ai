@@ -29,12 +29,18 @@ import {
   sanitizeAttachmentFilename,
 } from './chatAttachments';
 import { readWorkspaceDiskFile, type ReadDiskFileResult } from './workspaceApi';
+import {
+  applyDiskChanges,
+  describeDiskChanges,
+  refreshFromDisk,
+  type DiskOpResult,
+  type DiskRefresh,
+  type WorkspaceDiskAccess,
+} from './workspaceDisk';
 import { evaluateApprovalRules, extractApprovalTarget } from './approvalRules';
 import { resolveEffectiveAgentMaxSteps } from './deepResearch';
 import {
-  cleanupGitWorktreeApi,
   closeTerminalApi,
-  createGitWorktreeApi,
   fetchRepoMapApi,
   findDefinitionApi,
   findReferencesApi,
@@ -1896,17 +1902,27 @@ export function resolveArtifactVersionEntry(
   return null;
 }
 
+/** May resolve with the outcome of saving to the linked folder. */
+export type UpsertFileHandler = (
+  path: string,
+  content: string,
+  previousContent?: string
+) => void | Promise<DiskOpResult | void>;
+export type DeleteFileHandler = (path: string) => void | Promise<DiskOpResult | void>;
+
 export interface ToolExecutionContext {
   files: Record<string, WorkspaceFile>;
   artifactVersions?: Record<string, ArtifactVersion[]>;
   diskRoot?: string;
+  /** Present when a folder is linked, so tools see edits made outside Foundry. */
+  disk?: WorkspaceDiskAccess;
   /** When true, file write/patch/delete/command tools are blocked. */
   workspaceReadOnly?: boolean;
   /** When true, all workspace inspection and edit tools are blocked. */
   workspaceAccessDisabled?: boolean;
   /** When true, shell commands are disabled (e.g. during background routines). */
   disableRunCommand?: boolean;
-  onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onUpsertFile: UpsertFileHandler;
   onWriteArtifact?: (artifact: ParsedArtifact) => void;
   onPatchArtifact?: (
     artifactId: string,
@@ -1932,7 +1948,7 @@ export interface ToolExecutionContext {
   requestPatchApproval?: (targetLabel: string, kind: 'file' | 'artifact') => Promise<boolean>;
   requestCommandApproval?: (command: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string) => Promise<boolean>;
-  onDeleteFile?: (path: string) => void | Promise<void>;
+  onDeleteFile?: DeleteFileHandler;
   onAttachFile?: (attachment: UploadedAttachment) => void;
   readDiskFile?: (directory: string, path: string) => Promise<ReadDiskFileResult>;
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
@@ -2016,6 +2032,41 @@ function getImmediateArtifactDiagnostics(artifact: ParsedArtifact): string {
     // Ignore unexpected static verifier failures.
   }
   return '';
+}
+
+function refreshToolFile(path: string, ctx: ToolExecutionContext): Promise<DiskRefresh> {
+  return ctx.disk
+    ? refreshFromDisk(path, ctx.files, ctx.disk)
+    : Promise.resolve({ state: 'same' as const });
+}
+
+/** Explains why a tool must not replace a file whose current content the model hasn't seen. */
+function describeBlockedOverwrite(
+  path: string,
+  refresh: DiskRefresh,
+  ctx: ToolExecutionContext,
+  verb: 'written' | 'deleted'
+): string | null {
+  if (refresh.state === 'changed') {
+    return `${path} changed on disk since you last saw it, so nothing was ${verb}. The current version is loaded now. Read it, then try again.`;
+  }
+  if (refresh.state === 'loaded') {
+    return `${path} already exists on disk (${ctx.files[path].content.split('\n').length} lines) but wasn't loaded, so nothing was ${verb}. Read it, then try again.`;
+  }
+  if (refresh.state === 'unreadable' || (refresh.state === 'protected' && !ctx.files[path])) {
+    return `Nothing was ${verb}, because ${path} can't be checked on disk. ${refresh.error}`;
+  }
+  return null;
+}
+
+function describeFailedSave(path: string, result: DiskOpResult): string {
+  return `Could not save ${path} to the linked folder: ${result.error || 'unknown error'}. The change exists only in Foundry.`;
+}
+
+function omittedFilesNote(ctx: ToolExecutionContext): string {
+  const count = ctx.disk?.omittedCount() ?? 0;
+  if (count === 0) return '';
+  return `\n\nNote: ${count} more file${count === 1 ? '' : 's'} in the linked folder ${count === 1 ? 'is' : 'are'} not loaded and not listed or searched here. read_file still opens ${count === 1 ? 'it' : 'them'} by exact path, and run_command can list or search the whole folder.`;
 }
 
 export async function executeWorkspaceTool(
@@ -2135,6 +2186,7 @@ export async function executeWorkspaceTool(
       }
 
       const normalizedPath = normalizeFilePath(rawPath);
+      await refreshToolFile(normalizedPath, ctx);
       const workspaceFile = ctx.files[normalizedPath];
       if (workspaceFile) {
         const attachment = createModelTextAttachment({
@@ -2279,10 +2331,11 @@ export async function executeWorkspaceTool(
       const lines = keys.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
       return {
         status: 'completed',
-        output: truncateToolOutputSmart(lines.join('\n'), {
-          maxChars: 10_000,
-          hint: 'Pass directory="..." or use find_files to narrow results.',
-        }),
+        output:
+          truncateToolOutputSmart(lines.join('\n'), {
+            maxChars: 10_000,
+            hint: 'Pass directory="..." or use find_files to narrow results.',
+          }) + omittedFilesNote(ctx),
       };
     }
 
@@ -2303,21 +2356,31 @@ export async function executeWorkspaceTool(
       if (matches.length === 0) {
         return {
           status: 'completed',
-          output: `No files matched pattern "${pattern}"${dir ? ` in "${dir}"` : ''}.`,
+          output: `No files matched pattern "${pattern}"${dir ? ` in "${dir}"` : ''}.${omittedFilesNote(ctx)}`,
         };
       }
       const lines = matches.map((k) => `${k} (${ctx.files[k].content.split('\n').length} lines)`);
       return {
         status: 'completed',
-        output: truncateToolOutputSmart(lines.join('\n'), { maxChars: 10_000 }),
+        output:
+          truncateToolOutputSmart(lines.join('\n'), { maxChars: 10_000 }) + omittedFilesNote(ctx),
       };
     }
 
     if (name === 'read_file') {
       const target = normalizeFilePath(String(args.path || ''));
+      const refresh = await refreshToolFile(target, ctx);
       const file = ctx.files[target];
       if (!file) {
-        return { status: 'error', output: `File not found: ${target}` };
+        return {
+          status: 'error',
+          output:
+            'error' in refresh
+              ? `Cannot read ${target}: ${refresh.error}`
+              : refresh.state === 'removed'
+              ? `File not found: ${target} (it was deleted outside Foundry)`
+              : `File not found: ${target}`,
+        };
       }
       const paged = paginateNumberedLines(file.content, {
         startLine: args.start_line !== undefined ? Number(args.start_line) : undefined,
@@ -2407,7 +2470,7 @@ export async function executeWorkspaceTool(
                 maxChars: 12_000,
                 hint: 'Narrow with path_filter or lower max_results.',
               })
-            : `No matches found for "${query}"${pathFilter ? ` in files matching "${pathFilter}"` : ''}.`,
+            : `No matches found for "${query}"${pathFilter ? ` in files matching "${pathFilter}"` : ''}.${omittedFilesNote(ctx)}`,
       };
     }
 
@@ -2443,6 +2506,11 @@ export async function executeWorkspaceTool(
       if (!path || path.split('/').includes('..')) {
         return { status: 'error', output: 'Invalid or missing file path.' };
       }
+      const refresh = await refreshToolFile(path, ctx);
+      if (ctx.files[path]?.content !== content) {
+        const blocked = describeBlockedOverwrite(path, refresh, ctx, 'written');
+        if (blocked) return { status: 'error', output: blocked };
+      }
       const prev = ctx.files[path]?.content;
       ctx.files[path] = {
         path,
@@ -2452,7 +2520,8 @@ export async function executeWorkspaceTool(
         createdBy: 'model',
         previousContent: prev !== content ? prev : undefined,
       };
-      ctx.onUpsertFile(path, content, prev);
+      const saved = await ctx.onUpsertFile(path, content, prev);
+      if (saved && !saved.ok) return { status: 'error', output: describeFailedSave(path, saved) };
       const diagnostics = getImmediateFileDiagnostics(path, ctx.files);
       return {
         status: 'completed',
@@ -2563,7 +2632,8 @@ export async function executeWorkspaceTool(
       const path = normalizeFilePath(rawPath);
       const search = String(args.search ?? '');
       const replace = String(args.replace ?? '');
-      const existing = ctx.files[path];
+      const refresh = await refreshToolFile(path, ctx);
+      let existing = ctx.files[path];
       if (!existing) {
         const artifactFallback = resolveArtifactVersionEntry(ctx.artifactVersions, rawPath);
         if (artifactFallback) {
@@ -2573,12 +2643,24 @@ export async function executeWorkspaceTool(
             ctx
           );
         }
-        return { status: 'error', output: `Cannot patch missing file: ${path}` };
+        return {
+          status: 'error',
+          output:
+            'error' in refresh
+              ? `Cannot patch ${path}: ${refresh.error}`
+              : `Cannot patch missing file: ${path}`,
+        };
       }
       if (ctx.requestPatchApproval) {
         const approved = await ctx.requestPatchApproval(path, 'file');
         if (!approved) {
           return { status: 'rejected', output: 'Patch rejected by user.' };
+        }
+        // The file can change while the request waits for an answer.
+        await refreshToolFile(path, ctx);
+        existing = ctx.files[path];
+        if (!existing) {
+          return { status: 'error', output: `Cannot patch missing file: ${path}` };
         }
       }
       const res = applySurgicalPatch(existing.content, [{ search, replace }]);
@@ -2595,7 +2677,8 @@ export async function executeWorkspaceTool(
         createdBy: 'model',
         previousContent: existing.content,
       };
-      ctx.onUpsertFile(path, res.patchedContent, existing.content);
+      const saved = await ctx.onUpsertFile(path, res.patchedContent, existing.content);
+      if (saved && !saved.ok) return { status: 'error', output: describeFailedSave(path, saved) };
       const diagnostics = getImmediateFileDiagnostics(path, ctx.files);
       return {
         status: 'completed',
@@ -2608,6 +2691,8 @@ export async function executeWorkspaceTool(
       if (!path || path.split('/').includes('..')) {
         return { status: 'error', output: 'Invalid file path.' };
       }
+      const blocked = describeBlockedOverwrite(path, await refreshToolFile(path, ctx), ctx, 'deleted');
+      if (blocked) return { status: 'error', output: blocked };
       if (!ctx.files[path]) {
         return { status: 'error', output: `File not found: ${path}` };
       }
@@ -2616,10 +2701,16 @@ export async function executeWorkspaceTool(
         if (!approved) {
           return { status: 'rejected', output: 'Delete rejected by user.' };
         }
+        const changed = describeBlockedOverwrite(path, await refreshToolFile(path, ctx), ctx, 'deleted');
+        if (changed) return { status: 'error', output: changed };
       }
       delete ctx.files[path];
-      if (ctx.onDeleteFile) {
-        await ctx.onDeleteFile(path);
+      const removed = await ctx.onDeleteFile?.(path);
+      if (removed && !removed.ok) {
+        return {
+          status: 'error',
+          output: `Could not delete ${path} from the linked folder: ${removed.error || 'unknown error'}.`,
+        };
       }
       return { status: 'completed', output: `Deleted ${path}.` };
     }
@@ -2655,13 +2746,21 @@ export async function executeWorkspaceTool(
       ]
         .filter(Boolean)
         .join('\n\n');
+      const diskNote = ctx.disk
+        ? describeDiskChanges(applyDiskChanges(ctx.files, await ctx.disk.sync()))
+        : '';
       return {
         status: res.exitCode === 0 ? 'completed' : 'error',
-        output: truncateToolOutputSmart(combined, {
-          maxChars: 12_000,
-          headRatio: 0.45,
-          hint: 'Filter command output (e.g. head/tail/grep) if you need specific lines.',
-        }),
+        output: [
+          truncateToolOutputSmart(combined, {
+            maxChars: 12_000,
+            headRatio: 0.45,
+            hint: 'Filter command output (e.g. head/tail/grep) if you need specific lines.',
+          }),
+          diskNote,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
       };
     }
 
@@ -3482,6 +3581,7 @@ export async function runLiveOllamaAgentLoop(params: {
   workspaceFiles: Record<string, WorkspaceFile>;
   artifactVersions?: Record<string, ArtifactVersion[]>;
   diskRoot?: string;
+  disk?: WorkspaceDiskAccess;
   workspaceReadOnly?: boolean;
   workspaceAccessDisabled?: boolean;
   enableFindFiles?: boolean;
@@ -3500,14 +3600,14 @@ export async function runLiveOllamaAgentLoop(params: {
     thinking?: StreamThinkingMeta,
     rounds?: AgentRound[]
   ) => void;
-  onUpsertFile: (path: string, content: string, previousContent?: string) => void;
+  onUpsertFile: UpsertFileHandler;
   onWriteArtifact?: (artifact: ParsedArtifact) => void;
   onPatchArtifact?: (
     artifactId: string,
     patchedContent: string,
     meta?: { title?: string; lineStart?: number; matchType?: string }
   ) => void;
-  onDeleteFile?: (path: string) => void | Promise<void>;
+  onDeleteFile?: DeleteFileHandler;
   onAttachFile?: (attachment: UploadedAttachment) => void;
   readDiskFile?: ToolExecutionContext['readDiskFile'];
   execCommand: ToolExecutionContext['execCommand'];
@@ -3547,6 +3647,7 @@ export async function runLiveOllamaAgentLoop(params: {
     workspaceFiles,
     artifactVersions,
     diskRoot,
+    disk,
     workspaceReadOnly = false,
     workspaceAccessDisabled = false,
     enableFindFiles = false,
@@ -4142,6 +4243,10 @@ export async function runLiveOllamaAgentLoop(params: {
               verifyExitCode = res.exitCode;
               verifyStdout = res.stdout || '';
               verifyStderr = res.stderr || '';
+              if (disk) {
+                const applied = applyDiskChanges(localFiles, await disk.sync());
+                applyDiskChanges(verifyFiles, applied);
+              }
             }
           } catch (err) {
             verifyExitCode = 1;
@@ -4413,6 +4518,7 @@ export async function runLiveOllamaAgentLoop(params: {
               files: localFiles,
               artifactVersions: localArtifacts,
               diskRoot,
+              disk,
               workspaceReadOnly: effectiveReadOnly,
               workspaceAccessDisabled,
               disableRunCommand: effectiveDisableRunCommand,
@@ -4808,23 +4914,6 @@ export async function runLiveOllamaAgentLoop(params: {
                 content: spec.task,
                 createdAt: Date.now(),
               };
-              let isolatedWorktree: { worktreePath: string; branchName?: string } | null = null;
-              let effectiveSubDiskRoot = diskRoot;
-              if (!subReadOnly && diskRoot && normalized.tasks.length > 1) {
-                try {
-                  const wt = await createGitWorktreeApi(diskRoot, spec.role || spec.id);
-                  if (wt.ok && wt.worktreePath) {
-                    isolatedWorktree = {
-                      worktreePath: wt.worktreePath,
-                      branchName: wt.branchName,
-                    };
-                    effectiveSubDiskRoot = wt.worktreePath;
-                  }
-                } catch {
-                  // Gracefully fall back to shared diskRoot if not a Git repository
-                }
-              }
-
               try {
                 const subResult = await runLiveOllamaAgentLoop({
                   model: subModel,
@@ -4832,7 +4921,24 @@ export async function runLiveOllamaAgentLoop(params: {
                   settings: subSettings,
                   workspaceFiles: localFiles,
                   artifactVersions: localArtifacts,
-                  diskRoot: effectiveSubDiskRoot,
+                  diskRoot,
+                  disk: disk && {
+                    ...disk,
+                    sync: async () => {
+                      const changes = await disk.sync();
+                      applyDiskChanges(localFiles, changes);
+                      return changes;
+                    },
+                    onExternalChange: (filePath, content) => {
+                      applyDiskChanges(
+                        localFiles,
+                        content === null
+                          ? { changed: {}, removed: [filePath] }
+                          : { changed: { [filePath]: content }, removed: [] }
+                      );
+                      disk.onExternalChange(filePath, content);
+                    },
+                  },
                   workspaceReadOnly: subReadOnly,
                   workspaceAccessDisabled,
                   enableFindFiles: true,
@@ -4840,9 +4946,7 @@ export async function runLiveOllamaAgentLoop(params: {
                   allowSubAgents: false,
                   promptOptions: {
                     ...(promptOptions || {}),
-                    turnDirective: isolatedWorktree
-                      ? `${buildSubAgentDirective(spec)}\nRunning inside isolated Git worktree branch "${isolatedWorktree.branchName || 'sandbox'}".`
-                      : buildSubAgentDirective(spec),
+                    turnDirective: buildSubAgentDirective(spec),
                     planMode: false,
                     subAgentsEnabled: false,
                     workspaceReadOnly: subReadOnly,
@@ -4876,7 +4980,7 @@ export async function runLiveOllamaAgentLoop(params: {
                       createdBy: 'model',
                       previousContent: prev !== content ? prev : undefined,
                     };
-                    onUpsertFile(filePath, content, prev);
+                    return onUpsertFile(filePath, content, prev);
                   },
                   onWriteArtifact: (art) => {
                     subMutatedArtifacts = true;
@@ -4938,14 +5042,6 @@ export async function runLiveOllamaAgentLoop(params: {
                 subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
                 subSummaries[idx].summary =
                   err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
-              } finally {
-                if (isolatedWorktree && diskRoot) {
-                  await cleanupGitWorktreeApi(
-                    diskRoot,
-                    isolatedWorktree.worktreePath,
-                    isolatedWorktree.branchName
-                  ).catch(() => {});
-                }
               }
               step.subAgents = snapshotSubAgents();
               emitStepUpdate();
@@ -5010,6 +5106,7 @@ export async function runLiveOllamaAgentLoop(params: {
           files: localFiles,
           artifactVersions: localArtifacts,
           diskRoot,
+          disk,
           workspaceReadOnly: effectiveReadOnly,
           workspaceAccessDisabled,
           disableRunCommand: effectiveDisableRunCommand,

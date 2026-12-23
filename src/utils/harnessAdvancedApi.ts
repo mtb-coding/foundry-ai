@@ -489,13 +489,6 @@ export interface GitStatusResponseDto {
   error?: string;
 }
 
-export interface GitWorktreeDto {
-  ok: boolean;
-  worktreePath?: string;
-  branchName?: string;
-  error?: string;
-}
-
 export async function fetchGitStatusApi(directory: string): Promise<GitStatusResponseDto> {
   try {
     const res = await fetch('/api/git/status', {
@@ -607,39 +600,6 @@ export async function checkoutGitBranchApi(
     return await res.json();
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Branch switch failed' };
-  }
-}
-
-export async function createGitWorktreeApi(
-  directory: string,
-  label: string
-): Promise<GitWorktreeDto> {
-  try {
-    const res = await fetch('/api/git/worktree/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
-      body: JSON.stringify({ directory, label }),
-    });
-    return await res.json();
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Worktree creation failed' };
-  }
-}
-
-export async function cleanupGitWorktreeApi(
-  directory: string,
-  worktreePath: string,
-  branchName?: string
-): Promise<{ ok: boolean; error?: string }> {
-  try {
-    const res = await fetch('/api/git/worktree/cleanup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
-      body: JSON.stringify({ directory, worktreePath, branchName }),
-    });
-    return await res.json();
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Worktree cleanup failed' };
   }
 }
 

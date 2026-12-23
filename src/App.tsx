@@ -163,8 +163,17 @@ import {
   bindLocalDirectory,
   deleteDiskFile,
   execWorkspaceCommand,
+  readDiskText,
+  syncDiskWorkspace,
   writeDiskFile,
 } from './utils/workspaceApi';
+import {
+  applyDiskChanges,
+  hasDiskChanges,
+  withoutPaths,
+  type DiskChanges,
+  type WorkspaceDiskAccess,
+} from './utils/workspaceDisk';
 import {
   fetchProxiedWebImageForModel,
   fetchUrlAsMarkdown,
@@ -1125,6 +1134,12 @@ export default function App() {
   const autoOpenedKeyRef = useRef<string | null>(null);
   const appliedMemoryOpsRef = useRef<Set<string>>(new Set());
   const appliedPatchKeysRef = useRef<Set<string>>(new Set());
+  // Content already written for each <file> tag, so a later edit to that file isn't undone.
+  const appliedFileTagsRef = useRef<Map<string, string>>(new Map());
+  const turnWrittenPathsRef = useRef<Set<string>>(new Set());
+  const diskStampsRef = useRef<Map<string, { root: string; stamps: Record<string, string> }>>(
+    new Map()
+  );
   const pendingCommandApprovalsRef = useRef<Record<string, (approved: boolean) => void>>({});
   const pendingClarificationsRef = useRef<
     Record<string, (answers: AskUserAnswerMap | null) => void>
@@ -2978,7 +2993,7 @@ export default function App() {
     (rawPath: string, content: string, createdBy: WorkspaceFile['createdBy'] = 'user') => {
       const path = normalizeFilePath(rawPath);
       if (!path) return;
-      const targetSessionId = activeSessionRef.current.id;
+      const { id: targetSessionId, diskRoot } = activeSessionRef.current;
       updateActiveSession((sess) => {
         const prev = sess.files[path];
         const nextFile: WorkspaceFile = {
@@ -2992,9 +3007,6 @@ export default function App() {
               ? prev.content
               : prev?.previousContent,
         };
-        if (sess.diskRoot && createdBy !== 'disk') {
-          void diskMirror.write(sess.diskRoot, path, content);
-        }
         return {
           ...sess,
           updatedAt: Date.now(),
@@ -3002,13 +3014,16 @@ export default function App() {
         };
       });
       scheduleIncrementalFileReindex(targetSessionId, path, content, createdBy === 'model');
+      return diskRoot && createdBy !== 'disk'
+        ? diskMirror.write(diskRoot, path, content)
+        : undefined;
     },
     [diskMirror, scheduleIncrementalFileReindex, updateActiveSession]
   );
 
   const handleDeleteFile = useCallback(
     (path: string) => {
-      const targetSessionId = activeSessionRef.current.id;
+      const { id: targetSessionId, diskRoot } = activeSessionRef.current;
       const cleanPath = normalizeFilePath(path) || path;
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
@@ -3016,15 +3031,13 @@ export default function App() {
         if (cleanPath !== path) {
           delete nextFiles[cleanPath];
         }
-        if (sess.diskRoot) {
-          void diskMirror.remove(sess.diskRoot, path);
-        }
         return { ...sess, updatedAt: Date.now(), files: nextFiles };
       });
       removeDeletedFileFromIndex(targetSessionId, cleanPath);
       if (selectedFilePath === path) {
         setSelectedFilePath(null);
       }
+      return diskRoot ? diskMirror.remove(diskRoot, path) : undefined;
     },
     [diskMirror, removeDeletedFileFromIndex, updateActiveSession, selectedFilePath]
   );
@@ -3294,10 +3307,15 @@ export default function App() {
       }
       const targetSessionId = activeSessionRef.current.id;
       const prevFiles = activeSessionRef.current.files;
+      diskStampsRef.current.set(targetSessionId, {
+        root: res.directory,
+        stamps: res.stamps || {},
+      });
       const keys = Object.keys(syncedFiles).sort();
       updateActiveSession((sess) => ({
         ...sess,
         diskRoot: res.directory,
+        diskOmittedCount: res.omitted || undefined,
         updatedAt: Date.now(),
         files: syncedFiles,
       }));
@@ -3323,8 +3341,92 @@ export default function App() {
     updateActiveSession((sess) => ({
       ...sess,
       diskRoot: undefined,
+      diskOmittedCount: undefined,
     }));
   }, [updateActiveSession]);
+
+  /** Copies disk changes into the session, except to files that no longer match `baseline`. */
+  const applyExternalDiskChanges = useCallback(
+    (changes: DiskChanges, baseline?: Record<string, WorkspaceFile>) => {
+      if (!hasDiskChanges(changes)) return;
+      const targetSessionId = activeSessionRef.current.id;
+      updateActiveSession((sess) => {
+        const isCurrent = (path: string) => !baseline || sess.files[path] === baseline[path];
+        const files = { ...sess.files };
+        const applied = applyDiskChanges(files, {
+          changed: Object.fromEntries(
+            Object.entries(changes.changed).filter(([path]) => isCurrent(path))
+          ),
+          removed: changes.removed.filter(isCurrent),
+        });
+        return hasDiskChanges(applied) ? { ...sess, files } : sess;
+      });
+      const changed = Object.entries(changes.changed);
+      for (const [path, content] of changed) {
+        // A branch switch can touch hundreds of files; the next search re-embeds those.
+        if (changed.length <= 20) scheduleIncrementalFileReindex(targetSessionId, path, content);
+        else removeDeletedFileFromIndex(targetSessionId, path);
+      }
+      for (const path of changes.removed) removeDeletedFileFromIndex(targetSessionId, path);
+    },
+    [removeDeletedFileFromIndex, scheduleIncrementalFileReindex, updateActiveSession]
+  );
+
+  /** Picks up edits made to the linked folder outside Foundry. */
+  const syncLinkedFolder = useCallback(async (): Promise<DiskChanges> => {
+    const none: DiskChanges = { changed: {}, removed: [] };
+    const { id, diskRoot } = activeSessionRef.current;
+    if (!diskRoot || !storageHydratedRef.current) return none;
+    await diskMirror.settled();
+    if (activeSessionRef.current.id !== id) return none;
+
+    const baseline = activeSessionRef.current.files;
+    const previous = diskStampsRef.current.get(id);
+    const stamps = previous?.root === diskRoot ? previous.stamps : {};
+    const res = await syncDiskWorkspace(
+      diskRoot,
+      Object.fromEntries(Object.keys(baseline).map((path) => [path, stamps[path] ?? '']))
+    );
+    const current = activeSessionRef.current;
+    if (!res || current.id !== id || current.diskRoot !== diskRoot) return none;
+    diskStampsRef.current.set(id, { root: diskRoot, stamps: res.stamps });
+
+    const isSaved = (path: string) => !diskMirror.hasFailure(diskRoot, path);
+    const changes: DiskChanges = {
+      changed: Object.fromEntries(
+        Object.entries(res.changed).filter(
+          ([path, content]) => isSaved(path) && baseline[path]?.content !== content
+        )
+      ),
+      // A file never seen on disk may exist only in this chat, so it isn't treated as deleted.
+      removed: res.removed.filter(
+        (path) => isSaved(path) && (stamps[path] || baseline[path]?.createdBy === 'disk')
+      ),
+    };
+    applyExternalDiskChanges(changes, baseline);
+    if ((current.diskOmittedCount || 0) !== res.omitted) {
+      updateActiveSession((sess) => ({ ...sess, diskOmittedCount: res.omitted || undefined }));
+    }
+    return changes;
+  }, [applyExternalDiskChanges, diskMirror, updateActiveSession]);
+
+  useEffect(() => {
+    // During a turn the agent's tools read the disk themselves.
+    if (!activeSession.diskRoot || isStreaming) return;
+    let lastSync = 0;
+    const sync = () => {
+      if (document.visibilityState === 'hidden' || Date.now() - lastSync < 1500) return;
+      lastSync = Date.now();
+      void syncLinkedFolder();
+    };
+    sync();
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [activeSession.id, activeSession.diskRoot, isStreaming, syncLinkedFolder]);
 
   const handleUploadFiles = useCallback(
     async (fileList: FileList) => {
@@ -3499,6 +3601,18 @@ export default function App() {
         isFinal,
       });
 
+      const newFileTags = mutationPolicy.allowFileWrites
+        ? parsed.files.filter((f, idx) => {
+            const p = normalizeFilePath(f.path);
+            if (!p || (f.isStreaming && !isFinal)) return false;
+            const key = `${assistantMsgId}:${idx}:${p}`;
+            if (appliedFileTagsRef.current.get(key) === f.content) return false;
+            appliedFileTagsRef.current.set(key, f.content);
+            turnWrittenPathsRef.current.add(p);
+            return true;
+          })
+        : [];
+
       // Compute file writes & surgical patch results synchronously against latest session files & artifacts
       const baseFiles = { ...activeSessionRef.current.files };
       const baseArtifacts: Record<string, ArtifactVersion[]> = {};
@@ -3512,6 +3626,7 @@ export default function App() {
           if (!f.isStreaming || isFinal) {
             const p = normalizeFilePath(f.path);
             const existing = baseFiles[p];
+            if (existing && !newFileTags.includes(f)) continue;
             baseFiles[p] = {
               path: p,
               content: f.content,
@@ -3633,6 +3748,7 @@ export default function App() {
             };
             baseFiles[p] = updatedFile;
             newlyAppliedFilePatches.set(p, updatedFile);
+            turnWrittenPathsRef.current.add(p);
             appliedPatchKeysRef.current.add(patchKey);
             patchUpdates[patchKey] = {
               status: 'applied',
@@ -3651,17 +3767,9 @@ export default function App() {
       const prevSessionFiles = activeSessionRef.current.files;
       const filesToReindex = new Map<string, string>();
 
-      if (mutationPolicy.allowFileWrites) {
-        for (const f of parsed.files) {
-          if (!f.isStreaming || isFinal) {
-            const p = normalizeFilePath(f.path);
-            if (!p) continue;
-            const existing = prevSessionFiles[p];
-            if (!existing || existing.content !== f.content) {
-              filesToReindex.set(p, f.content);
-            }
-          }
-        }
+      for (const f of newFileTags) {
+        const p = normalizeFilePath(f.path);
+        if (prevSessionFiles[p]?.content !== f.content) filesToReindex.set(p, f.content);
       }
       if (mutationPolicy.allowPatches) {
         for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
@@ -3672,35 +3780,25 @@ export default function App() {
       updateActiveSession((sess) => {
         const nextFiles = { ...sess.files };
 
-        if (mutationPolicy.allowFileWrites) {
-          for (const f of parsed.files) {
-            if (!f.isStreaming || isFinal) {
-              const p = normalizeFilePath(f.path);
-              const existing = nextFiles[p];
-              nextFiles[p] = {
-                path: p,
-                content: f.content,
-                language: f.language || inferLanguageFromPath(p),
-                updatedAt: Date.now(),
-                createdBy: 'model',
-                previousContent:
-                  existing && existing.content !== f.content
-                    ? existing.content
-                    : existing?.previousContent,
-              };
-              if (diskRoot && (!existing || existing.content !== f.content)) {
-                void diskMirror.write(diskRoot, p, f.content);
-              }
-            }
-          }
+        for (const f of newFileTags) {
+          const p = normalizeFilePath(f.path);
+          const existing = nextFiles[p];
+          nextFiles[p] = {
+            path: p,
+            content: f.content,
+            language: f.language || inferLanguageFromPath(p),
+            updatedAt: Date.now(),
+            createdBy: 'model',
+            previousContent:
+              existing && existing.content !== f.content
+                ? existing.content
+                : existing?.previousContent,
+          };
         }
 
         if (mutationPolicy.allowPatches) {
           for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
             nextFiles[p] = patchedFile;
-            if (diskRoot) {
-              void diskMirror.write(diskRoot, p, patchedFile.content);
-            }
           }
         }
 
@@ -3752,6 +3850,14 @@ export default function App() {
           messages: nextMessages,
         };
       });
+
+      if (diskRoot) {
+        for (const f of newFileTags) {
+          const p = normalizeFilePath(f.path);
+          if (prevSessionFiles[p]?.content !== f.content) void diskMirror.write(diskRoot, p, f.content);
+        }
+        for (const [p, file] of newlyAppliedFilePatches) void diskMirror.write(diskRoot, p, file.content);
+      }
 
       for (const [p, content] of filesToReindex.entries()) {
         scheduleIncrementalFileReindex(targetSessionId, p, content, true);
@@ -4082,8 +4188,6 @@ export default function App() {
       if (storageHydratedRef.current) {
         void persistKv(PERSISTENCE_KEYS.activeModel, activeModel);
       }
-      const turnWorkspaceBefore = cloneWorkspaceSnapshot(workspaceSnapshot);
-      const turnDiskRoot = activeSessionRef.current.diskRoot || null;
       setIsStreaming(true);
       setActiveTurnDeepResearch(effectiveDeepResearchMode);
       synthesizeNowRequestedRef.current = false;
@@ -4095,6 +4199,15 @@ export default function App() {
       requestAnimationFrame(() => {
         scrollChatToBottom(false);
       });
+
+      const turnDiskRoot = activeSessionRef.current.diskRoot || null;
+      const turnWorkspace = { ...workspaceSnapshot };
+      if (turnDiskRoot) applyDiskChanges(turnWorkspace, await syncLinkedFolder());
+      const turnWorkspaceBefore = cloneWorkspaceSnapshot(turnWorkspace);
+      turnWrittenPathsRef.current = new Set();
+      for (const key of appliedFileTagsRef.current.keys()) {
+        if (key.startsWith(`${assistantMsgId}:`)) appliedFileTagsRef.current.delete(key);
+      }
 
       let effectiveCompactedSummary = activeSessionRef.current.compactedSummary;
       let effectiveCompactedCount = activeSessionRef.current.compactedMessageCount || 0;
@@ -4141,7 +4254,7 @@ export default function App() {
       );
       const effectiveWorkspaceFiles = mergeProjectAndSessionFiles(
         turnProject,
-        workspaceSnapshot
+        turnWorkspace
       );
       const projectContextBlock = buildProjectContextBlock(turnProject);
       const regenerateDirective = buildRegenerateModifierInstruction(regenerateModifier);
@@ -4262,6 +4375,39 @@ export default function App() {
       let finalAgentSteps: AgentToolStep[] | undefined;
       let postTurnCachePrefix: OllamaCachePrefix | undefined;
       let turnSucceeded = false;
+      // A revert must return to the version the agent built on, not to one from before the user's
+      // own mid-turn edits.
+      const rebaseTurnSnapshot = (changes: DiskChanges) => {
+        applyDiskChanges(turnWorkspaceBefore, withoutPaths(changes, turnWrittenPathsRef.current));
+      };
+      const diskAccess: WorkspaceDiskAccess | undefined = turnDiskRoot
+        ? {
+            read: async (path) => {
+              await diskMirror.settledFile(turnDiskRoot, path);
+              if (diskMirror.hasFailure(turnDiskRoot, path)) return { status: 'not_on_disk' };
+              const res = await readDiskText(turnDiskRoot, path);
+              if (res.status !== 'missing') return res;
+              const wasOnDisk =
+                Boolean(diskStampsRef.current.get(turnSessionId)?.stamps[path]) ||
+                activeSessionRef.current.files[path]?.createdBy === 'disk';
+              return wasOnDisk ? res : { status: 'not_on_disk' };
+            },
+            sync: async () => {
+              const changes = await syncLinkedFolder();
+              rebaseTurnSnapshot(changes);
+              return changes;
+            },
+            onExternalChange: (path, content) => {
+              const changes: DiskChanges =
+                content === null
+                  ? { changed: {}, removed: [path] }
+                  : { changed: { [path]: content }, removed: [] };
+              rebaseTurnSnapshot(changes);
+              applyExternalDiskChanges(changes);
+            },
+            omittedCount: () => activeSessionRef.current.diskOmittedCount || 0,
+          }
+        : undefined;
 
       try {
         if (settings.demoMode) {
@@ -4369,6 +4515,7 @@ export default function App() {
             workspaceFiles: effectiveWorkspaceFiles,
             artifactVersions: activeSessionRef.current.artifactVersions,
             diskRoot,
+            disk: diskAccess,
             workspaceReadOnly: effectivePlanMode,
             disableRunCommand: effectivePlanMode,
             enableFindFiles: true,
@@ -4419,7 +4566,8 @@ export default function App() {
               onStreamText?.(accumulated);
             },
             onUpsertFile: (path, content) => {
-              handleUpsertFile(path, content, 'model');
+              turnWrittenPathsRef.current.add(path);
+              return handleUpsertFile(path, content, 'model');
             },
             onWriteArtifact: handleWriteArtifactTool,
             onPatchArtifact: handlePatchArtifactTool,
@@ -4452,7 +4600,8 @@ export default function App() {
             mcpServers: settings.mcpServers || [],
             mcpTools: mcpToolsRef.current,
             onDeleteFile: (path) => {
-              handleDeleteFile(path);
+              turnWrittenPathsRef.current.add(path);
+              return handleDeleteFile(path);
             },
             onAttachFile: (att) => {
               updateActiveSession((sess) => ({
@@ -4762,7 +4911,11 @@ export default function App() {
         updateActiveSession((sess) => {
           // Linking another folder mid-turn replaces every file, which is not the turn's own work.
           if ((sess.diskRoot || null) !== turnDiskRoot) return sess;
-          const changed = keepChangedFiles(turnWorkspaceBefore, sess.files);
+          const changed = keepChangedFiles(
+            turnWorkspaceBefore,
+            sess.files,
+            turnWrittenPathsRef.current
+          );
           if (Object.keys(changed.before).length + Object.keys(changed.after).length === 0) {
             return sess;
           }
@@ -4811,6 +4964,8 @@ export default function App() {
       activeModel,
       activeProfile.instructions,
       activeProfile.name,
+      applyExternalDiskChanges,
+      diskMirror,
       handleDeleteFile,
       handlePatchArtifactTool,
       handleUpsertFile,
@@ -4818,6 +4973,7 @@ export default function App() {
       routineActions,
       runSemanticQuery,
       settings,
+      syncLinkedFolder,
       syncParsedOutputToSession,
       updateActiveSession,
     ]
@@ -8216,6 +8372,7 @@ export default function App() {
                   onUploadFiles={handleUploadFiles}
                   theme={theme}
                   diskRoot={activeSession.diskRoot}
+                  diskOmittedCount={activeSession.diskOmittedCount}
                   onBindDiskDirectory={handleBindDiskDirectory}
                   onUnbindDisk={handleUnbindDisk}
                   models={availableModels}

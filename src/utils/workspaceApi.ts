@@ -1,10 +1,13 @@
 import type { WorkspaceFile } from '../types/harness';
 import { foundryAuthHeaders } from './foundryAuth';
+import type { DiskTextResult } from './workspaceDisk';
 
 export async function bindLocalDirectory(directory: string): Promise<{
   ok: boolean;
   directory?: string;
   files?: Record<string, string>;
+  stamps?: Record<string, string>;
+  omitted?: number;
   error?: string;
 }> {
   try {
@@ -16,6 +19,43 @@ export async function bindLocalDirectory(directory: string): Promise<{
     return await res.json();
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Bind failed' };
+  }
+}
+
+/** Returns null when the folder can't be read, so callers keep what they have. */
+export async function syncDiskWorkspace(
+  directory: string,
+  known: Record<string, string>
+): Promise<{
+  changed: Record<string, string>;
+  stamps: Record<string, string>;
+  removed: string[];
+  omitted: number;
+} | null> {
+  try {
+    const res = await fetch('/api/workspace/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({ directory, known }),
+    });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readDiskText(directory: string, path: string): Promise<DiskTextResult> {
+  try {
+    const res = await fetch('/api/workspace/read-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({ directory, path }),
+    });
+    const body = await res.json();
+    if (typeof body?.status === 'string') return body as DiskTextResult;
+    return { status: 'unreadable', error: body?.error || `HTTP ${res.status}` };
+  } catch (err) {
+    return { status: 'unreadable', error: err instanceof Error ? err.message : 'Read failed.' };
   }
 }
 
@@ -81,6 +121,9 @@ export async function readWorkspaceDiskFile(
   }
 }
 
+const UNKNOWN_COMMAND_OUTCOME =
+  'It may have run fully, partly, or not at all. Check its effects before you run it again.';
+
 export async function execWorkspaceCommand(
   command: string,
   workspaceFiles: Record<string, WorkspaceFile>,
@@ -129,8 +172,9 @@ export async function execWorkspaceCommand(
         let buffer = '';
         let stdout = '';
         let stderr = '';
-        let exitCode = 0;
+        let exitCode: number | null = null;
         let timedOut = false;
+        let connectionError = '';
 
         const processLine = (line: string) => {
           const trimmed = line.trim();
@@ -152,7 +196,7 @@ export async function execWorkspaceCommand(
               stderr += event.chunk;
               options.onChunk?.('stderr', event.chunk);
             } else if (event.type === 'exit') {
-              if (typeof event.exitCode === 'number') exitCode = event.exitCode;
+              exitCode = typeof event.exitCode === 'number' ? event.exitCode : 1;
               if (typeof event.stdout === 'string') stdout = event.stdout;
               if (typeof event.stderr === 'string') stderr = event.stderr;
               if (event.timedOut) timedOut = true;
@@ -167,31 +211,61 @@ export async function execWorkspaceCommand(
           }
         };
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let nlIdx = buffer.indexOf('\n');
-          while (nlIdx !== -1) {
-            const line = buffer.slice(0, nlIdx);
-            buffer = buffer.slice(nlIdx + 1);
-            processLine(line);
-            nlIdx = buffer.indexOf('\n');
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let nlIdx = buffer.indexOf('\n');
+            while (nlIdx !== -1) {
+              const line = buffer.slice(0, nlIdx);
+              buffer = buffer.slice(nlIdx + 1);
+              processLine(line);
+              nlIdx = buffer.indexOf('\n');
+            }
           }
+        } catch (err) {
+          if (options.signal?.aborted) {
+            return { exitCode: 130, stdout, stderr: `${stderr}\nCommand aborted.`.trim() };
+          }
+          connectionError = err instanceof Error ? err.message : String(err);
         }
         if (buffer.trim()) {
           processLine(buffer);
         }
+        if (exitCode === null) {
+          const note = `The connection closed before the command finished${
+            connectionError ? ` (${connectionError})` : ''
+          }. ${UNKNOWN_COMMAND_OUTCOME}`;
+          return { exitCode: 1, stdout, stderr: stderr ? `${stderr}\n${note}` : note, timedOut };
+        }
         return { exitCode, stdout, stderr, timedOut };
+      }
+      // The command can't have started only when the server doesn't have this endpoint.
+      if (res.status !== 404) {
+        const body = (await res.json().catch(() => null)) as {
+          exitCode?: number;
+          stdout?: string;
+          stderr?: string;
+          error?: string;
+        } | null;
+        return {
+          exitCode: body?.exitCode || 1,
+          stdout: body?.stdout || '',
+          stderr: body?.stderr || body?.error || `Foundry server returned HTTP ${res.status}.`,
+        };
       }
     } catch (err) {
       if (options.signal?.aborted) {
         return { exitCode: 130, stdout: '', stderr: 'Command aborted.' };
       }
-      // Fall back to standard non-streaming exec endpoint
-      if (err instanceof TypeError) {
-        // network error — let fallback handle or throw
-      }
+      return {
+        exitCode: 1,
+        stdout: '',
+        stderr: `Lost contact with the Foundry server (${
+          err instanceof Error ? err.message : String(err)
+        }). ${UNKNOWN_COMMAND_OUTCOME}`,
+      };
     }
   }
 

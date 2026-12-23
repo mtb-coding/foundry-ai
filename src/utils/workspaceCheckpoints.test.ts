@@ -164,3 +164,12 @@ test('trimSessionSnapshots shrinks full snapshots from older versions', () => {
   assert.deepEqual(Object.keys(trimmed.messages[0].workspaceAfter || {}), ['a.ts']);
   assert.equal(trimSessionSnapshots([trimmed])[0], trimmed);
 });
+test('keepChangedFiles can leave out files the turn did not write', () => {
+  const { before, after } = keepChangedFiles(
+    files({ 'agent.ts': 'old', 'user.ts': 'old' }),
+    files({ 'agent.ts': 'new', 'user.ts': 'edited by the user meanwhile' }),
+    new Set(['agent.ts'])
+  );
+  assert.deepEqual(Object.keys(before), ['agent.ts']);
+  assert.deepEqual(Object.keys(after), ['agent.ts']);
+});

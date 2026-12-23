@@ -11,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   AlertCircle,
 } from 'lucide-react';
 import {
@@ -178,10 +177,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           <FolderGit2 className="w-5 h-5" />
         </div>
         <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-200 mb-1">
-          Git Workflow &amp; Worktrees
+          Git Workflow
         </h3>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-xs leading-relaxed mb-4">
-          Link a local Git repository folder to inspect live diffs, stage &amp; commit changes, switch branches, and automatically isolate parallel edit sub-agents in separate worktrees.
+          Link a local Git repository folder to inspect live diffs, stage &amp; commit changes, and switch branches.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2">
           {onRequestBindDisk && (
@@ -335,11 +334,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               }
               className="w-full bg-zinc-50 dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 resize-none"
             />
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-zinc-500 flex items-center gap-1">
-                <Sparkles className="w-3 h-3 text-zinc-400 dark:text-zinc-500" />
-                Parallel edit sub-agents auto-use isolated worktrees
-              </span>
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="submit"
                 disabled={!commitMsg.trim() || stagedEntries.length === 0 || busyAction !== null}

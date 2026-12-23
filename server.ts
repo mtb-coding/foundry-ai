@@ -53,9 +53,9 @@ import { createReleasesRouter } from './serverReleasesRoute';
 import {
   deleteWorkspaceFile,
   isSensitiveSystemDirectory,
-  isSensitiveWorkspaceFile,
   resolveSafeWritePath,
 } from './workspacePaths';
+import { BINARY_EXTS, readWorkspaceText, syncWorkspace } from './workspaceScan';
 import {
   ensureNodeSystemCaCertificates,
   fetchPublicUrlAsMarkdown,
@@ -94,11 +94,9 @@ import {
 import { inspectWebPage, isBrowserInspectorAvailable } from './browserInspector';
 import {
   commitGitChanges,
-  createSubAgentWorktree,
   discardGitFile,
   getGitDiff,
   getGitStatus,
-  removeSubAgentWorktree,
   stageGitFiles,
   switchGitBranch,
   unstageGitFiles,
@@ -284,66 +282,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 const FOUNDRY_TOKEN = generateFoundryToken();
 const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 
-const IGNORED_DIRS = new Set([
-  'node_modules',
-  '.git',
-  'dist',
-  'build',
-  '.next',
-  '__pycache__',
-  '.venv',
-  'venv',
-  '.playwright-cli',
-]);
-
-const BINARY_EXTS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.tar', '.gz',
-  '.exe', '.dll', '.so', '.dylib', '.bin', '.woff', '.woff2', '.ttf', '.mp3', '.mp4',
-]);
-
 function normalizeOllamaBase(rawUrl: string | undefined): string | null {
   return normalizeSafeOllamaBase(rawUrl, DEFAULT_OLLAMA_URL);
-}
-
-function scanDirectoryFiles(rootDir: string, maxFiles = 400): Record<string, string> {
-  const out: Record<string, string> = {};
-  const resolvedRoot = fs.realpathSync(path.resolve(rootDir));
-
-  const walk = (dir: string) => {
-    if (Object.keys(out).length >= maxFiles) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      if (Object.keys(out).length >= maxFiles) break;
-      if (IGNORED_DIRS.has(entry.name)) continue;
-      if (entry.isSymbolicLink()) continue;
-
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile()) {
-        const ext = path.extname(entry.name).toLowerCase();
-        if (BINARY_EXTS.has(ext)) continue;
-        try {
-          const stat = fs.statSync(full);
-          if (stat.size > 512 * 1024) continue;
-          const rel = path.relative(resolvedRoot, full).replace(/\\/g, '/');
-          if (isSensitiveWorkspaceFile(rel)) continue;
-          out[rel] = fs.readFileSync(full, 'utf-8');
-        } catch {
-          // skip unreadable files
-        }
-      }
-    }
-  };
-
-  walk(resolvedRoot);
-  return out;
 }
 
 function requireFoundryToken(req: Request, res: Response, next: NextFunction): void {
@@ -787,7 +727,7 @@ async function startServer() {
   });
 
   // Workspace Local Disk Sync & Command Runner
-  app.post('/api/workspace/bind', requireFoundryToken, (req, res) => {
+  app.post('/api/workspace/bind', requireFoundryToken, async (req, res) => {
     const rawDir = String(req.body?.directory || '').trim();
     if (!rawDir) {
       res.status(400).json({ ok: false, error: 'Directory path is required.' });
@@ -812,8 +752,12 @@ async function startServer() {
       });
       return;
     }
-    const files = scanDirectoryFiles(realDir);
-    res.json({ ok: true, directory: realDir, files });
+    try {
+      const { changed, stamps, omitted } = await syncWorkspace(realDir);
+      res.json({ ok: true, directory: realDir, files: changed, stamps, omitted });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Scan failed' });
+    }
   });
 
   app.post('/api/workspace/write', requireFoundryToken, (req, res) => {
@@ -864,6 +808,39 @@ async function startServer() {
     }
     return { ok: true, dir: realDir };
   };
+
+  // Returns only what changed since the caller's last bind or sync.
+  app.post('/api/workspace/sync', requireFoundryToken, async (req, res) => {
+    const rawDir = String(req.body?.directory || '').trim();
+    const resolved = rawDir
+      ? resolveSafeProjectDirectory(rawDir)
+      : { ok: false as const, status: 400, error: 'Directory path is required.' };
+    if (!resolved.ok) {
+      res.status(resolved.status).json({ ok: false, error: resolved.error });
+      return;
+    }
+    const known: Record<string, string> = {};
+    if (req.body?.known && typeof req.body.known === 'object') {
+      for (const [rel, stamp] of Object.entries(req.body.known)) known[rel] = String(stamp);
+    }
+    try {
+      res.json({ ok: true, ...(await syncWorkspace(resolved.dir, known)) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Sync failed' });
+    }
+  });
+
+  app.post('/api/workspace/read-text', requireFoundryToken, (req, res) => {
+    const rawDir = String(req.body?.directory || '').trim();
+    const resolved = rawDir
+      ? resolveSafeProjectDirectory(rawDir)
+      : { ok: false as const, status: 400, error: 'Directory path is required.' };
+    if (!resolved.ok) {
+      res.status(resolved.status).json({ status: 'unreadable', error: resolved.error });
+      return;
+    }
+    res.json(readWorkspaceText(resolved.dir, String(req.body?.path || '')));
+  });
 
   const MAX_ATTACH_DISK_FILE_BYTES = 10 * 1024 * 1024;
   const DISK_MIME_BY_EXT: Record<string, string> = {
@@ -1336,7 +1313,7 @@ async function startServer() {
     res.status(ok ? 200 : 404).json({ ok, ...(ok ? {} : { error: 'Terminal session not found.' }) });
   });
 
-  // Git Workflow & Isolated Sub-Agent Worktree Endpoints
+  // Git Workflow Endpoints
   app.post('/api/git/status', requireFoundryToken, (req, res) => {
     const resolved = resolveSafeProjectDirectory(req.body?.directory);
     if (!resolved.ok) {
@@ -1414,29 +1391,6 @@ async function startServer() {
     const branch = String(req.body?.branch || '');
     const create = Boolean(req.body?.create);
     const result = switchGitBranch(resolved.dir, branch, create);
-    res.status(result.ok ? 200 : 400).json(result);
-  });
-
-  app.post('/api/git/worktree/create', requireFoundryToken, (req, res) => {
-    const resolved = resolveSafeProjectDirectory(req.body?.directory);
-    if (!resolved.ok) {
-      res.status(resolved.status).json({ ok: false, error: resolved.error });
-      return;
-    }
-    const label = String(req.body?.label || 'subagent');
-    const result = createSubAgentWorktree(resolved.dir, label);
-    res.status(result.ok ? 200 : 400).json(result);
-  });
-
-  app.post('/api/git/worktree/cleanup', requireFoundryToken, (req, res) => {
-    const resolved = resolveSafeProjectDirectory(req.body?.directory);
-    if (!resolved.ok) {
-      res.status(resolved.status).json({ ok: false, error: resolved.error });
-      return;
-    }
-    const worktreePath = String(req.body?.worktreePath || '');
-    const branchName = typeof req.body?.branchName === 'string' ? req.body.branchName : undefined;
-    const result = removeSubAgentWorktree(resolved.dir, worktreePath, branchName);
     res.status(result.ok ? 200 : 400).json(result);
   });
 

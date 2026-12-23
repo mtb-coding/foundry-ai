@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { buildSafeSubprocessEnv } from './localSecurity';
 
@@ -34,15 +33,6 @@ export interface GitRepoStatus {
   recentCommits: GitCommitInfo[];
   clean: boolean;
 }
-
-export interface SubAgentWorktreeInfo {
-  worktreePath: string;
-  branchName: string;
-  repoRoot: string;
-  label: string;
-}
-
-const WORKTREE_BASE_DIR = path.join(os.tmpdir(), 'foundry-git-worktrees');
 
 /**
  * Validates a git branch name against safe characters and blocks flag injection
@@ -438,74 +428,3 @@ export function switchGitBranch(
   return res.ok ? { ok: true } : { ok: false, error: res.stderr.trim() || 'git checkout failed' };
 }
 
-/**
- * Creates an isolated temporary `git worktree` for a parallel sub-agent so edits
- * and test runs happen in a clean isolated checkout without touching the main working tree.
- */
-export function createSubAgentWorktree(
-  cwd: string,
-  label = 'worker'
-): { ok: boolean; worktree?: SubAgentWorktreeInfo; error?: string } {
-  const repoRoot = resolveGitRepoRoot(cwd);
-  if (!repoRoot) return { ok: false, error: 'Not a Git repository.' };
-
-  const hasHead = runGit(repoRoot, ['rev-parse', '--verify', 'HEAD']).ok;
-  if (!hasHead) {
-    return { ok: false, error: 'Repository has no commits yet; commit at least once to use worktrees.' };
-  }
-
-  fs.mkdirSync(WORKTREE_BASE_DIR, { recursive: true });
-  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'agent';
-  const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const branchName = `foundry-wt/${slug}-${suffix}`;
-  const worktreePath = path.join(WORKTREE_BASE_DIR, `${slug}-${suffix}`);
-
-  const res = runGit(repoRoot, ['worktree', 'add', '-b', branchName, worktreePath, 'HEAD']);
-  if (!res.ok) {
-    return { ok: false, error: res.stderr.trim() || 'Failed to create git worktree.' };
-  }
-
-  return {
-    ok: true,
-    worktree: {
-      worktreePath,
-      branchName,
-      repoRoot,
-      label,
-    },
-  };
-}
-
-/**
- * Removes a temporary sub-agent worktree and deletes its ephemeral branch, strictly
- * verifying the path lives inside `WORKTREE_BASE_DIR`.
- */
-export function removeSubAgentWorktree(
-  repoRoot: string,
-  worktreePath: string,
-  branchName?: string
-): { ok: boolean; diffSummary: string; error?: string } {
-  const resolvedBase = path.resolve(WORKTREE_BASE_DIR);
-  const resolvedTarget = path.resolve(worktreePath);
-  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
-    return { ok: false, diffSummary: '', error: 'Refusing to remove worktree outside Foundry temp directory.' };
-  }
-
-  let diffSummary = '';
-  if (fs.existsSync(resolvedTarget)) {
-    const stat = runGit(resolvedTarget, ['status', '--porcelain=v1']);
-    if (stat.ok) diffSummary = stat.stdout.trim();
-  }
-
-  const rmRes = runGit(repoRoot, ['worktree', 'remove', '--force', resolvedTarget]);
-  if (!rmRes.ok && fs.existsSync(resolvedTarget)) {
-    fs.rmSync(resolvedTarget, { recursive: true, force: true });
-    runGit(repoRoot, ['worktree', 'prune']);
-  }
-
-  if (branchName && branchName.startsWith('foundry-wt/') && isValidGitBranchName(branchName)) {
-    runGit(repoRoot, ['branch', '-D', branchName]);
-  }
-
-  return { ok: true, diffSummary };
-}

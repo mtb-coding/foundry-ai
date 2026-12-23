@@ -41,17 +41,20 @@ export function cloneWorkspaceSnapshot(
  */
 export function keepChangedFiles(
   before: Record<string, WorkspaceFile> | undefined,
-  after: Record<string, WorkspaceFile> | undefined
+  after: Record<string, WorkspaceFile> | undefined,
+  /** When given, leaves out every other file, such as one the user edited during the turn. */
+  onlyPaths?: ReadonlySet<string>
 ): { before: Record<string, WorkspaceFile>; after: Record<string, WorkspaceFile> } {
+  const include = (path: string) => !onlyPaths || onlyPaths.has(path);
   const out = {
     before: {} as Record<string, WorkspaceFile>,
     after: {} as Record<string, WorkspaceFile>,
   };
   for (const [path, file] of Object.entries(before || {})) {
-    if (file && after?.[path]?.content !== file.content) out.before[path] = file;
+    if (file && include(path) && after?.[path]?.content !== file.content) out.before[path] = file;
   }
   for (const [path, file] of Object.entries(after || {})) {
-    if (file && before?.[path]?.content !== file.content) out.after[path] = file;
+    if (file && include(path) && before?.[path]?.content !== file.content) out.after[path] = file;
   }
   return out;
 }
