@@ -498,8 +498,8 @@ test('runLiveOllamaAgentLoop auto-verifies <foundry_file> and React <artifact> a
 });
 
 test('checkPythonSyntaxStatic and verifyWorkspaceStatic validate real Python 3 code (including backend.py) with zero false positives and catch real syntax errors', () => {
-  const backendSource = fs.readFileSync(path.resolve('backend.py'), 'utf-8');
-  assert.deepEqual(checkPythonSyntaxStatic(backendSource, 'backend.py'), []);
+  const backendSource = fs.readFileSync(path.resolve('archive/legacy-python-backend/backend.py'), 'utf-8');
+  assert.deepEqual(checkPythonSyntaxStatic(backendSource, 'archive/legacy-python-backend/backend.py'), []);
 
   // Python 3.12+ nested quotes inside f-string expressions and raw strings
   const modernPy = `
