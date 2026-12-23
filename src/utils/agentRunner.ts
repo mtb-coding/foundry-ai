@@ -32,9 +32,7 @@ import { readWorkspaceDiskFile, type ReadDiskFileResult } from './workspaceApi';
 import { evaluateApprovalRules, extractApprovalTarget } from './approvalRules';
 import { resolveEffectiveAgentMaxSteps } from './deepResearch';
 import {
-  cleanupGitWorktreeApi,
   closeTerminalApi,
-  createGitWorktreeApi,
   fetchRepoMapApi,
   findDefinitionApi,
   findReferencesApi,
@@ -4808,23 +4806,6 @@ export async function runLiveOllamaAgentLoop(params: {
                 content: spec.task,
                 createdAt: Date.now(),
               };
-              let isolatedWorktree: { worktreePath: string; branchName?: string } | null = null;
-              let effectiveSubDiskRoot = diskRoot;
-              if (!subReadOnly && diskRoot && normalized.tasks.length > 1) {
-                try {
-                  const wt = await createGitWorktreeApi(diskRoot, spec.role || spec.id);
-                  if (wt.ok && wt.worktreePath) {
-                    isolatedWorktree = {
-                      worktreePath: wt.worktreePath,
-                      branchName: wt.branchName,
-                    };
-                    effectiveSubDiskRoot = wt.worktreePath;
-                  }
-                } catch {
-                  // Gracefully fall back to shared diskRoot if not a Git repository
-                }
-              }
-
               try {
                 const subResult = await runLiveOllamaAgentLoop({
                   model: subModel,
@@ -4832,7 +4813,7 @@ export async function runLiveOllamaAgentLoop(params: {
                   settings: subSettings,
                   workspaceFiles: localFiles,
                   artifactVersions: localArtifacts,
-                  diskRoot: effectiveSubDiskRoot,
+                  diskRoot,
                   workspaceReadOnly: subReadOnly,
                   workspaceAccessDisabled,
                   enableFindFiles: true,
@@ -4840,9 +4821,7 @@ export async function runLiveOllamaAgentLoop(params: {
                   allowSubAgents: false,
                   promptOptions: {
                     ...(promptOptions || {}),
-                    turnDirective: isolatedWorktree
-                      ? `${buildSubAgentDirective(spec)}\nRunning inside isolated Git worktree branch "${isolatedWorktree.branchName || 'sandbox'}".`
-                      : buildSubAgentDirective(spec),
+                    turnDirective: buildSubAgentDirective(spec),
                     planMode: false,
                     subAgentsEnabled: false,
                     workspaceReadOnly: subReadOnly,
@@ -4938,14 +4917,6 @@ export async function runLiveOllamaAgentLoop(params: {
                 subSummaries[idx].durationMs = Math.round(performance.now() - subStart);
                 subSummaries[idx].summary =
                   err instanceof Error ? `Sub-agent failed: ${err.message}` : 'Sub-agent failed.';
-              } finally {
-                if (isolatedWorktree && diskRoot) {
-                  await cleanupGitWorktreeApi(
-                    diskRoot,
-                    isolatedWorktree.worktreePath,
-                    isolatedWorktree.branchName
-                  ).catch(() => {});
-                }
               }
               step.subAgents = snapshotSubAgents();
               emitStepUpdate();

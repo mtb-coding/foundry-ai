@@ -94,11 +94,9 @@ import {
 import { inspectWebPage, isBrowserInspectorAvailable } from './browserInspector';
 import {
   commitGitChanges,
-  createSubAgentWorktree,
   discardGitFile,
   getGitDiff,
   getGitStatus,
-  removeSubAgentWorktree,
   stageGitFiles,
   switchGitBranch,
   unstageGitFiles,
@@ -1336,7 +1334,7 @@ async function startServer() {
     res.status(ok ? 200 : 404).json({ ok, ...(ok ? {} : { error: 'Terminal session not found.' }) });
   });
 
-  // Git Workflow & Isolated Sub-Agent Worktree Endpoints
+  // Git Workflow Endpoints
   app.post('/api/git/status', requireFoundryToken, (req, res) => {
     const resolved = resolveSafeProjectDirectory(req.body?.directory);
     if (!resolved.ok) {
@@ -1414,29 +1412,6 @@ async function startServer() {
     const branch = String(req.body?.branch || '');
     const create = Boolean(req.body?.create);
     const result = switchGitBranch(resolved.dir, branch, create);
-    res.status(result.ok ? 200 : 400).json(result);
-  });
-
-  app.post('/api/git/worktree/create', requireFoundryToken, (req, res) => {
-    const resolved = resolveSafeProjectDirectory(req.body?.directory);
-    if (!resolved.ok) {
-      res.status(resolved.status).json({ ok: false, error: resolved.error });
-      return;
-    }
-    const label = String(req.body?.label || 'subagent');
-    const result = createSubAgentWorktree(resolved.dir, label);
-    res.status(result.ok ? 200 : 400).json(result);
-  });
-
-  app.post('/api/git/worktree/cleanup', requireFoundryToken, (req, res) => {
-    const resolved = resolveSafeProjectDirectory(req.body?.directory);
-    if (!resolved.ok) {
-      res.status(resolved.status).json({ ok: false, error: resolved.error });
-      return;
-    }
-    const worktreePath = String(req.body?.worktreePath || '');
-    const branchName = typeof req.body?.branchName === 'string' ? req.body.branchName : undefined;
-    const result = removeSubAgentWorktree(resolved.dir, worktreePath, branchName);
     res.status(result.ok ? 200 : 400).json(result);
   });
 

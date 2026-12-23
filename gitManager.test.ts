@@ -6,13 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   commitGitChanges,
-  createSubAgentWorktree,
   discardGitFile,
   getGitDiff,
   getGitStatus,
   isValidGitBranchName,
   parseGitPorcelainStatus,
-  removeSubAgentWorktree,
   sanitizeGitRelativePath,
   stageGitFiles,
   switchGitBranch,
@@ -53,7 +51,7 @@ test('parseGitPorcelainStatus extracts branch, ahead/behind, staged, unstaged, a
   assert.equal(parsed.files[3].untracked, true);
 });
 
-test('Git manager performs real stage, commit, diff, branch switch, and isolated sub-agent worktree lifecycle', () => {
+test('Git manager performs real stage, commit, diff, and branch switch', () => {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-git-test-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -82,25 +80,6 @@ test('Git manager performs real stage, commit, diff, branch switch, and isolated
     // Branch creation
     assert.equal(switchGitBranch(tmpRepo, 'feat/demo', true).ok, true);
     assert.equal(getGitStatus(tmpRepo).branch, 'feat/demo');
-
-    // Isolated sub-agent worktree
-    const wtRes = createSubAgentWorktree(tmpRepo, 'refactor');
-    assert.equal(wtRes.ok, true);
-    assert.ok(wtRes.worktree);
-    assert.equal(fs.existsSync(wtRes.worktree!.worktreePath), true);
-
-    // Edit inside isolated worktree without polluting main repo
-    fs.writeFileSync(path.join(wtRes.worktree!.worktreePath, 'worker.txt'), 'isolated', 'utf-8');
-    assert.equal(fs.existsSync(path.join(tmpRepo, 'worker.txt')), false);
-
-    const cleanup = removeSubAgentWorktree(
-      wtRes.worktree!.repoRoot,
-      wtRes.worktree!.worktreePath,
-      wtRes.worktree!.branchName
-    );
-    assert.equal(cleanup.ok, true);
-    assert.match(cleanup.diffSummary, /worker\.txt/);
-    assert.equal(fs.existsSync(wtRes.worktree!.worktreePath), false);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
