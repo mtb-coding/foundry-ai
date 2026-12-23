@@ -2834,8 +2834,9 @@ export async function executeWorkspaceTool(
         diskRoot: ctx.diskRoot,
         runTsc,
       });
-      if (!res.ok) {
-        return { status: 'error', output: res.error || 'Diagnostics check failed.' };
+      // `ok` is also false when the check worked and found errors.
+      if (res.error) {
+        return { status: 'error', output: `Diagnostics check failed: ${res.error}` };
       }
       if (res.diagnostics.length === 0) {
         return {

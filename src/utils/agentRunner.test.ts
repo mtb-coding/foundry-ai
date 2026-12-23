@@ -2444,3 +2444,32 @@ test('runLiveOllamaAgentLoop stops further Deep Research tool calls and synthesi
 
 
 
+
+test('get_diagnostics shows the agent the errors it found, and why a check failed', async () => {
+  const originalFetch = globalThis.fetch;
+  const reply = (body: unknown, status = 200) => {
+    globalThis.fetch = (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
+  };
+  const ctx = { files: {}, onUpsertFile: () => {} };
+  try {
+    reply({
+      ok: false,
+      engines: ['esbuild', 'tsc'],
+      durationMs: 5,
+      errorCount: 1,
+      warningCount: 0,
+      diagnostics: [
+        { path: 'a.ts', line: 2, column: 3, severity: 'error', code: 'TS2322', message: 'Wrong type.', source: 'tsc' },
+      ],
+    });
+    const found = await executeWorkspaceTool('get_diagnostics', {}, ctx);
+    assert.equal(found.status, 'error');
+    assert.match(found.output, /a\.ts:2:3 \(tsc TS2322\): Wrong type\./);
+
+    reply({ error: 'Unauthorized' }, 401);
+    const failed = await executeWorkspaceTool('get_diagnostics', {}, ctx);
+    assert.deepEqual([failed.status, failed.output], ['error', 'Diagnostics check failed: Unauthorized']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
