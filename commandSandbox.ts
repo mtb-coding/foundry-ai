@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process';
 import { buildSafeSubprocessEnv } from './localSecurity';
+import { buildCmdScript } from './windowsCommand';
 
 export type SandboxMode = 'off' | 'workspace-write' | 'read-only';
 
@@ -168,8 +169,13 @@ export function buildSandboxedSpawnSpec(
 
   const isWindows = process.platform === 'win32';
   const shellBin = isWindows ? 'cmd.exe' : '/bin/sh';
-  // With /s, cmd.exe removes the outer quotes and runs everything between them unchanged.
-  const shellArgs = isWindows ? ['/d', '/s', '/c', `"${command}"`] : ['-c', command];
+  let shellArgs = ['-c', command];
+  if (isWindows) {
+    const script = /[\r\n]/.test(command.trim()) ? buildCmdScript(command) : null;
+    Object.assign(safeEnv, script?.env);
+    // With /s, cmd.exe removes the outer quotes and runs everything between them unchanged.
+    shellArgs = ['/d', ...(script ? ['/v:on'] : []), '/s', '/c', `"${script?.command ?? command}"`];
+  }
 
   if (mode === 'off') {
     return {
