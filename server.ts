@@ -198,6 +198,7 @@ async function runWorkspaceCommand(
       cwd,
       env: spec.env,
       shell: false,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

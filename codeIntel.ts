@@ -1,9 +1,11 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
+import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
 import { transform } from 'esbuild';
 import { buildSafeSubprocessEnv } from './localSecurity';
+import { killChildTree } from './terminalManager';
 import { resolveSafeWritePath } from './workspacePaths';
 
 export type CodeSymbolKind =
@@ -494,22 +496,78 @@ export function parseTscDiagnosticsOutput(output: string, baseDir?: string): Cod
   return out;
 }
 
-async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<CodeDiagnostic[]> {
-  const localTsc = path.resolve(process.cwd(), 'node_modules', '.bin', 'tsc');
-  const tscBin = fs.existsSync(localTsc) ? localTsc : 'tsc';
+/** Errors that only mean a package or its types aren't installed. */
+const MISSING_PACKAGE_CODES = new Set([
+  'TS2307', 'TS2580', 'TS2582', 'TS2591', 'TS2592', 'TS2593', 'TS2664', 'TS2688', 'TS2875',
+  'TS2882', 'TS7016', 'TS7026',
+]);
+const MISSING_PACKAGE_MESSAGES = [
+  /^Cannot find namespace '(?:React|JSX|NodeJS)'/,
+  /^Cannot find name '(?:React|global|__dirname|__filename|expect|vi|jest|(?:before|after)(?:Each|All)?)'/,
+  /^Property '(?:env|hot|glob)' does not exist on type 'ImportMeta'/,
+  /^Property '(?:props|setState|context|forceUpdate)' does not exist on type/,
+];
+const IMPLICIT_ANY_CODES = new Set(['TS7005', 'TS7006', 'TS7019', 'TS7031', 'TS7034', 'TS7053']);
+
+/**
+ * A temporary copy of a workspace has no node_modules, so TypeScript reports every use of a package.
+ * Values from those packages have no types either, which causes "implicitly has an 'any' type" errors.
+ */
+function withoutMissingPackageErrors(diagnostics: CodeDiagnostic[]): CodeDiagnostic[] {
+  const isMissingPackage = (d: CodeDiagnostic) =>
+    MISSING_PACKAGE_CODES.has(d.code ?? '') ||
+    MISSING_PACKAGE_MESSAGES.some((pattern) => pattern.test(d.message));
+  const own = diagnostics.filter((d) => !isMissingPackage(d));
+  return own.length === diagnostics.length
+    ? own
+    : own.filter((d) => !IMPLICIT_ANY_CODES.has(d.code ?? ''));
+}
+
+/** Runs the JavaScript entry point, because Windows can't start the scripts in node_modules/.bin directly. */
+function findTsc(): { bin: string; args: string[] } | null {
+  try {
+    const packageJson = createRequire(import.meta.url).resolve('typescript/package.json');
+    return { bin: process.execPath, args: [path.join(path.dirname(packageJson), 'bin', 'tsc')] };
+  } catch {
+    // Windows would look for `tsc` in the checked folder first and could run a program from it.
+    return process.platform === 'win32' ? null : { bin: 'tsc', args: [] };
+  }
+}
+
+interface TscRun {
+  diagnostics: CodeDiagnostic[];
+  /** Why the check didn't run or finish. Without it, no diagnostics means no errors. */
+  failure?: string;
+}
+
+export async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<TscRun> {
+  const tsc = findTsc();
+  if (!tsc) return { diagnostics: [], failure: 'TypeScript is not installed with Foundry.' };
 
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const finish = (diags: CodeDiagnostic[]) => {
+    let timedOut = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const finish = (code: number | null, spawnError?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(diags);
+      clearTimeout(killTimer);
+      const output = `${stdout}\n${stderr}`;
+      const diagnostics = parseTscDiagnosticsOutput(output, cwd);
+      let failure = spawnError;
+      if (timedOut) {
+        failure = `It was stopped after ${timeoutMs / 1000} seconds, so errors may be missing.`;
+      } else if (!failure && code !== 0 && diagnostics.length === 0) {
+        const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        failure = lines.find((line) => /error/i.test(line)) ?? lines[0] ?? `tsc exited with code ${code}.`;
+      }
+      resolve({ diagnostics, failure });
     };
 
-    const child = spawn(tscBin, ['--noEmit', '--pretty', 'false'], {
+    const child = spawn(tsc.bin, [...tsc.args, '--noEmit', '--pretty', 'false'], {
       cwd,
       env: buildSafeSubprocessEnv(),
       shell: false,
@@ -518,12 +576,10 @@ async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<CodeDiagno
     });
 
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      finish(parseTscDiagnosticsOutput(`${stdout}\n${stderr}`, cwd));
+      timedOut = true;
+      // Waits for `close`, because Windows can't delete the temporary folder while tsc runs in it.
+      killChildTree(child, 'SIGTERM');
+      killTimer = setTimeout(() => finish(null), 3_000);
     }, timeoutMs);
 
     child.stdout?.on('data', (buf: Buffer | string) => {
@@ -532,10 +588,8 @@ async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<CodeDiagno
     child.stderr?.on('data', (buf: Buffer | string) => {
       if (stderr.length < 256 * 1024) stderr += buf.toString();
     });
-    child.on('error', () => finish([]));
-    child.on('close', () => {
-      finish(parseTscDiagnosticsOutput(`${stdout}\n${stderr}`, cwd));
-    });
+    child.on('error', (err) => finish(null, err.message));
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -662,12 +716,21 @@ export async function runWorkspaceDiagnostics(
 
       if (tscDir) {
         engines.push('tsc');
-        const tscDiags = await runTscNoEmit(tscDir);
+        const tscRun = await runTscNoEmit(tscDir);
+        const tscDiags = tempDir ? withoutMissingPackageErrors(tscRun.diagnostics) : tscRun.diagnostics;
+        if (tscRun.failure) {
+          diagnostics.push({
+            path: 'tsconfig.json',
+            line: 1,
+            column: 1,
+            severity: 'warning',
+            message: `The TypeScript check did not finish: ${tscRun.failure}`,
+            source: 'tsc',
+          });
+        }
         // Avoid duplicating syntax errors already reported on the exact same line by esbuild
         const existingKeys = new Set(diagnostics.map((d) => `${d.path}:${d.line}`));
         for (const d of tscDiags) {
-          // Ignore missing third-party module errors inside virtual temp workspaces without node_modules
-          if (tempDir && d.code === 'TS2307') continue;
           if (!existingKeys.has(`${d.path}:${d.line}`)) {
             diagnostics.push(d);
           }

@@ -279,7 +279,9 @@ export async function runDiagnosticsApi(params: {
         runTsc: params.runTsc !== false,
       }),
     });
-    return await res.json();
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `Diagnostics failed (HTTP ${res.status})`);
+    return data;
   } catch (err) {
     return {
       ok: false,

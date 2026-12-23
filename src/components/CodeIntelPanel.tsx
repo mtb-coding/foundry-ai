@@ -427,7 +427,12 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
           {diagnostics && (
             <div className="shrink-0 px-4 py-2 border-b border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2.5">
-                {diagnostics.errorCount === 0 && diagnostics.warningCount === 0 ? (
+                {diagnostics.error ? (
+                  <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-medium">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    Check failed
+                  </span>
+                ) : diagnostics.errorCount === 0 && diagnostics.warningCount === 0 ? (
                   <span
                     data-testid="intel-diagnostics-clean"
                     className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium"
@@ -485,6 +490,10 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
                 >
                   Run Diagnostics
                 </button>
+              </div>
+            ) : diagnostics.error ? (
+              <div role="alert" className="py-12 text-center text-xs text-red-600 dark:text-red-400">
+                {diagnostics.error}
               </div>
             ) : diagnostics.diagnostics.length === 0 ? (
               <div className="py-12 text-center text-xs text-zinc-500 dark:text-zinc-400">

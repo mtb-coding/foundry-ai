@@ -6,6 +6,7 @@ import {
   findSymbolDefinition,
   findSymbolReferences,
   parseTscDiagnosticsOutput,
+  runTscNoEmit,
   runWorkspaceDiagnostics,
 } from './codeIntel';
 
@@ -92,4 +93,52 @@ test('runWorkspaceDiagnostics catches syntax and TypeScript type errors in virtu
   assert.ok(result.errorCount >= 2);
   assert.ok(result.diagnostics.some((d) => d.path === 'broken.json' && d.source === 'json'));
   assert.ok(result.diagnostics.some((d) => d.path === 'index.ts' && d.source === 'tsc'));
+});
+
+test('a workspace whose packages are not installed reports only its own type errors', async () => {
+  const files = {
+    'src/App.tsx': [
+      "import React, { useState } from 'react';",
+      "import { Plus } from 'lucide-react';",
+      "import './app.css';",
+      'export class Boundary extends React.Component<{ title: string }> {',
+      '  render() { return <b>{this.props.title}</b>; }',
+      '}',
+      'export default function App({ children }: { children: React.ReactNode }) {',
+      '  const [items, setItems] = useState<string[]>([]);',
+      '  return <div onClick={() => setItems((prev) => [...prev, import.meta.env.MODE])}>{items.map((i) => <p>{i}</p>)}<Plus />{children}</div>;',
+      '}',
+    ].join('\n'),
+    'src/App.test.tsx': "describe('app', () => { it('works', () => { expect(1).toBe(1); }); });",
+    'server.ts': "import fs from 'fs';\nlet timer: NodeJS.Timeout;\nprocess.on('exit', (code) => console.log(code, __dirname, fs));",
+    'src/app.css': 'p { color: red }',
+  };
+  const clean = await runWorkspaceDiagnostics(files);
+  assert.deepEqual(clean.diagnostics, []);
+
+  const broken = await runWorkspaceDiagnostics({
+    ...files,
+    'src/broken.tsx': "import { useState } from 'react';\nexport const n: number = 'x';\nexport const B = () => <p>{useState(missing)}</p>;",
+  });
+  assert.deepEqual(broken.diagnostics.map((d) => `${d.path}:${d.line} ${d.code}`), [
+    'src/broken.tsx:2 TS2322',
+    'src/broken.tsx:3 TS2304',
+  ]);
+});
+
+test('implicit any is still reported when no package is missing', async () => {
+  const result = await runWorkspaceDiagnostics({ 'a.ts': 'export const f = (x) => x;' });
+  assert.deepEqual(result.diagnostics.map((d) => d.code), ['TS7006']);
+});
+
+test('a TypeScript check that cannot run or finish is not reported as clean', async () => {
+  const result = await runWorkspaceDiagnostics({
+    'a.ts': 'export {};',
+    'tsconfig.json': '{ "extends": "./missing.json" }',
+  });
+  assert.equal(result.warningCount, 1);
+  assert.match(result.diagnostics[0].message, /did not finish: error TS5083/);
+
+  const stopped = await runTscNoEmit(process.cwd(), 1);
+  assert.match(stopped.failure ?? '', /stopped after/);
 });

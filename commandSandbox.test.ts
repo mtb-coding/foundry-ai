@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
   buildSandboxedSpawnSpec,
   buildSeatbeltProfile,
@@ -107,4 +108,22 @@ test('detectSandboxCapabilities returns structured host capability report', () =
   assert.ok(Array.isArray(caps.availableBackends));
   assert.ok(caps.availableBackends.includes('restricted-env'));
   assert.ok(typeof caps.notes === 'string' && caps.notes.length > 0);
+});
+
+test('commands with double quotes run as written on every platform', () => {
+  const run = (command: string) => {
+    const spec = buildSandboxedSpawnSpec(command, process.cwd());
+    const { status, stdout } = spawnSync(spec.executable, spec.args, {
+      env: spec.env,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      encoding: 'utf8',
+    });
+    return { status, stdout: stdout.trim() };
+  };
+  assert.deepEqual(run('node -e "console.log(1+1)"'), { status: 0, stdout: '2' });
+  assert.deepEqual(run('node -e "process.exit(3)"'), { status: 3, stdout: '' });
+  assert.deepEqual(run('node -p "process.argv.length" "one argument" two'), { status: 0, stdout: '3' });
+  assert.deepEqual(run(`"${process.execPath}" -p "'a  b'"`), { status: 0, stdout: 'a  b' });
+  assert.deepEqual(run('node -p "JSON.stringify({ a: \\"b\\" })"'), { status: 0, stdout: '{"a":"b"}' });
+  assert.deepEqual(run('node -e "" && node -p "2"'), { status: 0, stdout: '2' });
 });
