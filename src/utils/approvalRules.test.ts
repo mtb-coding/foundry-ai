@@ -18,6 +18,7 @@ test('suggestCommandPattern extracts safe CLI subcommand prefixes and strips she
   assert.equal(suggestCommandPattern('ls -la src/'), 'ls*');
   assert.equal(suggestCommandPattern('git status && rm -rf /'), 'git status*');
   assert.equal(suggestCommandPattern('npm --version'), 'npm*');
+  assert.equal(suggestCommandPattern('npm&del x'), 'npm*');
 });
 
 test('suggestPathPattern and suggestBrowserPattern generate sensible defaults', () => {
@@ -51,7 +52,12 @@ test('matchesApprovalPattern blocks shell chaining bypasses on command allow rul
   assert.equal(matchesApprovalPattern('git status*', 'git status; whoami', 'command', 'allow'), false);
   assert.equal(matchesApprovalPattern('git status*', 'git status | cat', 'command', 'allow'), false);
   assert.equal(matchesApprovalPattern('git status*', 'git status $(id)', 'command', 'allow'), false);
+  assert.equal(matchesApprovalPattern('git status*', 'git status & del x', 'command', 'allow'), false);
+  assert.equal(matchesApprovalPattern('git status*', 'git status&del x', 'command', 'allow'), false);
+  assert.equal(matchesApprovalPattern('git status*', 'git status\r\ndel x', 'command', 'allow'), false);
+  assert.equal(matchesApprovalPattern('git status*', 'git status 2>&1', 'command', 'allow'), true);
   // Deny rules MUST still match compound commands
+  assert.equal(matchesApprovalPattern('*rm -rf*', 'git status\nrm -rf /', 'command', 'deny'), true);
   assert.equal(matchesApprovalPattern('*rm -rf*', 'git status && rm -rf /', 'command', 'deny'), true);
 });
 

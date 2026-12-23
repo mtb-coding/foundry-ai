@@ -17,7 +17,8 @@ export interface ApprovalRuleEvaluation {
   matchedRule?: ToolApprovalRule;
 }
 
-const SHELL_CHAIN_RE = /&&|\|\||[;|`\n]|\$\(/;
+/** A single `&` also starts another command. `>&`, as in `2>&1`, does not. */
+const SHELL_CHAIN_RE = /(?<!>)&|[;|`\r\n]|\$\(/;
 
 const TWO_TOKEN_CLI_BINARIES = new Set([
   'git',
@@ -48,7 +49,7 @@ const TWO_TOKEN_CLI_BINARIES = new Set([
  * Strips anything after shell chaining operators so suggested allow rules stay narrowly scoped.
  */
 export function suggestCommandPattern(command: string): string {
-  const firstSegment = command.split(/&&|\|\||[;|\n]/)[0]?.trim() || command.trim();
+  const firstSegment = command.split(/(?<!>)&|[;|\r\n]/)[0]?.trim() || command.trim();
   if (!firstSegment) return '';
   const tokens = firstSegment.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return '';
@@ -170,13 +171,13 @@ export function extractApprovalTarget(
 function globToRegExp(pattern: string): RegExp {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   const regexStr = escaped.replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${regexStr}$`, 'i');
+  return new RegExp(`^${regexStr}$`, 'is');
 }
 
 /**
  * Matches a rule pattern against an execution target.
  * Security invariant: shell `allow` rules NEVER match chained/subshell commands
- * (`&&`, `||`, `;`, `|`, backticks, `$(`, newlines) unless the pattern explicitly contains them.
+ * (`&&`, `||`, `&`, `;`, `|`, backticks, `$(`, newlines) unless the pattern explicitly contains them.
  */
 export function matchesApprovalPattern(
   pattern: string,
