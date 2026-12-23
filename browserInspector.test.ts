@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
+  inspectWebPage,
   isBlockedBrowserSubrequestUrl,
+  isBrowserInspectorAvailable,
   sanitizeInspectActions,
   validateInspectTargetUrl,
 } from './browserInspector';
@@ -62,4 +67,43 @@ test('sanitizeInspectActions validates and bounds declarative browser actions', 
   ]);
   assert.equal(actions.length, 4);
   assert.equal(actions[3].ms, 5000);
+});
+
+test('inspection works with playwright-cli installed by npm, and falls back to Edge on Windows', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry playwright & cli-'));
+  const logFile = path.join(dir, 'calls.log');
+  const cliFile = path.join(dir, 'cli.cjs');
+  fs.writeFileSync(
+    cliFile,
+    `const fs = require('fs');
+const [session, command, value] = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logFile)}, [command ?? session, value?.startsWith('--browser') ? value : ''].join(' ').trim() + '\\n');
+if (value === '--browser=chromium' && process.platform === 'win32') {
+  console.error('Browser is not installed');
+  process.exit(1);
+}
+if (command === 'run-code') {
+  const file = value.match(/^--filename=(.*)$/)?.[1];
+  const script = eval('(' + (file ? fs.readFileSync(file, 'utf8') : value) + ')');
+  const url = /"url":"([^"]+)"/.exec(script)[1];
+  console.log('### Result\\n' + JSON.stringify(JSON.stringify({ title: typeof script, bodyText: url })));
+}`
+  );
+  fs.writeFileSync(path.join(dir, 'playwright-cli.cmd'), '@echo off\r\nnode "%~dp0\\cli.cjs" %*\r\n');
+  fs.writeFileSync(path.join(dir, 'playwright-cli'), `#!/bin/sh\nexec node "${cliFile}" "$@"\n`, { mode: 0o755 });
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${originalPath}`;
+  try {
+    assert.equal(isBrowserInspectorAvailable(true), true);
+    const result = await inspectWebPage({ url: 'http://localhost:5173/?a=1&b=%PATH%', blockedServerPort: 3000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.title, 'function');
+    assert.match(result.domSummary, /localhost:5173\/\?a=1&b=%PATH%/);
+    const opened = process.platform === 'win32' ? ['open --browser=chromium', 'open --browser=msedge'] : ['open --browser=chromium'];
+    assert.deepEqual(fs.readFileSync(logFile, 'utf8').trim().split('\n'), ['--version', ...opened, 'run-code', 'close']);
+  } finally {
+    process.env.PATH = originalPath;
+    isBrowserInspectorAvailable(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
