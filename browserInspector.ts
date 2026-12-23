@@ -4,7 +4,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { buildSafeSubprocessEnv } from './localSecurity';
+import { killChildTree } from './terminalManager';
 import { validatePublicFetchUrl, type LookupAllFn } from './webTools';
+import { resolveProgramSpawn } from './windowsCommand';
 
 export interface BrowserInspectAction {
   type: 'click' | 'fill' | 'press' | 'wait';
@@ -46,10 +48,14 @@ export function isBrowserInspectorAvailable(forceRefresh = false): boolean {
     return playwrightCliAvailableCache;
   }
   try {
-    const res = spawnSync('playwright-cli', ['--version'], {
+    const env = buildSafeSubprocessEnv();
+    const program = resolveProgramSpawn('playwright-cli', ['--version'], env);
+    const res = spawnSync(program.executable, program.args, {
+      env,
       stdio: 'ignore',
       timeout: 3000,
       windowsHide: true,
+      windowsVerbatimArguments: program.windowsVerbatimArguments,
     });
     playwrightCliAvailableCache = res.status === 0;
   } catch {
@@ -170,11 +176,14 @@ function runPlaywrightCli(
   timeoutMs = 22_000
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn('playwright-cli', args, {
-      env: buildSafeSubprocessEnv(),
+    const env = buildSafeSubprocessEnv();
+    const program = resolveProgramSpawn('playwright-cli', args, env);
+    const child = spawn(program.executable, program.args, {
+      env,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: program.windowsVerbatimArguments,
     });
     let stdout = '';
     let stderr = '';
@@ -188,11 +197,7 @@ function runPlaywrightCli(
     };
 
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      killChildTree(child, 'SIGTERM');
       finish(124);
     }, timeoutMs);
 
@@ -290,14 +295,14 @@ export async function inspectWebPage(req: BrowserInspectRequest): Promise<Browse
   const waitMs = Math.max(100, Math.min(6000, Math.round(Number(req.waitMs ?? 800))));
   const actions = sanitizeInspectActions(req.actions);
   const captureScreenshot = req.captureScreenshot !== false;
+  const isWindows = process.platform === 'win32';
+  const open = (browser: string) =>
+    runPlaywrightCli([`-s=${sessionName}`, 'open', `--browser=${browser}`, 'about:blank']);
 
   try {
-    const openRes = await runPlaywrightCli([
-      `-s=${sessionName}`,
-      'open',
-      '--browser=chromium',
-      'about:blank',
-    ]);
+    let openRes = await open('chromium');
+    // Chromium is a separate download, but Windows always has Edge.
+    if (openRes.code !== 0 && isWindows) openRes = await open('msedge');
     if (openRes.code !== 0) {
       return {
         ok: false,
@@ -413,7 +418,15 @@ export async function inspectWebPage(req: BrowserInspectRequest): Promise<Browse
       });
     }`;
 
-    const runRes = await runPlaywrightCli([`-s=${sessionName}`, 'run-code', script], 28_000);
+    let scriptArg = script;
+    if (isWindows) {
+      // An npm launcher can't pass on line breaks or long arguments. Elsewhere the script stays an
+      // argument, because playwright-cli versions before 0.1.2 can't read it from a file.
+      const scriptPath = path.join(tempDir, 'inspect.js');
+      fs.writeFileSync(scriptPath, script);
+      scriptArg = `--filename=${scriptPath}`;
+    }
+    const runRes = await runPlaywrightCli([`-s=${sessionName}`, 'run-code', scriptArg], 28_000);
     if (runRes.code !== 0) {
       return {
         ok: false,
