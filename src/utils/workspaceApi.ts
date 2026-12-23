@@ -1,10 +1,13 @@
 import type { WorkspaceFile } from '../types/harness';
 import { foundryAuthHeaders } from './foundryAuth';
+import type { DiskTextResult } from './workspaceDisk';
 
 export async function bindLocalDirectory(directory: string): Promise<{
   ok: boolean;
   directory?: string;
   files?: Record<string, string>;
+  stamps?: Record<string, string>;
+  omitted?: number;
   error?: string;
 }> {
   try {
@@ -16,6 +19,43 @@ export async function bindLocalDirectory(directory: string): Promise<{
     return await res.json();
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Bind failed' };
+  }
+}
+
+/** Returns null when the folder can't be read, so callers keep what they have. */
+export async function syncDiskWorkspace(
+  directory: string,
+  known: Record<string, string>
+): Promise<{
+  changed: Record<string, string>;
+  stamps: Record<string, string>;
+  removed: string[];
+  omitted: number;
+} | null> {
+  try {
+    const res = await fetch('/api/workspace/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({ directory, known }),
+    });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readDiskText(directory: string, path: string): Promise<DiskTextResult> {
+  try {
+    const res = await fetch('/api/workspace/read-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({ directory, path }),
+    });
+    const body = await res.json();
+    if (typeof body?.status === 'string') return body as DiskTextResult;
+    return { status: 'unreadable', error: body?.error || `HTTP ${res.status}` };
+  } catch (err) {
+    return { status: 'unreadable', error: err instanceof Error ? err.message : 'Read failed.' };
   }
 }
 

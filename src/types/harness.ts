@@ -636,6 +636,8 @@ export interface StudioSession {
   projectId?: string;
   model: string;
   diskRoot?: string;
+  /** Files in the linked folder that were left out because of a size or count limit. */
+  diskOmittedCount?: number;
   parentSessionId?: string;
   compactedSummary?: string;
   compactedMessageCount?: number;

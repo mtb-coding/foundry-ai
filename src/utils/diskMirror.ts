@@ -20,8 +20,11 @@ export interface DiskMirrorDeps {
 export interface DiskMirror {
   write: (root: string, path: string, content: string) => Promise<DiskMirrorResult>;
   remove: (root: string, path: string) => Promise<DiskMirrorResult>;
-  /** Resolves once every write and delete queued so far has finished. */
+  /** Resolves once nothing is queued, including operations added while waiting. */
   settled: () => Promise<void>;
+  /** Resolves once the queued operations on one file have finished. */
+  settledFile: (root: string, path: string) => Promise<DiskMirrorResult>;
+  hasFailure: (root: string, path: string) => boolean;
   clearFailures: () => void;
 }
 
@@ -32,6 +35,8 @@ export interface DiskMirror {
 export function createDiskMirror(deps: DiskMirrorDeps): DiskMirror {
   const chains = new Map<string, Promise<DiskMirrorResult>>();
   const failures = new Map<string, DiskMirrorFailure>();
+  // Outlives a dismissed notice, because the file still differs from the disk.
+  const unsaved = new Set<string>();
 
   const publish = () => deps.onFailuresChange(Array.from(failures.values()));
 
@@ -51,10 +56,12 @@ export function createDiskMirror(deps: DiskMirrorDeps): DiskMirror {
         result = { ok: false, error: err instanceof Error ? err.message : undefined };
       }
       if (!result.ok) {
+        unsaved.add(key);
         failures.set(key, { root, path, action, error: result.error || 'Unknown error' });
         publish();
-      } else if (failures.delete(key)) {
-        publish();
+      } else {
+        unsaved.delete(key);
+        if (failures.delete(key)) publish();
       }
       return result;
     });
@@ -70,8 +77,16 @@ export function createDiskMirror(deps: DiskMirrorDeps): DiskMirror {
       enqueue(root, path, 'save', () => deps.write(root, path, content)),
     remove: (root, path) => enqueue(root, path, 'delete', () => deps.remove(root, path)),
     settled: async () => {
-      await Promise.all(Array.from(chains.values()));
+      while (chains.size > 0) await Promise.all(Array.from(chains.values()));
     },
+    settledFile: async (root, path) => {
+      const key = `${root}\n${path}`;
+      const pending = chains.get(key);
+      if (pending) return pending;
+      const failure = failures.get(key);
+      return failure ? { ok: false, error: failure.error } : { ok: true };
+    },
+    hasFailure: (root, path) => unsaved.has(`${root}\n${path}`),
     clearFailures: () => {
       if (failures.size === 0) return;
       failures.clear();

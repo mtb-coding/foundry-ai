@@ -46,6 +46,7 @@ interface WorkspaceExplorerProps {
   onUploadFiles: (fileList: FileList) => void;
   theme?: 'dark' | 'light';
   diskRoot?: string;
+  diskOmittedCount?: number;
   onBindDiskDirectory?: (
     directory: string
   ) => Promise<{ ok: boolean; error?: string; count?: number }>;
@@ -73,6 +74,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   onUploadFiles,
   theme = 'dark',
   diskRoot,
+  diskOmittedCount = 0,
   onBindDiskDirectory,
   onUnbindDisk,
   models = [],
@@ -518,6 +520,17 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {diskRoot && diskOmittedCount > 0 && (
+            <div
+              data-testid="disk-omitted-notice"
+              className="text-[11px] text-amber-700 dark:text-amber-400"
+            >
+              {diskOmittedCount.toLocaleString()} {diskOmittedCount === 1 ? 'file is' : 'files are'} not
+              loaded, because Foundry loads up to 2,000 files, 16 MB in total and 512 KB per file. The
+              agent can still open {diskOmittedCount === 1 ? 'it' : 'them'} by path.
             </div>
           )}
 

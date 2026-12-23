@@ -49,3 +49,30 @@ test('disk mirror reports failures and clears them once the file is written', as
   mirror.clearFailures();
   assert.deepEqual(failures, []);
 });
+
+test('settled waits for operations added while waiting, and unsaved files stay known', async () => {
+  const done: string[] = [];
+  let failNext = false;
+  const mirror = createDiskMirror({
+    write: async (_root, path) => {
+      await new Promise((r) => setTimeout(r, 5));
+      done.push(path);
+      return failNext ? { ok: false, error: 'disk full' } : { ok: true };
+    },
+    remove: async () => ({ ok: true }),
+    onFailuresChange: () => {},
+  });
+  void mirror.write('/r', 'a.ts', '1');
+  const settled = mirror.settled();
+  void mirror.write('/r', 'b.ts', '1');
+  await settled;
+  assert.deepEqual(done, ['a.ts', 'b.ts']);
+
+  failNext = true;
+  assert.deepEqual(await mirror.write('/r', 'a.ts', '2'), { ok: false, error: 'disk full' });
+  mirror.clearFailures();
+  assert.equal(mirror.hasFailure('/r', 'a.ts'), true);
+  failNext = false;
+  await mirror.write('/r', 'a.ts', '2');
+  assert.equal(mirror.hasFailure('/r', 'a.ts'), false);
+});
