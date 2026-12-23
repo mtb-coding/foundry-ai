@@ -75,10 +75,13 @@ if !ERRORLEVEL! NEQ 0 (
 set "NODE_ENV=production"
 if "%HOST%"=="" set "HOST=127.0.0.1"
 if "%PORT%"=="" set "PORT=3000"
+set "OPEN_HOST=!HOST!"
+if "!HOST!"=="0.0.0.0" set "OPEN_HOST=127.0.0.1"
+if "!HOST!"=="::" set "OPEN_HOST=127.0.0.1"
 
 echo [2/2] Starting Foundry Node backend on http://!HOST!:!PORT! ...
 echo.
-start "" /b cmd /c "for /l %%i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & curl -s -o nul http://!HOST!:!PORT!/ && (start http://!HOST!:!PORT! & exit))"
+start "" /b cmd /c "for /l %%i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & curl -s -o nul http://!OPEN_HOST!:!PORT!/ && (start http://!OPEN_HOST!:!PORT! & exit))"
 call "node_modules\.bin\tsx.cmd" server.ts
 
 pause

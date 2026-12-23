@@ -67,12 +67,17 @@ const STATIC_ASSET_EXTENSIONS = new Set([
  * preview iframes legitimately need to load. Never returns true for HTML documents, /api/*,
  * or extensionless SPA fallback routes (which serve index.html containing FOUNDRY_TOKEN).
  */
+/** Express matches routes without regard to case, so `/API/...` reaches the same handlers as `/api/...`. */
+export function isApiPath(pathname: string): boolean {
+  return /^\/api(?:\/|$)/i.test(pathname);
+}
+
 export function isNullOriginStaticAssetPath(pathname: string): boolean {
   const clean = (pathname || '').split('?')[0].split('#')[0];
   if (!clean || clean === '/' || clean === '/index.html' || clean === '/preview.html') {
     return false;
   }
-  if (clean.startsWith('/api/') || clean === '/api') {
+  if (isApiPath(clean)) {
     return false;
   }
   const lower = clean.toLowerCase();
