@@ -7,8 +7,7 @@ Foundry is a local-first AI coding studio and model harness built for **Ollama**
 ## Prerequisites
 
 - **[Ollama](https://ollama.com/)** installed and running locally (`ollama serve`)
-- **Python 3.13+** (standard library only — `backend.py` requires zero `pip` packages)
-- **Node.js (LTS)** (needed once to install frontend dependencies and build `dist/`)
+- **Node.js (LTS)** (runs the `server.ts` backend and builds the frontend)
 
 Recommended local models:
 ```bash
@@ -29,7 +28,7 @@ ollama pull nomic-embed-text
 1. Make sure Ollama is running (`ollama serve`).
 2. Double-click **`start.bat`** inside the project folder.
 
-On first launch, `start.bat` automatically runs `npm install --legacy-peer-deps`, builds the production frontend into `dist\`, starts `backend.py` on `http://127.0.0.1:3000`, and opens your browser. Subsequent launches skip the build and start immediately.
+On first launch, `start.bat` automatically runs `npm install --legacy-peer-deps`, builds the production frontend into `dist\`, starts the Node.js backend (`server.ts`) in production mode on `http://127.0.0.1:3000`, and opens your browser. Subsequent launches skip the build and start immediately.
 
 > **Rebuilding after pulling updates:** Delete the `dist\` folder (or run `npm run build` in Command Prompt) before running `start.bat` again.
 
@@ -40,8 +39,9 @@ Use **Command Prompt (`cmd`)**, Git Bash, or a Unix terminal:
 ```bash
 npm install --legacy-peer-deps
 npm run build
-python backend.py
+NODE_ENV=production npm start
 ```
+On Windows Command Prompt, run `set NODE_ENV=production && npm start` for the last line.
 
 Then open **http://127.0.0.1:3000**.
 
@@ -54,7 +54,7 @@ Then open **http://127.0.0.1:3000**.
 
 ### Alternative: Node.js Dev Server
 
-If you want Vite's dev server directly without `backend.py`:
+If you want Vite's dev server with hot reloading:
 
 ```bash
 npm install --legacy-peer-deps
@@ -165,9 +165,9 @@ Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent too
 npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts localSecurity.test.ts workspacePaths.test.ts
 ```
 
-Python backend tests (Ollama proxy endpoints, path containment, workspace write/exec/delete):
+Archived legacy Python backend tests (kept in `archive/legacy-python-backend/` for reference):
 ```bash
-python -m unittest -v backend_test.py
+PYTHONPATH=archive/legacy-python-backend python3 -m unittest -v backend_test
 ```
 
 ---
@@ -176,5 +176,5 @@ python -m unittest -v backend_test.py
 
 - **Ollama shows "Unreachable"**: Ensure `ollama serve` is running on `127.0.0.1:11434`. Use **Server Proxy (`/api/ollama`)** transport (default) so you don't hit browser CORS blocks.
 - **`ERESOLVE` during `npm install`**: Included `.npmrc` sets `legacy-peer-deps=true`; if installing manually, pass `--legacy-peer-deps`.
-- **Blank page on Windows with `backend.py`**: Always open the app via `http://127.0.0.1:3000` served by `backend.py` (never double-click `dist\index.html` directly as a `file://` URL).
-- **Local server bind**: `server.ts` and `backend.py` listen on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. To open Foundry from other devices, see [Using Foundry from Another Device](#using-foundry-from-another-device).
+- **Blank page on Windows**: Always open the app via `http://127.0.0.1:3000` served by `server.ts` (never double-click `dist\index.html` directly as a `file://` URL).
+- **Local server bind**: `server.ts` listens on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. To open Foundry from other devices, see [Using Foundry from Another Device](#using-foundry-from-another-device).
