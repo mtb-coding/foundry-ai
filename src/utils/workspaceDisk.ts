@@ -71,6 +71,15 @@ export function applyDiskChanges(
   return applied;
 }
 
+export function withoutPaths(changes: DiskChanges, paths: ReadonlySet<string>): DiskChanges {
+  return {
+    changed: Object.fromEntries(
+      Object.entries(changes.changed).filter(([path]) => !paths.has(path))
+    ),
+    removed: changes.removed.filter((path) => !paths.has(path)),
+  };
+}
+
 /** Brings one file in `files` up to date with the disk and reports what was found. */
 export async function refreshFromDisk(
   path: string,

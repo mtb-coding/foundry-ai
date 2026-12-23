@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkspaceFile } from '../types/harness';
 import { executeWorkspaceTool, type ToolExecutionContext } from './agentRunner';
-import { toDiskFile, type DiskChanges, type WorkspaceDiskAccess } from './workspaceDisk';
+import {
+  applyDiskChanges,
+  toDiskFile,
+  withoutPaths,
+  type DiskChanges,
+  type WorkspaceDiskAccess,
+} from './workspaceDisk';
 
 /** A linked folder held in memory. `memory` is Foundry's copy, which may be stale. */
 function setup(onDisk: Record<string, string>, memory: Record<string, string> = onDisk) {
@@ -129,4 +135,17 @@ test('list_files says how many files are not loaded', async () => {
   assert.doesNotMatch((await t.run('list_files', {})).output, /not loaded/);
   t.setOmitted(37);
   assert.match((await t.run('list_files', {})).output, /37 more files .* not loaded/);
+});
+
+test('the revert baseline follows outside edits except to files the agent already wrote', () => {
+  const before = {
+    'a.ts': toDiskFile('a.ts', 'old a'),
+    'b.ts': toDiskFile('b.ts', 'old b'),
+    'c.ts': toDiskFile('c.ts', 'old c'),
+  };
+  const changes = { changed: { 'a.ts': 'user edit', 'b.ts': 'agent output' }, removed: ['c.ts'] };
+  applyDiskChanges(before, withoutPaths(changes, new Set(['b.ts', 'c.ts'])));
+  assert.equal(before['a.ts'].content, 'user edit');
+  assert.equal(before['b.ts'].content, 'old b');
+  assert.equal(before['c.ts'].content, 'old c');
 });

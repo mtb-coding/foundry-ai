@@ -170,6 +170,7 @@ import {
 import {
   applyDiskChanges,
   hasDiskChanges,
+  withoutPaths,
   type DiskChanges,
   type WorkspaceDiskAccess,
 } from './utils/workspaceDisk';
@@ -4374,6 +4375,11 @@ export default function App() {
       let finalAgentSteps: AgentToolStep[] | undefined;
       let postTurnCachePrefix: OllamaCachePrefix | undefined;
       let turnSucceeded = false;
+      // A revert must return to the version the agent built on, not to one from before the user's
+      // own mid-turn edits.
+      const rebaseTurnSnapshot = (changes: DiskChanges) => {
+        applyDiskChanges(turnWorkspaceBefore, withoutPaths(changes, turnWrittenPathsRef.current));
+      };
       const diskAccess: WorkspaceDiskAccess | undefined = turnDiskRoot
         ? {
             read: async (path) => {
@@ -4386,13 +4392,19 @@ export default function App() {
                 activeSessionRef.current.files[path]?.createdBy === 'disk';
               return wasOnDisk ? res : { status: 'not_on_disk' };
             },
-            sync: syncLinkedFolder,
-            onExternalChange: (path, content) =>
-              applyExternalDiskChanges(
+            sync: async () => {
+              const changes = await syncLinkedFolder();
+              rebaseTurnSnapshot(changes);
+              return changes;
+            },
+            onExternalChange: (path, content) => {
+              const changes: DiskChanges =
                 content === null
                   ? { changed: {}, removed: [path] }
-                  : { changed: { [path]: content }, removed: [] }
-              ),
+                  : { changed: { [path]: content }, removed: [] };
+              rebaseTurnSnapshot(changes);
+              applyExternalDiskChanges(changes);
+            },
             omittedCount: () => activeSessionRef.current.diskOmittedCount || 0,
           }
         : undefined;
