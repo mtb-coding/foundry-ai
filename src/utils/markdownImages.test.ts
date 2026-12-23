@@ -92,3 +92,51 @@ test('parseStandaloneMarkdownImages detects single and multi-image lines and rej
   const unsafeOnly = parseStandaloneMarkdownImages('![Local](http://localhost:3000/secret.png)');
   assert.equal(unsafeOnly, null);
 });
+
+test('parseMarkdownImagesAndLinks parses bare URLs and angle-bracket autolinks with balanced parens and trims trailing punctuation', () => {
+  const tokens = parseMarkdownImagesAndLinks(
+    'See https://en.wikipedia.org/wiki/Saturn_(planet), <https://docs.python.org/3/>, and https://ballotpedia.org/Election_results,_2026:_U.S._Senate.'
+  );
+  assert.deepEqual(tokens, [
+    { kind: 'text', text: 'See ' },
+    {
+      kind: 'link',
+      label: 'https://en.wikipedia.org/wiki/Saturn_(planet)',
+      url: 'https://en.wikipedia.org/wiki/Saturn_(planet)',
+      isAutolink: true,
+    },
+    { kind: 'text', text: ', ' },
+    {
+      kind: 'link',
+      label: 'https://docs.python.org/3/',
+      url: 'https://docs.python.org/3/',
+      isAutolink: true,
+    },
+    { kind: 'text', text: ', and ' },
+    {
+      kind: 'link',
+      label: 'https://ballotpedia.org/Election_results,_2026:_U.S._Senate',
+      url: 'https://ballotpedia.org/Election_results,_2026:_U.S._Senate',
+      isAutolink: true,
+    },
+    { kind: 'text', text: '.' },
+  ]);
+
+  const wrapped = parseMarkdownImagesAndLinks('(https://en.wikipedia.org/wiki/Saturn_(planet)).');
+  assert.deepEqual(wrapped, [
+    { kind: 'text', text: '(' },
+    {
+      kind: 'link',
+      label: 'https://en.wikipedia.org/wiki/Saturn_(planet)',
+      url: 'https://en.wikipedia.org/wiki/Saturn_(planet)',
+      isAutolink: true,
+    },
+    { kind: 'text', text: ').' },
+  ]);
+
+  const unsafeBare = parseMarkdownImagesAndLinks(
+    'Ignore http://localhost:3000/secret and http://127.0.0.1/test and <http://192.168.1.1/admin> and http://intranet/page'
+  );
+  assert.equal(unsafeBare.some((t) => t.kind === 'link' || t.kind === 'image'), false);
+});
+

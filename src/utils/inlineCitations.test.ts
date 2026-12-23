@@ -111,3 +111,61 @@ test('resolveBareNumericCitations turns [1], [1, 2], and [1][2] into icon+title 
   assert.match(plainText, /matrix\[0\]\[1\]/);
   assert.match(plainText, /\[99\]/);
 });
+
+test('extractIndexedSources indexes bold **Sources** sections containing bare URLs with preceding line titles', () => {
+  const md = `Summary with citation [1] and [2].
+
+**Sources**
+- Al Jazeera — *Russia pounds Ukraine's Kyiv, Zaporizhzhia ahead of Christmas ceasefire* — https://www.aljazeera.com/news/2026/12/23/russia-pounds-ukraines-kyiv-zaporizhzhia-ahead-of-christmas-cea
+- Ballotpedia — *Election results, 2026: U.S. Senate* — https://ballotpedia.org/Election_results,_2026:_U.S._Senate`;
+
+  const sources = extractIndexedSources(md);
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].domain, 'aljazeera.com');
+  assert.match(sources[0].title, /Al Jazeera/);
+  assert.equal(
+    sources[1].url,
+    'https://ballotpedia.org/Election_results,_2026:_U.S._Senate'
+  );
+  assert.match(sources[1].title, /Ballotpedia/);
+});
+
+test('extractLinksAndCitationsPreservingCode turns bare URLs and autolinks into compact chips while preserving inline code and natural links', () => {
+  const sourceLine =
+    "Al Jazeera — *Russia pounds Ukraine's Kyiv* — https://www.aljazeera.com/news/2026/12/23/russia-pounds-ukraines-kyiv-zaporizhzhia-ahead-of-christmas-cea";
+  const sourceSegs = extractLinksAndCitationsPreservingCode(sourceLine, [
+    {
+      url: 'https://www.aljazeera.com/news/2026/12/23/russia-pounds-ukraines-kyiv-zaporizhzhia-ahead-of-christmas-cea',
+      title: "Al Jazeera — Russia pounds Ukraine's Kyiv",
+      domain: 'aljazeera.com',
+      kind: 'web',
+    },
+  ]);
+  const sourceCits = sourceSegs.filter((s) => s.kind === 'citation');
+  assert.equal(sourceCits.length, 1);
+  assert.equal(sourceCits[0].variant, 'chip');
+  assert.equal(sourceCits[0].displayLabel, 'aljazeera.com');
+  assert.equal(
+    sourceCits[0].url,
+    'https://www.aljazeera.com/news/2026/12/23/russia-pounds-ukraines-kyiv-zaporizhzhia-ahead-of-christmas-cea'
+  );
+
+  const proseSegs = extractLinksAndCitationsPreservingCode(
+    'See https://github.com/mtb-coding/foundry-ai, (https://www.reuters.com/world/europe/long-slug-2026-12-23), and `https://example.com/raw`.'
+  );
+  const proseCits = proseSegs.filter((s) => s.kind === 'citation');
+  const proseCodes = proseSegs.filter((s) => s.kind === 'code');
+  assert.equal(proseCits.length, 2);
+  assert.equal(proseCits[0].displayLabel, 'github.com/mtb-coding/foundry-ai');
+  assert.equal(proseCits[1].displayLabel, 'reuters.com');
+  assert.equal(proseCodes.length, 1);
+  assert.equal(proseCodes[0].text, 'https://example.com/raw');
+
+  // Redundant outer parens around bare URL should be stripped
+  const joinedText = proseSegs
+    .filter((s): s is { kind: 'text'; text: string } => s.kind === 'text')
+    .map((s) => s.text)
+    .join('');
+  assert.doesNotMatch(joinedText, /\(\s*\)/);
+});
+

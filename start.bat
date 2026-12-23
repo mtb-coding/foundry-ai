@@ -83,5 +83,6 @@ echo [2/2] Starting Foundry Node backend on http://!HOST!:!PORT! ...
 echo.
 start "" /b cmd /c "for /l %%i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & curl -s -o nul http://!OPEN_HOST!:!PORT!/ && (start http://!OPEN_HOST!:!PORT! & exit))"
 call "node_modules\.bin\tsx.cmd" server.ts
+if !ERRORLEVEL! EQU 42 exit /b 0
 
 pause

@@ -1,11 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import {
   GITHUB_RELEASES_API_URL,
+  UPDATER_SCRIPT_NAME,
   createReleasesRouter,
+  resolveTrustedUpdaterScript,
+  type UpdaterLaunchSpec,
 } from './serverReleasesRoute';
 import type { FetchWithBoundedTimeout } from './serverVoiceRoutes';
 
@@ -226,5 +231,112 @@ describe('GET /api/app/releases', () => {
     } finally {
       await srv2.close();
     }
+  });
+});
+
+describe('POST /api/app/update & update.bat', () => {
+  const noopFetch: FetchWithBoundedTimeout = async () => {
+    throw new Error('Should not call GitHub releases API on POST /api/app/update');
+  };
+
+  it('rejects unauthenticated requests with 401 and non-Windows hosts with 400', async () => {
+    const srv = await startTestApp(
+      createReleasesRouter({
+        requireFoundryToken: makeRequireToken(),
+        fetchWithBoundedTimeout: noopFetch,
+        currentVersion: '1.21.0',
+        appRoot: process.cwd(),
+        platform: 'linux',
+      })
+    );
+    try {
+      const unauth = await fetch(`${srv.baseUrl}/api/app/update`, { method: 'POST' });
+      assert.equal(unauth.status, 401);
+
+      const nonWin = await fetch(`${srv.baseUrl}/api/app/update`, {
+        method: 'POST',
+        headers: { 'X-Foundry-Token': TEST_TOKEN },
+      });
+      assert.equal(nonWin.status, 400);
+      const body = await nonWin.json();
+      assert.equal(body.ok, false);
+      assert.equal(body.supported, false);
+      assert.equal(body.scriptName, UPDATER_SCRIPT_NAME);
+      assert.match(body.error, /Windows/i);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('launches update.bat on Windows with verified path, triggers shutdown, and blocks duplicate runs', async () => {
+    const launchedSpecs: UpdaterLaunchSpec[] = [];
+    let shutdownCalls = 0;
+
+    const srv = await startTestApp(
+      createReleasesRouter({
+        requireFoundryToken: makeRequireToken(),
+        fetchWithBoundedTimeout: noopFetch,
+        currentVersion: '1.21.0',
+        appRoot: process.cwd(),
+        platform: 'win32',
+        serverPid: 43210,
+        launchUpdater: (spec) => {
+          launchedSpecs.push(spec);
+        },
+        onShutdownForUpdate: () => {
+          shutdownCalls += 1;
+        },
+      })
+    );
+
+    try {
+      const resp1 = await fetch(`${srv.baseUrl}/api/app/update`, {
+        method: 'POST',
+        headers: {
+          'X-Foundry-Token': TEST_TOKEN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ malicious: '& calc.exe' }),
+      });
+      assert.equal(resp1.status, 200);
+      const body1 = await resp1.json();
+      assert.equal(body1.ok, true);
+      assert.equal(body1.launched, true);
+      assert.equal(body1.supported, true);
+      assert.equal(body1.scriptName, 'update.bat');
+      assert.equal(launchedSpecs.length, 1);
+      assert.equal(launchedSpecs[0].appRoot, path.resolve(process.cwd()));
+      assert.equal(launchedSpecs[0].scriptPath, path.resolve(process.cwd(), 'update.bat'));
+      assert.equal(launchedSpecs[0].waitPid, 43210);
+      assert.equal(shutdownCalls, 1);
+
+      // Concurrent second click returns 409 without spawning another updater
+      const resp2 = await fetch(`${srv.baseUrl}/api/app/update`, {
+        method: 'POST',
+        headers: { 'X-Foundry-Token': TEST_TOKEN },
+      });
+      assert.equal(resp2.status, 409);
+      assert.equal(launchedSpecs.length, 1);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('resolves update.bat safely and verifies script targets mtb-coding/foundry-ai and preserves user data', () => {
+    const scriptPath = resolveTrustedUpdaterScript(process.cwd());
+    assert.ok(scriptPath, 'Expected update.bat to exist in app root');
+    assert.equal(path.basename(scriptPath), 'update.bat');
+
+    const content = fs.readFileSync(scriptPath, 'utf8');
+    assert.match(content, /set "REPO=mtb-coding\/foundry-ai"/);
+    assert.match(content, /https:\/\/api\.github\.com\/repos\/%REPO%\/releases\/latest/);
+    assert.match(content, /--wait-pid/);
+    assert.match(content, /--restart/);
+    assert.match(content, /foundry-updater-runner-/);
+    assert.match(content, /DEP_HASH_BEFORE/);
+    assert.match(content, /DEP_HASH_AFTER/);
+    assert.match(content, /robocopy .*\/XD \.git node_modules dist \.foundry/);
+    assert.match(content, /\/XF \.env \.env\.local/);
+    assert.doesNotMatch(content, /microsoft\/foundry/i);
   });
 });

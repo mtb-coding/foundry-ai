@@ -91,9 +91,11 @@ function renderMathSegments(text: string, keyPrefix: string): React.ReactNode[] 
 
 function CitationPill({ cit }: { cit: InlineCitationToken }) {
   const fullTitle =
-    cit.title && cit.title.toLowerCase() !== cit.domain.toLowerCase()
-      ? `${cit.title} (${cit.domain})`
-      : cit.domain || cit.url;
+    cit.title &&
+    cit.title.toLowerCase() !== cit.domain.toLowerCase() &&
+    cit.title !== cit.url
+      ? `${cit.title} — ${cit.url}`
+      : cit.url || cit.domain;
 
   if (cit.variant === 'inline') {
     return (
@@ -124,7 +126,7 @@ function CitationPill({ cit }: { cit: InlineCitationToken }) {
       data-citation-pill="true"
       title={fullTitle}
       aria-label={`Citation: ${cit.title || cit.domain}`}
-      className={`inline-flex items-center gap-1 align-baseline px-1.5 py-[1px] rounded-md border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-100/90 dark:bg-white/[0.06] hover:bg-cyan-500/10 hover:border-cyan-500/35 text-[12px] leading-[1.35] font-medium text-zinc-700 dark:text-zinc-200 hover:text-cyan-700 dark:hover:text-cyan-300 no-underline transition-colors max-w-[240px] [&+a[data-citation-pill]]:ml-1 ${
+      className={`inline-flex items-center gap-1 align-[-2px] px-1.5 py-[1px] rounded-md border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-100/90 dark:bg-white/[0.06] hover:bg-cyan-500/10 hover:border-cyan-500/35 text-[12px] leading-[1.35] font-medium text-zinc-700 dark:text-zinc-200 hover:text-cyan-700 dark:hover:text-cyan-300 no-underline transition-colors max-w-[260px] [&+a[data-citation-pill]]:ml-1 ${
         cit.gapLeft ? 'ml-1' : ''
       }`}
     >
@@ -973,6 +975,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
                     : inlineCtx;
 
                   if (isMarkdownHorizontalRule(trimmed)) {
+                    inSourcesSection = false;
                     elements.push(
                       <hr
                         key={`${prefix}-hr-${lIdx}`}
@@ -1022,12 +1025,21 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
                     continue;
                   }
 
+                  const isStandaloneSourcesLabel =
+                    /^(?:\*\*|__)(?:Sources|References|Citations|Bibliography)(?:\*\*|__)\s*:?$/i.test(
+                      trimmed
+                    ) || /^(?:Sources|References|Citations|Bibliography)\s*:$/i.test(trimmed);
+                  if (isStandaloneSourcesLabel) {
+                    inSourcesSection = true;
+                  }
+
                   const isInlineSourcesLine = /^\*{0,2}(?:Sources|References|Citations)\*{0,2}\s*:/i.test(
                     trimmed
                   );
-                  const paragraphCtx: InlineRenderContext = isInlineSourcesLine
-                    ? { ...activeLineCtx, showLinkFavicons: true }
-                    : activeLineCtx;
+                  const paragraphCtx: InlineRenderContext =
+                    isInlineSourcesLine || isStandaloneSourcesLabel
+                      ? { ...activeLineCtx, showLinkFavicons: true }
+                      : activeLineCtx;
 
                   elements.push(
                     <p key={`${prefix}-p-${lIdx}`}>

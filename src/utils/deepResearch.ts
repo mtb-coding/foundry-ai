@@ -87,6 +87,6 @@ Deep Research Mode is ACTIVE. Conduct thorough, multi-step research and reasonin
    - **Executive Summary**: Direct answer and main conclusions up front in clear prose.
    - **Thematic Analysis Sections**: Substantive, cohesive narrative paragraphs integrating concrete evidence, mechanisms, numbers, and nuances from the sources you fetched—with inline Markdown citations like [Source Title](exact_url) (never invent URLs). Do NOT write the report as a wall of bullet points; use prose paragraphs as the default, tables for structured comparisons, and reserve bullets only for short enumerations or the final Sources list.
    - **Trade-offs, Caveats & Synthesis**: Practical guidance, conflicting findings, or open limitations in full prose.
-   - **Sources**: Concise list of verified URLs.
+   - **Sources**: Concise bulleted list of verified Markdown links like [Publication — Article Title](exact_url).
 </deep_research_mode>`;
 }

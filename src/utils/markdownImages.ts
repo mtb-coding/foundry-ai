@@ -8,7 +8,7 @@ export interface ParsedMarkdownImage {
 export type MarkdownInlineToken =
   | { kind: 'text'; text: string }
   | { kind: 'image'; image: ParsedMarkdownImage }
-  | { kind: 'link'; label: string; url: string };
+  | { kind: 'link'; label: string; url: string; isAutolink?: boolean };
 
 /**
  * Defense-in-depth client check: only permits public http(s) URLs.
@@ -140,9 +140,94 @@ function parseBracketText(text: string, openBracketIdx: number): { label: string
   return null;
 }
 
+function countChar(str: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === ch) count += 1;
+  }
+  return count;
+}
+
+function trimTrailingBareUrlPunctuation(raw: string, prevChar: string): string {
+  let url = raw;
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (
+      /[.,;:!?…"'”’»›。，；*]/.test(last) ||
+      (last === '~' && prevChar === '~') ||
+      (last === '_' && prevChar === '_')
+    ) {
+      url = url.slice(0, -1);
+      continue;
+    }
+    if (last === ')') {
+      if (countChar(url, ')') > countChar(url, '(')) {
+        url = url.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+    if (last === ']') {
+      if (countChar(url, ']') > countChar(url, '[')) {
+        url = url.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+    if (last === '}') {
+      if (countChar(url, '}') > countChar(url, '{')) {
+        url = url.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+    break;
+  }
+  return url;
+}
+
+function parseAngleAutolink(
+  text: string,
+  openIdx: number
+): { url: string; endIdx: number } | null {
+  if (text[openIdx] !== '<') return null;
+  const closeIdx = text.indexOf('>', openIdx + 1);
+  if (closeIdx === -1) return null;
+  const candidate = text.slice(openIdx + 1, closeIdx);
+  if (!/^https?:\/\//i.test(candidate) || /\s/.test(candidate)) return null;
+  if (!isSafeHttpUrl(candidate)) return null;
+  const host = extractHostname(candidate);
+  if (!host || !host.includes('.')) return null;
+  return { url: candidate, endIdx: closeIdx + 1 };
+}
+
+function parseBareHttpUrl(
+  text: string,
+  startIdx: number
+): { url: string; endIdx: number } | null {
+  const ch = text[startIdx];
+  if (ch !== 'h' && ch !== 'H') return null;
+  const prefix = text.slice(startIdx, startIdx + 8).toLowerCase();
+  if (!prefix.startsWith('http://') && !prefix.startsWith('https://')) return null;
+
+  const prevChar = startIdx > 0 ? text[startIdx - 1] : '';
+  if (prevChar && /[A-Za-z0-9_-]/.test(prevChar)) return null;
+
+  let end = startIdx;
+  while (end < text.length && !/[\s<>"'`]/.test(text[end])) {
+    end += 1;
+  }
+  const candidate = trimTrailingBareUrlPunctuation(text.slice(startIdx, end), prevChar);
+  if (!candidate || !isSafeHttpUrl(candidate)) return null;
+  const host = extractHostname(candidate);
+  if (!host || !host.includes('.')) return null;
+  return { url: candidate, endIdx: startIdx + candidate.length };
+}
+
 /**
  * Splits plain text into text, Markdown image `![alt](url)`, linked image `[![alt](url)](href)`,
- * and Markdown link `[label](url)` tokens while rejecting unsafe URL schemes.
+ * Markdown link `[label](url)`, angle-bracket autolink `<https://...>`, and bare `http(s)://...`
+ * URL tokens while rejecting unsafe URL schemes and private/local hosts.
  */
 export function parseMarkdownImagesAndLinks(text: string): MarkdownInlineToken[] {
   const tokens: MarkdownInlineToken[] = [];
@@ -220,6 +305,40 @@ export function parseMarkdownImagesAndLinks(text: string): MarkdownInlineToken[]
           textStart = i;
           continue;
         }
+      }
+    }
+
+    // 4) Angle-bracket autolink: <https://example.com>
+    if (text[i] === '<') {
+      const autoLink = parseAngleAutolink(text, i);
+      if (autoLink) {
+        pushText(i);
+        tokens.push({
+          kind: 'link',
+          label: autoLink.url,
+          url: autoLink.url,
+          isAutolink: true,
+        });
+        i = autoLink.endIdx;
+        textStart = i;
+        continue;
+      }
+    }
+
+    // 5) Bare public URL: https://example.com/path
+    if (text[i] === 'h' || text[i] === 'H') {
+      const bare = parseBareHttpUrl(text, i);
+      if (bare) {
+        pushText(i);
+        tokens.push({
+          kind: 'link',
+          label: bare.url,
+          url: bare.url,
+          isAutolink: true,
+        });
+        i = bare.endIdx;
+        textStart = i;
+        continue;
       }
     }
 

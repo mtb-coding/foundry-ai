@@ -38,6 +38,17 @@ export interface AppReleasesPayload {
   releases: GitHubReleaseEntry[];
   checkedAt: number;
   cached?: boolean;
+  updaterSupported?: boolean;
+  updaterScript?: string;
+  error?: string;
+}
+
+export interface AppUpdateLaunchResult {
+  ok: boolean;
+  supported: boolean;
+  launched?: boolean;
+  scriptName: string;
+  message?: string;
   error?: string;
 }
 
@@ -335,6 +346,11 @@ export async function fetchAppReleases(options?: {
       releases,
       checkedAt: typeof data.checkedAt === 'number' ? data.checkedAt : Date.now(),
       cached: Boolean(data.cached),
+      updaterSupported: Boolean(data.updaterSupported),
+      updaterScript:
+        typeof data.updaterScript === 'string' && data.updaterScript.trim()
+          ? data.updaterScript.trim()
+          : 'update.bat',
       error: typeof data.error === 'string' ? data.error : undefined,
     };
   } catch (err) {
@@ -352,6 +368,47 @@ export async function fetchAppReleases(options?: {
       releases: [],
       checkedAt: Date.now(),
       error: 'Unable to reach GitHub releases right now.',
+    };
+  }
+}
+
+export async function triggerAppUpdate(): Promise<AppUpdateLaunchResult> {
+  try {
+    const resp = await fetch('/api/app/update', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...foundryAuthHeaders(),
+      },
+      body: '{}',
+    });
+    const data = (await resp.json().catch(() => null)) as Partial<AppUpdateLaunchResult> | null;
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        supported: false,
+        scriptName: 'update.bat',
+        error: `Update request failed (HTTP ${resp.status}).`,
+      };
+    }
+    return {
+      ok: Boolean(resp.ok && data.ok),
+      supported: Boolean(data.supported),
+      launched: Boolean(data.launched),
+      scriptName:
+        typeof data.scriptName === 'string' && data.scriptName.trim()
+          ? data.scriptName.trim()
+          : 'update.bat',
+      message: typeof data.message === 'string' ? data.message : undefined,
+      error: typeof data.error === 'string' ? data.error : undefined,
+    };
+  } catch {
+    return {
+      ok: false,
+      supported: false,
+      scriptName: 'update.bat',
+      error: 'Could not reach the local Foundry server to start update.bat.',
     };
   }
 }

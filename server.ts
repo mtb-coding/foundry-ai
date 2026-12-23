@@ -1821,6 +1821,12 @@ async function startServer() {
       requireFoundryToken,
       fetchWithBoundedTimeout,
       currentVersion: FOUNDRY_APP_VERSION,
+      appRoot: __dirname,
+      onShutdownForUpdate: () => {
+        setTimeout(() => {
+          process.exit(42);
+        }, 450);
+      },
     })
   );
 

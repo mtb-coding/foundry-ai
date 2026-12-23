@@ -56,6 +56,50 @@ export function formatConciseCitationLabel(title: string, domain: string, maxLen
   return `${trimmed.replace(/[,:;.\-–—]+$/, '')}…`;
 }
 
+export function isRawUrlLabel(label: string): boolean {
+  return /^https?:\/\/\S+$/i.test(label.trim());
+}
+
+export function formatBareUrlDisplayLabel(
+  url: string,
+  domain: string,
+  preferDomainOnly = false
+): string {
+  const cleanDomain = domain || extractHostname(url) || url;
+  if (preferDomainOnly) return cleanDomain;
+  try {
+    const parsed = new URL(url);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '/') return cleanDomain;
+    if (
+      !parsed.search &&
+      !parsed.hash &&
+      cleanPath.length <= 28 &&
+      !/[a-f0-9]{10,}/i.test(cleanPath) &&
+      !/\d{6,}/.test(cleanPath)
+    ) {
+      const combined = `${cleanDomain}${cleanPath}`;
+      if (combined.length <= 36) {
+        return combined;
+      }
+    }
+    return cleanDomain;
+  } catch {
+    return cleanDomain;
+  }
+}
+
+function extractLeadingLineTitle(line: string, urlStartOffset: number): string {
+  const before = line
+    .slice(0, urlStartOffset)
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
+    .replace(/[*_`]+/g, '')
+    .replace(/[\s—–\-:|]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return before.length >= 3 ? before : '';
+}
+
 /**
  * Extracts an ordered list of sources from a Markdown response's Sources/References section
  * (preserving 1-based numbering for `[1]` / `[2]` footnote citations), then appends any
@@ -82,7 +126,10 @@ export function extractIndexedSources(
     seen.add(key);
     const domain = candidate.domain || extractHostname(url) || url;
     const rawTitle = (candidate.title || '').replace(/\s+/g, ' ').trim();
-    const title = rawTitle && !isNumericCitationLabel(rawTitle) ? rawTitle : domain;
+    const title =
+      rawTitle && !isNumericCitationLabel(rawTitle) && !isRawUrlLabel(rawTitle)
+        ? rawTitle
+        : domain;
     result.push({
       url,
       title,
@@ -95,15 +142,26 @@ export function extractIndexedSources(
   if (markdownText) {
     // Prefer explicit Sources / References section ordering first so `[1]` matches Source #1
     const sourcesSectionMatch = markdownText.match(
-      /(?:^|\n)#{1,4}\s+(?:Sources|References|Citations|Bibliography)\b[^\n]*\n([\s\S]*)$/i
+      /(?:^|\n)(?:#{1,4}[ \t]+|(?:\*\*|__))(?:Sources|References|Citations|Bibliography)(?:\*\*|__)?[ \t]*:?[^\n]*\r?\n([\s\S]*)$/i
     );
     if (sourcesSectionMatch) {
       const sectionLines = sourcesSectionMatch[1].split(/\r?\n/);
       for (const line of sectionLines) {
-        if (/^#{1,4}\s+/.test(line.trim())) break;
+        const trimmedLine = line.trim();
+        if (
+          /^#{1,4}\s+/.test(trimmedLine) ||
+          /^(?:\*\*|__)[^*_\n]+(?:\*\*|__)\s*:?$/.test(trimmedLine)
+        ) {
+          break;
+        }
         for (const tok of parseMarkdownImagesAndLinks(line)) {
           if (tok.kind === 'link') {
-            pushSource({ url: tok.url, title: tok.label, kind: 'link' });
+            let title = tok.label;
+            if (tok.isAutolink || isRawUrlLabel(tok.label)) {
+              const urlIdx = line.indexOf(tok.url);
+              title = urlIdx > 0 ? extractLeadingLineTitle(line, urlIdx) : '';
+            }
+            pushSource({ url: tok.url, title, kind: 'link' });
           }
         }
       }
@@ -113,7 +171,11 @@ export function extractIndexedSources(
     const stripped = markdownText.replace(/```[\s\S]*?```/g, ' ');
     for (const tok of parseMarkdownImagesAndLinks(stripped)) {
       if (tok.kind === 'link') {
-        pushSource({ url: tok.url, title: tok.label, kind: 'link' });
+        pushSource({
+          url: tok.url,
+          title: tok.isAutolink || isRawUrlLabel(tok.label) ? '' : tok.label,
+          kind: 'link',
+        });
       }
     }
   }
@@ -133,7 +195,8 @@ function makeCitationToken(
   sources?: readonly MessageSource[],
   explicitIndex?: number,
   gapLeft?: boolean,
-  variant: 'inline' | 'chip' = 'chip'
+  variant: 'inline' | 'chip' = 'chip',
+  customDisplayLabel?: string
 ): InlineCitationToken {
   const domain = extractHostname(url) || url;
   const matched = sources?.find(
@@ -141,16 +204,26 @@ function makeCitationToken(
   );
   const cleanLabel = rawLabel.replace(/^\[|\]$/g, '').trim();
   const hasDescriptiveRaw = Boolean(
-    cleanLabel && !isNumericCitationLabel(cleanLabel) && !isCitationDomainLabel(cleanLabel, domain)
+    cleanLabel &&
+      !isNumericCitationLabel(cleanLabel) &&
+      !isCitationDomainLabel(cleanLabel, domain) &&
+      !isRawUrlLabel(cleanLabel)
   );
   const matchedTitle =
-    matched?.title && !isNumericCitationLabel(matched.title) ? matched.title : '';
-  const title = hasDescriptiveRaw ? cleanLabel : matchedTitle || cleanLabel || domain;
+    matched?.title &&
+    !isNumericCitationLabel(matched.title) &&
+    !isRawUrlLabel(matched.title)
+      ? matched.title
+      : '';
+  const title = hasDescriptiveRaw
+    ? cleanLabel
+    : matchedTitle || (isRawUrlLabel(cleanLabel) ? domain : cleanLabel) || domain;
 
   const displayLabel =
-    variant === 'inline'
+    customDisplayLabel ||
+    (variant === 'inline'
       ? title
-      : formatConciseCitationLabel(matchedTitle || title, domain);
+      : formatConciseCitationLabel(matchedTitle || title, domain));
 
   return {
     kind: 'citation',
@@ -174,7 +247,8 @@ function isCitationDomainLabel(label: string, domain: string): boolean {
  * Splits plain text into safe inline segments where:
  * - `` `code` `` spans are isolated first (never parsed as links/citations)
  * - Parenthesized titled citations `([Title](url))` keep clean parentheses around `[icon] Title`
- * - Numeric markdown links `[[1]](url)` / `[1](url)` and domain links `[example.com](url)` become compact icon+title chips
+ * - Numeric markdown links `[[1]](url)` / `[1](url)`, domain links `[example.com](url)`,
+ *   and bare/autolink URLs (`https://...`, `<https://...>`) become compact icon+label chips
  * - Natural prose links `[DuckDB docs](url)` and images `![alt](url)` preserve their full label/image
  * - URLs are never exposed to emphasis tokenizers (`_` / `*`)
  */
@@ -231,6 +305,39 @@ export function extractLinksAndCitationsPreservingCode(
           segments.push(
             makeCitationToken(tok.url, tok.label, sources, undefined, gapLeft, 'chip')
           );
+        } else if (tok.isAutolink || isRawUrlLabel(tok.label)) {
+          const hasPreceding =
+            prevCtx.text.trim().length > 0 || segments.length > 0;
+          const hasTrailing = rawTokens
+            .slice(idx + 1)
+            .some((t) => t.kind !== 'text' || t.text.trim().length > 0);
+          const isStandalone = !hasPreceding && !hasTrailing;
+          const precededBySeparator = /(?:[—–|:]|\s-)\s*$/.test(prevCtx.text);
+          const matched = sources?.find(
+            (s) => normalizeSourceKey(s.url) === normalizeSourceKey(tok.url)
+          );
+          const matchedTitle =
+            matched?.title &&
+            !isNumericCitationLabel(matched.title) &&
+            !isRawUrlLabel(matched.title) &&
+            matched.title.toLowerCase() !== domain.toLowerCase()
+              ? matched.title
+              : '';
+          const bareLabel =
+            isStandalone && matchedTitle
+              ? formatConciseCitationLabel(matchedTitle, domain)
+              : formatBareUrlDisplayLabel(tok.url, domain, precededBySeparator);
+          segments.push(
+            makeCitationToken(
+              tok.url,
+              tok.label,
+              sources,
+              undefined,
+              gapLeft,
+              'chip',
+              bareLabel
+            )
+          );
         } else {
           segments.push({ kind: 'link', label: tok.label, url: tok.url });
         }
@@ -242,7 +349,12 @@ export function extractLinksAndCitationsPreservingCode(
       if (tok.text.trimEnd().endsWith('(') && idx + 2 < rawTokens.length) {
         const openIdx = tok.text.lastIndexOf('(');
         let scan = idx + 1;
-        const groupedLinks: Array<{ label: string; url: string; sepBefore?: string }> = [];
+        const groupedLinks: Array<{
+          label: string;
+          url: string;
+          isAutolink?: boolean;
+          sepBefore?: string;
+        }> = [];
         let validGroup = false;
 
         while (scan < rawTokens.length) {
@@ -251,6 +363,7 @@ export function extractLinksAndCitationsPreservingCode(
           groupedLinks.push({
             label: cur.label,
             url: cur.url,
+            isAutolink: cur.isAutolink,
             sepBefore:
               scan > idx + 1 && rawTokens[scan - 1]?.kind === 'text'
                 ? (rawTokens[scan - 1] as { kind: 'text'; text: string }).text
@@ -276,7 +389,10 @@ export function extractLinksAndCitationsPreservingCode(
             const allNumericOrDomain = groupedLinks.every((gl) => {
               const dom = extractHostname(gl.url);
               return (
-                /^\[?\d+\]?$/.test(gl.label.trim()) || isCitationDomainLabel(gl.label, dom)
+                /^\[?\d+\]?$/.test(gl.label.trim()) ||
+                isCitationDomainLabel(gl.label, dom) ||
+                Boolean(gl.isAutolink) ||
+                isRawUrlLabel(gl.label)
               );
             });
 
@@ -292,6 +408,8 @@ export function extractLinksAndCitationsPreservingCode(
                   gIdx === 0 ? prevCtx.text : '',
                   gIdx > 0 || prevCtx.isCitation
                 );
+                const dom = extractHostname(gl.url);
+                const isBare = Boolean(gl.isAutolink) || isRawUrlLabel(gl.label);
                 segments.push(
                   makeCitationToken(
                     gl.url,
@@ -299,7 +417,8 @@ export function extractLinksAndCitationsPreservingCode(
                     sources,
                     numMatch ? parseInt(numMatch[1], 10) : undefined,
                     gapLeft,
-                    'chip'
+                    'chip',
+                    isBare ? formatBareUrlDisplayLabel(gl.url, dom, true) : undefined
                   )
                 );
               });

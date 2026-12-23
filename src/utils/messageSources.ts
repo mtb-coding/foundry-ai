@@ -44,7 +44,10 @@ function addSource(
     .replace(/^(?:\*\*|__|[*`])+/, '')
     .replace(/(?:\*\*|__|[*`])+$/, '')
     .trim();
-  const cleanTitle = /^(?:\[\s*\d+\s*\]|\d+|\^\d+)$/.test(rawTitle) ? '' : rawTitle;
+  const cleanTitle =
+    /^(?:\[\s*\d+\s*\]|\d+|\^\d+)$/.test(rawTitle) || /^https?:\/\//i.test(rawTitle)
+      ? ''
+      : rawTitle;
   const cleanSnippet = (candidate.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 180);
 
   const existing = map.get(key);
