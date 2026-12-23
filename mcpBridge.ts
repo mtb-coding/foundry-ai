@@ -338,7 +338,8 @@ class StdioMcpConnection {
           capabilities: {},
           clientInfo: { name: 'foundry', version: '1.0.0' },
         },
-        15_000
+        // The first time, `npx` and `uvx` download the server before they start it.
+        60_000
       );
       this.sendNotification('notifications/initialized');
       this.initialized = true;
