@@ -8,7 +8,7 @@ export const FOUNDRY_RELEASES_URL = `https://github.com/${FOUNDRY_GITHUB_REPO}/r
 export const APP_VERSION: string =
   typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim()
     ? __APP_VERSION__.trim()
-    : '1.21.0';
+    : '1.22.0';
 
 export interface ParsedSemver {
   major: number;
