@@ -1530,49 +1530,26 @@ async function startServer() {
     const servers = Array.isArray(req.body?.servers)
       ? (req.body.servers as McpServerConfig[])
       : [];
-    const results: Array<{
-      serverId: string;
-      serverName: string;
-      ok: boolean;
-      tools: unknown[];
-      error?: string;
-    }> = [];
-    const allTools: unknown[] = [];
+    const results = await Promise.all(
+      servers
+        .slice(0, 12)
+        .filter((srv) => srv?.enabled)
+        .map(async (srv) => {
+          const identity = { serverId: String(srv.id || ''), serverName: String(srv.name || 'MCP') };
+          const validation = validateMcpServerConfig(srv);
+          if (!validation.ok) {
+            return { ...identity, ok: false, tools: [], error: validation.error };
+          }
+          try {
+            return { ...identity, ok: true, tools: await mcpManager.listToolsForServer(srv) };
+          } catch (err) {
+            const error = err instanceof Error ? err.message : 'Connection failed';
+            return { ...identity, ok: false, tools: [], error };
+          }
+        })
+    );
 
-    for (const srv of servers.slice(0, 12)) {
-      if (!srv || !srv.enabled) continue;
-      const validation = validateMcpServerConfig(srv);
-      if (!validation.ok) {
-        results.push({
-          serverId: String(srv.id || ''),
-          serverName: String(srv.name || 'MCP'),
-          ok: false,
-          tools: [],
-          error: validation.error,
-        });
-        continue;
-      }
-      try {
-        const tools = await mcpManager.listToolsForServer(srv);
-        results.push({
-          serverId: srv.id,
-          serverName: srv.name,
-          ok: true,
-          tools,
-        });
-        allTools.push(...tools);
-      } catch (err) {
-        results.push({
-          serverId: srv.id,
-          serverName: srv.name,
-          ok: false,
-          tools: [],
-          error: err instanceof Error ? err.message : 'Connection failed',
-        });
-      }
-    }
-
-    res.json({ ok: true, tools: allTools, results });
+    res.json({ ok: true, tools: results.flatMap((result) => result.tools), results });
   });
 
   app.post('/api/mcp/call', requireFoundryToken, async (req, res) => {

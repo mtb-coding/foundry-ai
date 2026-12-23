@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
+import { killChildTree } from './terminalManager';
+import { resolveProgramSpawn } from './windowsCommand';
 import { buildSafeSubprocessEnv } from './localSecurity';
 
 export interface McpServerConfig {
@@ -203,8 +205,14 @@ class StdioMcpConnection {
       ...buildSafeSubprocessEnv(),
       ...(this.config.env || {}),
     };
-    const child = spawn(String(this.config.command).trim(), this.config.args || [], {
+    const program = resolveProgramSpawn(
+      String(this.config.command).trim(),
+      this.config.args || [],
+      safeEnv
+    );
+    const child = spawn(program.executable, program.args, {
       shell: false,
+      windowsVerbatimArguments: program.windowsVerbatimArguments,
       env: safeEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -330,7 +338,8 @@ class StdioMcpConnection {
           capabilities: {},
           clientInfo: { name: 'foundry', version: '1.0.0' },
         },
-        15_000
+        // The first time, `npx` and `uvx` download the server before they start it.
+        60_000
       );
       this.sendNotification('notifications/initialized');
       this.initialized = true;
@@ -344,11 +353,8 @@ class StdioMcpConnection {
   close(): void {
     this.rejectAll(new Error('MCP connection closed'));
     if (this.child && !this.child.killed) {
-      try {
-        this.child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      // `npx` starts the server as a child process, which would otherwise keep running on Windows.
+      killChildTree(this.child, 'SIGTERM');
     }
     this.child = null;
     this.initialized = false;

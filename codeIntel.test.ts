@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   buildRepoSymbolMap,
   extractFileSymbols,
@@ -139,6 +142,73 @@ test('a TypeScript check that cannot run or finish is not reported as clean', as
   assert.equal(result.warningCount, 1);
   assert.match(result.diagnostics[0].message, /did not finish: error TS5083/);
 
-  const stopped = await runTscNoEmit(process.cwd(), 1);
+  const stopped = await runTscNoEmit(process.cwd(), { timeoutMs: 1 });
   assert.match(stopped.failure ?? '', /stopped after/);
+});
+
+function writeProject(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-project-'));
+  for (const [file, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), content);
+  }
+  return dir;
+}
+
+const VITE_PROJECT = {
+  'tsconfig.json': '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" }] }',
+  'tsconfig.app.json': `{
+    "compilerOptions": {
+      "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+      "incremental": true, "types": ["vite/client"], "skipLibCheck": true,
+      /* Bundler mode */
+      "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "jsx": "react-jsx", "strict": true,
+    },
+    "include": ["src"]
+  }`,
+  'tsconfig.node.json': '{ "compilerOptions": { "noEmit": true, "strict": true }, "include": ["vite.config.ts"] }',
+  'src/App.tsx': "import { useState } from 'react';\nexport const n: number = 'x';\nexport const App = () => <p>{useState(n)}</p>;",
+  'vite.config.ts': "export const port: string = 5173;",
+};
+
+test('a Vite project, whose tsconfig only lists references, is checked', async () => {
+  const result = await runWorkspaceDiagnostics(VITE_PROJECT);
+  assert.deepEqual(result.diagnostics.map((d) => `${d.path}:${d.line} ${d.code}`), [
+    'src/App.tsx:2 TS2322',
+    'vite.config.ts:1 TS2322',
+  ]);
+});
+
+test('checking a linked folder reads all its projects and writes nothing into it', async () => {
+  const composite = (references = '') =>
+    `{ "compilerOptions": { "composite": true, "strict": true, "outDir": "dist" }, "include": ["*.ts"]${references} }`;
+  const dir = writeProject({
+    'tsconfig.json': '{ "files": [], "references": [{ "path": "./packages" }] }',
+    'packages/tsconfig.json': '{ "files": [], "references": [{ "path": "./core" }, { "path": "./web" }, { "path": ".." }] }',
+    'packages/core/tsconfig.json': composite(),
+    'packages/core/index.ts': "export const c: number = 'x';",
+    'packages/web/tsconfig.json': composite(', "references": [{ "path": "../core" }]'),
+    'packages/web/index.ts': "import { c } from '../core/index';\nexport const s: string = 1;\nconsole.log(c);",
+  });
+  const list = () => fs.readdirSync(dir, { recursive: true }).map(String).sort();
+  try {
+    const before = list();
+    const result = await runTscNoEmit(dir);
+    assert.deepEqual(result.diagnostics.map((d) => `${d.path}:${d.line} ${d.code}`), [
+      'packages/core/index.ts:1 TS2322',
+      'packages/web/index.ts:2 TS2322',
+    ]);
+    assert.match(result.failure ?? '', /not built/);
+    assert.deepEqual(list(), before);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a reference to a project that does not exist is reported', async () => {
+  const result = await runWorkspaceDiagnostics({
+    'tsconfig.json': '{ "files": [], "references": [{ "path": "./missing" }] }',
+    'a.ts': 'export {};',
+  });
+  assert.match(result.diagnostics[0]?.message ?? '', /did not finish: error TS5058/);
 });

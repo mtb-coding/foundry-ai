@@ -675,3 +675,14 @@ test('auto-verify falls back cleanly when python3 is missing (Windows) and flush
   assert.equal(vStepArt?.status, 'completed');
 });
 
+
+test('comments are accepted in tsconfig and VS Code settings, but not in other JSON', () => {
+  const content = '{ /* Bundler mode */ "a": 1, }';
+  const check = (path: string) =>
+    verifyWorkspaceStatic({ [path]: { path, content, language: 'json', createdBy: 'user', updatedAt: 1 } }).exitCode;
+  assert.equal(check('tsconfig.app.json'), 0);
+  assert.equal(check('packages/web/jsconfig.json'), 0);
+  assert.equal(check('.vscode/settings.json'), 0);
+  assert.notEqual(check('package.json'), 0);
+  assert.notEqual(check('src/my-tsconfig-notes/data.json'), 0);
+});

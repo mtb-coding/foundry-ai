@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { transform } from 'esbuild';
 import { buildSafeSubprocessEnv } from './localSecurity';
+import { allowsJsonComments } from './src/utils/jsonComments';
 import { killChildTree } from './terminalManager';
 import { resolveSafeWritePath } from './workspacePaths';
 
@@ -534,16 +535,19 @@ function findTsc(): { bin: string; args: string[] } | null {
   }
 }
 
-interface TscRun {
-  diagnostics: CodeDiagnostic[];
-  /** Why the check didn't run or finish. Without it, no diagnostics means no errors. */
-  failure?: string;
+interface TscOutput {
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+  spawnError?: string;
 }
 
-export async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<TscRun> {
-  const tsc = findTsc();
-  if (!tsc) return { diagnostics: [], failure: 'TypeScript is not installed with Foundry.' };
-
+function runTsc(
+  tsc: { bin: string; args: string[] },
+  cwd: string,
+  args: string[],
+  timeoutMs: number
+): Promise<TscOutput> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -555,19 +559,10 @@ export async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<Tsc
       settled = true;
       clearTimeout(timer);
       clearTimeout(killTimer);
-      const output = `${stdout}\n${stderr}`;
-      const diagnostics = parseTscDiagnosticsOutput(output, cwd);
-      let failure = spawnError;
-      if (timedOut) {
-        failure = `It was stopped after ${timeoutMs / 1000} seconds, so errors may be missing.`;
-      } else if (!failure && code !== 0 && diagnostics.length === 0) {
-        const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        failure = lines.find((line) => /error/i.test(line)) ?? lines[0] ?? `tsc exited with code ${code}.`;
-      }
-      resolve({ diagnostics, failure });
+      resolve({ code, output: `${stdout}\n${stderr}`, timedOut, spawnError });
     };
 
-    const child = spawn(tsc.bin, [...tsc.args, '--noEmit', '--pretty', 'false'], {
+    const child = spawn(tsc.bin, [...tsc.args, ...args, '--pretty', 'false'], {
       cwd,
       env: buildSafeSubprocessEnv(),
       shell: false,
@@ -594,6 +589,86 @@ export async function runTscNoEmit(cwd: string, timeoutMs = 12_000): Promise<Tsc
 }
 
 /**
+ * The configs to check. One that only lists `references`, as in Vite's templates, checks nothing
+ * itself. `tsc -b` would check its projects, but it also writes build files into them.
+ */
+async function listProjectConfigs(
+  cwd: string,
+  config: string,
+  showConfig: (config: string) => Promise<TscOutput>,
+  seen = new Set<string>()
+): Promise<string[]> {
+  if (seen.has(config)) return [];
+  seen.add(config);
+  let resolved: { files?: string[]; references?: Array<{ path: string }> };
+  try {
+    if (!fs.readFileSync(path.join(cwd, config), 'utf-8').includes('"references"')) return [config];
+    resolved = JSON.parse((await showConfig(config)).output);
+  } catch {
+    return [config];
+  }
+  if (resolved.files?.length || !resolved.references?.length) return [config];
+  const configs: string[] = [];
+  for (const reference of resolved.references) {
+    const target = path.join(path.dirname(config), reference.path);
+    const isFile = target.endsWith('.json');
+    configs.push(
+      ...(await listProjectConfigs(cwd, isFile ? target : path.join(target, 'tsconfig.json'), showConfig, seen))
+    );
+  }
+  return configs;
+}
+
+interface TscRun {
+  diagnostics: CodeDiagnostic[];
+  /** Why the check didn't run or finish. Without it, no diagnostics means no errors. */
+  failure?: string;
+}
+
+/** Type checks a folder without writing to it. `isCopy` means its packages aren't installed. */
+export async function runTscNoEmit(
+  cwd: string,
+  { timeoutMs = 12_000, isCopy = false }: { timeoutMs?: number; isCopy?: boolean } = {}
+): Promise<TscRun> {
+  const tsc = findTsc();
+  if (!tsc) return { diagnostics: [], failure: 'TypeScript is not installed with Foundry.' };
+
+  const deadline = Date.now() + timeoutMs;
+  const run = (args: string[]) => runTsc(tsc, cwd, args, Math.max(1, deadline - Date.now()));
+  const flags = ['--noEmit', '--composite', 'false', '--incremental', 'false'];
+  // A missing package in `types` would stop the whole check.
+  if (isCopy) flags.push('--types', '');
+
+  const found = new Map<string, CodeDiagnostic>();
+  let failure: string | undefined;
+  const configs = await listProjectConfigs(cwd, 'tsconfig.json', (config) =>
+    run(['-p', config, '--showConfig'])
+  );
+  for (const config of configs) {
+    const result = await run(['-p', config, ...flags]);
+    const diagnostics = parseTscDiagnosticsOutput(result.output, cwd);
+    for (const d of diagnostics) found.set(`${d.path}:${d.line}:${d.column}:${d.code}`, d);
+    if (result.timedOut) {
+      failure = `It was stopped after ${timeoutMs / 1000} seconds, so errors may be missing.`;
+      break;
+    }
+    if (result.spawnError) {
+      failure = result.spawnError;
+    } else if (result.code !== 0 && diagnostics.length === 0) {
+      const lines = result.output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      failure = lines.find((line) => /error/i.test(line)) ?? lines[0] ?? `tsc exited with code ${result.code}.`;
+    }
+  }
+
+  const all = [...found.values()];
+  const diagnostics = all.filter((d) => d.code !== 'TS6305');
+  if (diagnostics.length < all.length) {
+    failure ??= 'Some referenced projects are not built. Run "tsc -b" to check everything.';
+  }
+  return { diagnostics: isCopy ? withoutMissingPackageErrors(diagnostics) : diagnostics, failure };
+}
+
+/**
  * Runs instant syntax/parse diagnostics across workspace files using esbuild + JSON parser,
  * and optionally runs native TypeScript typechecking (`tsc --noEmit`) for real compiler errors.
  */
@@ -616,6 +691,7 @@ export async function runWorkspaceDiagnostics(
   for (const [filePath, content] of syntaxTargets.slice(0, 120)) {
     const ext = getExt(filePath);
     if (ext === '.json') {
+      if (allowsJsonComments(filePath)) continue;
       try {
         JSON.parse(content);
       } catch (err) {
@@ -716,8 +792,7 @@ export async function runWorkspaceDiagnostics(
 
       if (tscDir) {
         engines.push('tsc');
-        const tscRun = await runTscNoEmit(tscDir);
-        const tscDiags = tempDir ? withoutMissingPackageErrors(tscRun.diagnostics) : tscRun.diagnostics;
+        const tscRun = await runTscNoEmit(tscDir, { isCopy: Boolean(tempDir) });
         if (tscRun.failure) {
           diagnostics.push({
             path: 'tsconfig.json',
@@ -730,7 +805,7 @@ export async function runWorkspaceDiagnostics(
         }
         // Avoid duplicating syntax errors already reported on the exact same line by esbuild
         const existingKeys = new Set(diagnostics.map((d) => `${d.path}:${d.line}`));
-        for (const d of tscDiags) {
+        for (const d of tscRun.diagnostics) {
           if (!existingKeys.has(`${d.path}:${d.line}`)) {
             diagnostics.push(d);
           }

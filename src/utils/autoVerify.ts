@@ -1,6 +1,7 @@
 import { transform } from 'sucrase';
 import type { AgentToolStep, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { isPythonLanguage } from './harnessParser';
+import { allowsJsonComments } from './jsonComments';
 import { normalizeFilePath } from './workspaceTree';
 
 export const AUTO_VERIFY_PRESETS = [
@@ -321,6 +322,7 @@ export function verifyWorkspaceStatic(
     checkedCount += 1;
 
     if (path.toLowerCase().endsWith('.json')) {
+      if (allowsJsonComments(path)) continue;
       try {
         JSON.parse(file.content);
       } catch (err) {
