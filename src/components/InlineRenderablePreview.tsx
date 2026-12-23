@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Sun, Moon } from 'lucide-react';
-import mermaid from 'mermaid';
+import { renderMermaidSafe } from '../utils/mermaidRenderer';
 import {
   looksLikeCompleteSvg,
   normalizeSvgMarkup,
   parseCsvRows,
-  sanitizeMermaidSvg,
   svgToDataUrl,
   type RenderableKind,
 } from '../utils/renderableTypes';
@@ -30,27 +29,21 @@ const MermaidInline: React.FC<{
     if (!code.trim()) return;
     let cancelled = false;
     const render = async () => {
-      try {
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'strict',
-          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-        });
-        const id = `foundry-inline-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const res = await mermaid.render(id, code.trim());
-        if (!cancelled) {
-          setSvg(sanitizeMermaidSvg(res.svg));
-          setError(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setSvg(null);
-          setError(err instanceof Error ? err.message : 'Invalid Mermaid diagram');
-        }
+      const outcome = await renderMermaidSafe({
+        code,
+        theme,
+        idPrefix: 'foundry-inline-mmd',
+      });
+      if (cancelled) return;
+      if (outcome.ok) {
+        setSvg(outcome.svg);
+        setError(null);
+      } else {
+        setSvg(null);
+        setError(outcome.error);
       }
     };
-    render();
+    void render();
     return () => {
       cancelled = true;
     };
@@ -74,8 +67,8 @@ const MermaidInline: React.FC<{
 
   return (
     <div
-      className={`w-full overflow-auto flex items-center justify-center p-4 bg-white dark:bg-[#0E0E11] [&_svg]:max-w-full [&_svg]:h-auto ${
-        compact ? 'max-h-72' : 'h-full'
+      className={`w-full overflow-auto flex items-start justify-center p-4 bg-white dark:bg-[#0E0E11] [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:mx-auto ${
+        compact ? 'max-h-80' : 'h-full'
       }`}
       dangerouslySetInnerHTML={{ __html: svg }}
     />

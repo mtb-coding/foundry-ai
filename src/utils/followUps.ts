@@ -1,5 +1,8 @@
 export const FOLLOW_UPS_SYSTEM_PROMPT =
-  'You suggest 3 short, high-value next prompts a user would naturally ask next. Reply ONLY with a JSON array of 3 concise strings (each 4 to 10 words). No markdown fences, no commentary.';
+  'You suggest 3 short, high-value, context-relevant next prompts a user would naturally ask next. Match the exact topic and tone of the conversation—do not suggest coding, tests, or workspace tasks unless the conversation is about code. Reply ONLY with a JSON array of 3 concise strings (each 4 to 10 words). No markdown fences, no commentary.';
+
+export const FOLLOW_UPS_INLINE_PROMPT =
+  'Do not call any tools. Ignore any default coding or workspace persona unless the conversation itself is about code. Suggest 3 short, high-value, context-relevant next prompts the user would naturally ask next, matching the topic and tone of the last turn. Reply ONLY with a JSON array of 3 concise strings (each 4 to 10 words). No markdown fences, no commentary.';
 
 function summarizeReplyForFollowUps(raw: string): string {
   return raw
@@ -28,18 +31,121 @@ export function buildFollowUpPrompt(userPrompt: string, assistantReply: string):
     .join('\n\n');
 }
 
+function stripUnmatchedTrailingBracket(text: string): string {
+  let out = text;
+  while (out.endsWith(']')) {
+    if (out.endsWith('\\]')) break;
+    const opens = (out.match(/\[/g) || []).length;
+    const closes = (out.match(/\]/g) || []).length;
+    if (closes > opens) {
+      out = out.slice(0, -1).trimEnd();
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
 function cleanSuggestion(raw: string): string {
-  return raw
-    .replace(/^[-*•\d.)\]]+\s*/, '')
-    .replace(/^\[\s*/, '')
-    .replace(/\s*,?\s*\]?$/, '')
-    .replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, '')
-    .replace(/\\"/g, '"')
-    .replace(/\\'/g, "'")
-    .replace(/[*_`]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 96);
+  let out = raw.trim();
+  // Strip list bullet or numbered prefixes only when followed by whitespace
+  // so leading Markdown emphasis like **Bold** or *italic* is preserved.
+  out = out.replace(/^(?:[-*•+]|\d+[.)\]])\s+/, '');
+  // Strip stray leading JSON array bracket (e.g. from truncated array fallback)
+  out = out.replace(/^\[\s*(?=["'“”‘’])/, '');
+  // Strip stray trailing comma from line-by-line JSON fallback
+  out = out.replace(/,\s*$/, '');
+  out = stripUnmatchedTrailingBracket(out);
+  // Strip wrapping quote pairs (but NOT backticks, which may belong to inline code spans)
+  out = out.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '');
+  out = out.replace(/\\"/g, '"').replace(/\\'/g, "'");
+  out = out.replace(/\s+/g, ' ').trim();
+  return out.slice(0, 160);
+}
+
+/**
+ * Repairs unescaped LaTeX backslashes inside JSON string literals (e.g. `\alpha`, `\frac`,
+ * `\theta`, `\(`) while keeping valid JSON escapes (`\\`, `\"`, `\n`, `\uXXXX`) intact.
+ */
+export function repairJsonLatexBackslashes(jsonText: string): string {
+  let out = '';
+  let inString = false;
+  let inMath = false;
+
+  for (let i = 0; i < jsonText.length; i += 1) {
+    const ch = jsonText[i];
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+        inMath = false;
+      }
+      out += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = false;
+      inMath = false;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '$') {
+      inMath = !inMath;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < jsonText.length) {
+      const next = jsonText[i + 1];
+      // Already escaped backslash or quote or unicode escape: preserve as-is
+      if (next === '\\' || next === '"' || next === '/' || next === 'u') {
+        out += ch + next;
+        i += 1;
+        continue;
+      }
+
+      const afterNext = jsonText[i + 2] || '';
+      const isAlphaAfter = /[a-zA-Z]/.test(afterNext);
+
+      // `\f` (formfeed) and `\b` (backspace) followed by letters are almost always LaTeX
+      // (`\frac`, `\forall`, `\beta`, `\binom`, `\bar`) rather than control characters.
+      if ((next === 'f' || next === 'b') && isAlphaAfter) {
+        out += '\\\\' + next;
+        i += 1;
+        continue;
+      }
+
+      // Inside `$...$` math, `\t`, `\r`, `\n` followed by letters are LaTeX commands
+      // (`\theta`, `\text`, `\tan`, `\rho`, `\rightarrow`, `\nabla`, `\nu`).
+      if (inMath && (next === 't' || next === 'r' || next === 'n') && isAlphaAfter) {
+        out += '\\\\' + next;
+        i += 1;
+        continue;
+      }
+
+      // Valid JSON control escapes outside math (`\n`, `\r`, `\t`, `\b`, `\f`)
+      if (next === 'n' || next === 'r' || next === 't' || next === 'b' || next === 'f') {
+        out += ch + next;
+        i += 1;
+        continue;
+      }
+
+      // Track `\(` / `\[` / `\)` / `\]` math delimiters and escape the invalid JSON backslash
+      if (next === '(' || next === '[') {
+        inMath = true;
+      } else if (next === ')' || next === ']') {
+        inMath = false;
+      }
+      out += '\\\\' + next;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
 }
 
 function extractStringsFromParsedJson(parsed: unknown): string[] {
@@ -77,14 +183,14 @@ function extractQuotedArrayItems(text: string): string[] {
   const dqRegex = /"((?:[^"\\]|\\.)+)"/g;
   let m: RegExpExecArray | null;
   while ((m = dqRegex.exec(normalized)) !== null) {
-    doubleQuoted.push(m[1]);
+    doubleQuoted.push(m[1].replace(/\\\\/g, '\\'));
   }
   if (doubleQuoted.length > 0) return doubleQuoted;
 
   const singleQuoted: string[] = [];
   const sqRegex = /'((?:[^'\\]|\\.)+)'/g;
   while ((m = sqRegex.exec(normalized)) !== null) {
-    singleQuoted.push(m[1]);
+    singleQuoted.push(m[1].replace(/\\\\/g, '\\'));
   }
   return singleQuoted;
 }
@@ -112,9 +218,11 @@ export function parseFollowUpSuggestions(raw: string, maxItems = 3): string[] {
   ].filter((t): t is string => Boolean(t));
 
   for (const target of jsonTargets) {
-    const repaired = target
-      .replace(/[“”]/g, '"')
-      .replace(/,\s*([}\]])/g, '$1');
+    const repaired = repairJsonLatexBackslashes(
+      target
+        .replace(/[“”]/g, '"')
+        .replace(/,\s*([}\]])/g, '$1')
+    );
     try {
       const parsed = JSON.parse(repaired) as unknown;
       const extracted = extractStringsFromParsedJson(parsed);
@@ -230,7 +338,13 @@ export function buildFallbackFollowUps(params: {
     ];
   }
 
-  if (hasFiles || /function|class|python|typescript|bug|refactor|test/.test(combined)) {
+  const looksLikeCodeTurn =
+    /```|<foundry_(?:file|patch)\b|\b(?:python|typescript|javascript|rust|golang|sql|css|html|regex|refactor|unit test|stack trace|compile|debugger|endpoint|pull request|commit|git diff)\b|\b(?:function|class|bug|code)\b/i.test(
+      combined
+    ) ||
+    (Boolean(hasFiles) && /\b(?:file|files|repo|workspace|project|module|component|test|script)\b/i.test(combined));
+
+  if (looksLikeCodeTurn) {
     return [
       'Write unit tests covering edge cases',
       'Review this for performance or security issues',
@@ -239,8 +353,8 @@ export function buildFallbackFollowUps(params: {
   }
 
   return [
-    'Give me a concrete step-by-step example',
-    'What are the main trade-offs and edge cases?',
-    'Summarize this as a quick checklist',
+    'Go deeper on the most important point',
+    'Give me a concrete real-world example',
+    'Summarize the key takeaways briefly',
   ];
 }

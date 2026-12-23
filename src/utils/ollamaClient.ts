@@ -40,6 +40,7 @@ import {
 import {
   buildFallbackFollowUps,
   buildFollowUpPrompt,
+  FOLLOW_UPS_INLINE_PROMPT,
   FOLLOW_UPS_SYSTEM_PROMPT,
   parseFollowUpSuggestions,
 } from './followUps';
@@ -1582,8 +1583,7 @@ export async function generateFollowUpsWithOllama(params: {
           ...cachePrefix.wireMessages,
           {
             role: 'user',
-            content:
-              'Do not call any tools. Suggest 3 short, high-value next prompts the user would naturally ask next. Reply ONLY with a JSON array of 3 concise strings (each 4 to 10 words). No markdown fences, no commentary.',
+            content: FOLLOW_UPS_INLINE_PROMPT,
           },
         ]
       : [

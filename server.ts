@@ -43,6 +43,7 @@ import {
   tokensMatch,
 } from './localSecurity';
 import { createVoiceRouter } from './serverVoiceRoutes';
+import { createReleasesRouter } from './serverReleasesRoute';
 import {
   deleteWorkspaceFile,
   isSensitiveSystemDirectory,
@@ -99,6 +100,21 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function readFoundryAppVersion(): string {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { version?: string };
+    if (typeof parsed.version === 'string' && parsed.version.trim() && parsed.version.trim() !== '0.0.0') {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fallback below
+  }
+  return '1.20.2';
+}
+
+const FOUNDRY_APP_VERSION = readFoundryAppVersion();
 
 export function clampCommandTimeoutMs(timeoutSec?: number): number {
   const num = Number(timeoutSec);
@@ -1845,6 +1861,15 @@ async function startServer() {
     createVoiceRouter({
       requireFoundryToken,
       fetchWithBoundedTimeout,
+    })
+  );
+
+  // App Version & GitHub Releases Check (mtb-coding/foundry-ai)
+  app.use(
+    createReleasesRouter({
+      requireFoundryToken,
+      fetchWithBoundedTimeout,
+      currentVersion: FOUNDRY_APP_VERSION,
     })
   );
 

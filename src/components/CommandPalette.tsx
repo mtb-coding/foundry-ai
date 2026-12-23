@@ -8,6 +8,7 @@ import {
   Compass,
   Cpu,
   FileCode2,
+  History,
   Layers,
   MessageSquare,
   Moon,
@@ -68,6 +69,9 @@ interface CommandPaletteProps {
   onOpenCodeIntel?: () => void;
   onOpenBrowserInspector?: () => void;
   onImportMemory?: () => void;
+  onOpenChangelog?: () => void;
+  appVersion?: string;
+  updateAvailable?: boolean;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -105,6 +109,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenCodeIntel,
   onOpenBrowserInspector,
   onImportMemory,
+  onOpenChangelog,
+  appVersion,
+  updateAvailable = false,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -298,6 +305,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: 'Theme',
         onSelect: onToggleTheme,
       },
+      ...(onOpenChangelog
+        ? [
+            {
+              id: 'act-changelog',
+              category: 'Actions' as const,
+              label: 'Version & Changelog',
+              hint: updateAvailable
+                ? 'Update available'
+                : appVersion
+                ? `${appVersion} · Releases`
+                : 'Releases & updates',
+              onSelect: onOpenChangelog,
+            },
+          ]
+        : []),
     ];
 
     for (const m of models) {
@@ -370,6 +392,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenBrowserInspector,
     onOpenSettings,
     onToggleTheme,
+    onOpenChangelog,
+    appVersion,
+    updateAvailable,
     onSelectModel,
     onOpenArtifact,
     onOpenFile,
@@ -410,6 +435,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (item.id === 'act-skills') return <BookMarked className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;
     if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-changelog') return <History className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-theme') {
       return theme === 'dark' ? (
         <Sun className="w-3.5 h-3.5 text-amber-400" />

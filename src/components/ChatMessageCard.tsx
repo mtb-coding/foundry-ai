@@ -71,6 +71,7 @@ import {
   type RegenerateModifierId,
 } from '../utils/regenerateModifiers';
 import { normalizeFollowUpList } from '../utils/followUps';
+import { InlineMarkdownText } from './InlineMarkdownText';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import { DeepResearchPanel } from './DeepResearchPanel';
@@ -1911,9 +1912,9 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = React.memo(({
                     type="button"
                     data-testid="suggested-followup-btn"
                     onClick={() => onSelectFollowUp(suggestion)}
-                    className="text-left px-3.5 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.16] text-[13px] text-zinc-700 dark:text-zinc-200 transition-all"
+                    className="text-left px-3.5 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.16] text-[13px] leading-snug text-zinc-700 dark:text-zinc-200 transition-all"
                   >
-                    {suggestion}
+                    <InlineMarkdownText text={suggestion} />
                   </button>
                 ))}
               </div>

@@ -29,13 +29,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import mermaid from 'mermaid';
+import { renderMermaidSafe } from '../utils/mermaidRenderer';
 import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
 import { buildSideBySideDiff } from '../utils/workspaceCheckpoints';
 import { summarizeVersionDiff } from '../utils/artifactVersions';
 import { getExtensionForArtifact } from '../utils/harnessParser';
-import { normalizeSvgMarkup, sanitizeMermaidSvg } from '../utils/renderableTypes';
+import { normalizeSvgMarkup } from '../utils/renderableTypes';
 import {
   buildPrintableHtmlDocument,
   downloadDocxDocument,
@@ -123,31 +123,24 @@ const MermaidDiagramView: React.FC<{
 
     let cancelled = false;
     const renderDiagram = async () => {
-      try {
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'strict',
-          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-        });
-        const renderId = `foundry-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const result = await mermaid.render(renderId, code.trim());
-        const safeSvg = sanitizeMermaidSvg(result.svg);
-        if (!cancelled) {
-          setSvg(safeSvg);
-          setError(null);
-          onSvgReady?.(safeSvg);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setSvg(null);
-          setError(err instanceof Error ? err.message : 'Failed to parse Mermaid syntax');
-          onSvgReady?.(null);
-        }
+      const outcome = await renderMermaidSafe({
+        code,
+        theme,
+        idPrefix: 'foundry-mmd',
+      });
+      if (cancelled) return;
+      if (outcome.ok) {
+        setSvg(outcome.svg);
+        setError(null);
+        onSvgReady?.(outcome.svg);
+      } else {
+        setSvg(null);
+        setError(outcome.error);
+        onSvgReady?.(null);
       }
     };
 
-    renderDiagram();
+    void renderDiagram();
     return () => {
       cancelled = true;
     };

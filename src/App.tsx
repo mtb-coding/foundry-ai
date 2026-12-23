@@ -21,6 +21,7 @@ import {
   FolderKanban,
   GitBranch,
   HardDriveDownload,
+  History,
   Layers,
   ListTree,
   Loader2,
@@ -270,7 +271,15 @@ import { SkillsModal } from './components/SkillsModal';
 import { RoutinesView } from './components/RoutinesView';
 import { DiffViewerModal } from './components/DiffViewerModal';
 import { BackupModal } from './components/BackupModal';
+import { ChangelogModal } from './components/ChangelogModal';
 import { ProjectModal } from './components/ProjectModal';
+import {
+  APP_VERSION,
+  createInitialReleasesState,
+  fetchAppReleases,
+  formatVersionTag,
+  type AppReleasesState,
+} from './utils/appVersion';
 import { TerminalPanel } from './components/TerminalPanel';
 import { GitPanel } from './components/GitPanel';
 import { CodeIntelPanel, type CodeIntelSubTab } from './components/CodeIntelPanel';
@@ -667,6 +676,43 @@ export default function App() {
   const [memoryInitialTab, setMemoryInitialTab] = useState<'saved' | 'import'>('saved');
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [releasesState, setReleasesState] = useState<AppReleasesState>(() =>
+    createInitialReleasesState(APP_VERSION)
+  );
+  const releasesAbortRef = useRef<AbortController | null>(null);
+
+  const refreshAppReleases = useCallback(async (force = false) => {
+    releasesAbortRef.current?.abort();
+    const controller = new AbortController();
+    releasesAbortRef.current = controller;
+    setReleasesState((prev) => ({ ...prev, loading: true }));
+    try {
+      const result = await fetchAppReleases({ force, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setReleasesState((prev) => ({
+        ...result,
+        // Keep previously loaded releases visible if a manual refresh fails offline
+        releases: result.releases.length > 0 ? result.releases : prev.releases,
+        latestVersion: result.latestVersion ?? prev.latestVersion,
+        latestReleaseUrl:
+          result.releases.length > 0 ? result.latestReleaseUrl : prev.latestReleaseUrl,
+        updateAvailable:
+          result.releases.length > 0 ? result.updateAvailable : prev.updateAvailable,
+        loading: false,
+      }));
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setReleasesState((prev) => ({ ...prev, loading: false }));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAppReleases(false);
+    return () => {
+      releasesAbortRef.current?.abort();
+    };
+  }, [refreshAppReleases]);
   const [diffModalMessageId, setDiffModalMessageId] = useState<string | null>(null);
   const [sessionSearchQuery, setSessionSearchQuery] = useState('');
   const [historySearchHits, setHistorySearchHits] = useState<HistorySearchHit[]>([]);
@@ -6725,6 +6771,43 @@ export default function App() {
                 {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               </button>
             </div>
+
+            <button
+              type="button"
+              data-testid="sidebar-version-btn"
+              onClick={() => setChangelogOpen(true)}
+              aria-label={
+                releasesState.updateAvailable && releasesState.latestVersion
+                  ? `Foundry ${formatVersionTag(releasesState.currentVersion)} — Update available: ${formatVersionTag(releasesState.latestVersion)}`
+                  : `Foundry ${formatVersionTag(releasesState.currentVersion)} — Open changelog and releases`
+              }
+              title={
+                releasesState.updateAvailable && releasesState.latestVersion
+                  ? `Update available (${formatVersionTag(releasesState.latestVersion)}) · Click for changelog`
+                  : `Foundry ${formatVersionTag(releasesState.currentVersion)} · View mtb-coding/foundry-ai releases`
+              }
+              className="group w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <History className="w-3 h-3 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-600 dark:group-hover:text-zinc-300 shrink-0 transition-colors" />
+                <span className="font-mono tabular-nums truncate">
+                  {formatVersionTag(releasesState.currentVersion)}
+                </span>
+              </span>
+              {releasesState.updateAvailable && releasesState.latestVersion ? (
+                <span
+                  data-testid="sidebar-update-badge"
+                  className="inline-flex items-center gap-1 font-medium text-amber-600 dark:text-amber-400 shrink-0 tabular-nums"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                  <span>{formatVersionTag(releasesState.latestVersion)}</span>
+                </span>
+              ) : (
+                <span className="text-[10.5px] text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-600 dark:group-hover:text-zinc-300 shrink-0 transition-colors">
+                  Changelog
+                </span>
+              )}
+            </button>
           </div>
         </aside>
       )}
@@ -7194,6 +7277,7 @@ export default function App() {
               memoryOpen ||
               skillsOpen ||
               backupOpen ||
+              changelogOpen ||
               projectModalState.open ||
               Boolean(activeDiffModalMessage) ||
               Boolean(pendingRoutingChoice) ||
@@ -8314,6 +8398,9 @@ export default function App() {
           if (layoutMode === 'chat') setLayoutMode('split');
           setMobileTab('studio');
         }}
+        onOpenChangelog={() => setChangelogOpen(true)}
+        appVersion={formatVersionTag(releasesState.currentVersion)}
+        updateAvailable={releasesState.updateAvailable}
       />
 
       <DiffViewerModal
@@ -8344,6 +8431,14 @@ export default function App() {
         onClose={() => setBackupOpen(false)}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
+      />
+
+      <ChangelogModal
+        open={changelogOpen}
+        onClose={() => setChangelogOpen(false)}
+        releasesState={releasesState}
+        onRefresh={() => void refreshAppReleases(true)}
+        theme={theme}
       />
 
       <ProjectModal
