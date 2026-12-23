@@ -46,7 +46,8 @@ export async function deleteDiskFile(
       headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
       body: JSON.stringify({ directory, path }),
     });
-    return await res.json();
+    const result = (await res.json()) as { ok: boolean; error?: string };
+    return res.status === 404 && result.error === 'File not found.' ? { ok: true } : result;
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Delete failed' };
   }

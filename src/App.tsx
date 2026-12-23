@@ -124,6 +124,8 @@ import { discoverMcpTools } from './utils/mcpClient';
 import {
   fetchServerRoutinesState,
   hydratePersistenceState,
+  markSessionsSaved,
+  onSessionSaveProblem,
   PERSISTENCE_KEYS,
   persistKv,
   persistRoutines,
@@ -218,6 +220,9 @@ import {
 import {
   cloneWorkspaceSnapshot,
   diffWorkspaceSnapshots,
+  keepChangedFiles,
+  planTurnRevert,
+  trimSessionSnapshots,
 } from './utils/workspaceCheckpoints';
 import {
   createFoundryBackup,
@@ -273,6 +278,9 @@ import { DiffViewerModal } from './components/DiffViewerModal';
 import { BackupModal } from './components/BackupModal';
 import { ChangelogModal } from './components/ChangelogModal';
 import { ProjectModal } from './components/ProjectModal';
+import { SaveProblemNotice } from './components/SaveProblemNotice';
+import { createDiskMirror, type DiskMirrorFailure } from './utils/diskMirror';
+import type { SessionSaveProblem } from './utils/sessionSaver';
 import {
   APP_VERSION,
   createInitialReleasesState,
@@ -778,6 +786,17 @@ export default function App() {
     });
   }, []);
   const storageHydratedRef = useRef(false);
+  const [sessionSaveProblem, setSessionSaveProblem] = useState<SessionSaveProblem | null>(null);
+  useEffect(() => onSessionSaveProblem(setSessionSaveProblem), []);
+  const [diskFailures, setDiskFailures] = useState<DiskMirrorFailure[]>([]);
+  const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
+  const [diskMirror] = useState(() =>
+    createDiskMirror({
+      write: writeDiskFile,
+      remove: deleteDiskFile,
+      onFailuresChange: setDiskFailures,
+    })
+  );
   const [activeView, setActiveView] = useState<'chat' | 'routines' | 'voice'>('chat');
   const activeViewRef = useRef<'chat' | 'routines' | 'voice'>(activeView);
   activeViewRef.current = activeView;
@@ -1279,7 +1298,11 @@ export default function App() {
     void hydratePersistenceState().then((hydrated) => {
       if (cancelled) return;
       if (hydrated.sessions && hydrated.sessions.length > 0) {
-        const sanitized = sanitizeInterruptedAgentSteps(hydrated.sessions);
+        const sanitized = trimSessionSnapshots(sanitizeInterruptedAgentSteps(hydrated.sessions));
+        if (hydrated.engine === 'sqlite') {
+          const unsaved = new Set(hydrated.unsavedSessionIds || []);
+          markSessionsSaved(sanitized.filter((s) => !unsaved.has(s.id)));
+        }
         const targetId =
           hydrated.activeSessionId && sanitized.some((s) => s.id === hydrated.activeSessionId)
             ? hydrated.activeSessionId
@@ -2951,8 +2974,6 @@ export default function App() {
     }
   }, [activeModel, compacting, isStreaming, settings, updateActiveSession]);
 
-  const pendingDiskWritesRef = useRef<Set<Promise<unknown>>>(new Set());
-
   const handleUpsertFile = useCallback(
     (rawPath: string, content: string, createdBy: WorkspaceFile['createdBy'] = 'user') => {
       const path = normalizeFilePath(rawPath);
@@ -2972,12 +2993,7 @@ export default function App() {
               : prev?.previousContent,
         };
         if (sess.diskRoot && createdBy !== 'disk') {
-          const writePromise = writeDiskFile(sess.diskRoot, path, content)
-            .catch(() => {})
-            .finally(() => {
-              pendingDiskWritesRef.current.delete(writePromise);
-            });
-          pendingDiskWritesRef.current.add(writePromise);
+          void diskMirror.write(sess.diskRoot, path, content);
         }
         return {
           ...sess,
@@ -2987,7 +3003,7 @@ export default function App() {
       });
       scheduleIncrementalFileReindex(targetSessionId, path, content, createdBy === 'model');
     },
-    [scheduleIncrementalFileReindex, updateActiveSession]
+    [diskMirror, scheduleIncrementalFileReindex, updateActiveSession]
   );
 
   const handleDeleteFile = useCallback(
@@ -3001,7 +3017,7 @@ export default function App() {
           delete nextFiles[cleanPath];
         }
         if (sess.diskRoot) {
-          deleteDiskFile(sess.diskRoot, path).catch(() => {});
+          void diskMirror.remove(sess.diskRoot, path);
         }
         return { ...sess, updatedAt: Date.now(), files: nextFiles };
       });
@@ -3010,7 +3026,7 @@ export default function App() {
         setSelectedFilePath(null);
       }
     },
-    [removeDeletedFileFromIndex, updateActiveSession, selectedFilePath]
+    [diskMirror, removeDeletedFileFromIndex, updateActiveSession, selectedFilePath]
   );
 
   const handleRevertFile = useCallback(
@@ -3023,7 +3039,7 @@ export default function App() {
         if (!existing || existing.previousContent === undefined) return sess;
         const revertedContent = existing.previousContent;
         if (sess.diskRoot) {
-          writeDiskFile(sess.diskRoot, clean, revertedContent).catch(() => {});
+          void diskMirror.write(sess.diskRoot, clean, revertedContent);
         }
         return {
           ...sess,
@@ -3673,7 +3689,7 @@ export default function App() {
                     : existing?.previousContent,
               };
               if (diskRoot && (!existing || existing.content !== f.content)) {
-                writeDiskFile(diskRoot, p, f.content).catch(() => {});
+                void diskMirror.write(diskRoot, p, f.content);
               }
             }
           }
@@ -3683,7 +3699,7 @@ export default function App() {
           for (const [p, patchedFile] of newlyAppliedFilePatches.entries()) {
             nextFiles[p] = patchedFile;
             if (diskRoot) {
-              writeDiskFile(diskRoot, p, patchedFile.content).catch(() => {});
+              void diskMirror.write(diskRoot, p, patchedFile.content);
             }
           }
         }
@@ -4067,6 +4083,7 @@ export default function App() {
         void persistKv(PERSISTENCE_KEYS.activeModel, activeModel);
       }
       const turnWorkspaceBefore = cloneWorkspaceSnapshot(workspaceSnapshot);
+      const turnDiskRoot = activeSessionRef.current.diskRoot || null;
       setIsStreaming(true);
       setActiveTurnDeepResearch(effectiveDeepResearchMode);
       synthesizeNowRequestedRef.current = false;
@@ -4407,9 +4424,7 @@ export default function App() {
             onWriteArtifact: handleWriteArtifactTool,
             onPatchArtifact: handlePatchArtifactTool,
             execCommand: async (command, wsFiles, diskRoot, opts) => {
-              if (pendingDiskWritesRef.current.size > 0) {
-                await Promise.allSettled(Array.from(pendingDiskWritesRef.current));
-              }
+              await diskMirror.settled();
               return execWorkspaceCommand(command, wsFiles, diskRoot, {
                 timeoutSec: opts?.timeoutSec,
                 onChunk: opts?.onChunk,
@@ -4745,17 +4760,21 @@ export default function App() {
         }));
       } finally {
         updateActiveSession((sess) => {
-          const turnDiffs = diffWorkspaceSnapshots(turnWorkspaceBefore, sess.files);
-          if (turnDiffs.length === 0) return sess;
-          const afterSnapshot = cloneWorkspaceSnapshot(sess.files);
+          // Linking another folder mid-turn replaces every file, which is not the turn's own work.
+          if ((sess.diskRoot || null) !== turnDiskRoot) return sess;
+          const changed = keepChangedFiles(turnWorkspaceBefore, sess.files);
+          if (Object.keys(changed.before).length + Object.keys(changed.after).length === 0) {
+            return sess;
+          }
           return {
             ...sess,
             messages: sess.messages.map((m) =>
               m.id === assistantMsgId
                 ? {
                     ...m,
-                    workspaceBefore: turnWorkspaceBefore,
-                    workspaceAfter: afterSnapshot,
+                    workspaceBefore: changed.before,
+                    workspaceAfter: cloneWorkspaceSnapshot(changed.after),
+                    workspaceDiskRoot: turnDiskRoot,
                   }
                 : m
             ),
@@ -4809,43 +4828,52 @@ export default function App() {
       const targetMsg = activeSessionRef.current.messages.find((m) => m.id === messageId);
       if (!targetMsg?.workspaceBefore) return;
       const targetSessionId = activeSessionRef.current.id;
-      const restoredFiles = cloneWorkspaceSnapshot(targetMsg.workspaceBefore);
-      const currentFiles = activeSessionRef.current.files;
       const diskRoot = activeSessionRef.current.diskRoot;
+      const turnRoot = targetMsg.workspaceDiskRoot;
+      if (diskRoot && turnRoot !== undefined && turnRoot !== diskRoot) {
+        setWorkspaceNotice(
+          turnRoot
+            ? `Nothing was reverted. This turn changed files in ${turnRoot}, which is no longer the linked folder.`
+            : 'Nothing was reverted. This turn ran before the current folder was linked.'
+        );
+        return;
+      }
 
-      updateActiveSession((sess) => ({
-        ...sess,
-        updatedAt: Date.now(),
-        files: restoredFiles,
-      }));
-
-      setSelectedFilePath((prev) =>
-        prev && restoredFiles[prev] ? prev : Object.keys(restoredFiles)[0] || null
+      const plan = planTurnRevert(
+        targetMsg.workspaceBefore,
+        targetMsg.workspaceAfter,
+        activeSessionRef.current.files
+      );
+      setWorkspaceNotice(
+        plan.skipped.length > 0
+          ? `${plan.skipped.join(', ')} changed after this turn, so ${
+              plan.skipped.length === 1 ? 'it was' : 'they were'
+            } left as is. Revert the later turns first.`
+          : null
       );
 
-      for (const path of Object.keys(currentFiles)) {
-        if (!restoredFiles[path]) {
-          removeDeletedFileFromIndex(targetSessionId, normalizeFilePath(path) || path);
-          if (diskRoot) {
-            void deleteDiskFile(diskRoot, path).catch(() => {});
-          }
-        }
+      updateActiveSession((sess) => {
+        const files = { ...sess.files, ...plan.restore };
+        for (const path of plan.remove) delete files[path];
+        return { ...sess, updatedAt: Date.now(), files };
+      });
+      setSelectedFilePath((prev) => (prev && plan.remove.includes(prev) ? null : prev));
+
+      for (const path of plan.remove) {
+        removeDeletedFileFromIndex(targetSessionId, normalizeFilePath(path) || path);
+        if (diskRoot) void diskMirror.remove(diskRoot, path);
       }
-      for (const [path, file] of Object.entries(restoredFiles)) {
-        if (!currentFiles[path] || currentFiles[path].content !== file.content) {
-          scheduleIncrementalFileReindex(
-            targetSessionId,
-            normalizeFilePath(path) || path,
-            file.content,
-            true
-          );
-          if (diskRoot) {
-            void writeDiskFile(diskRoot, path, file.content).catch(() => {});
-          }
-        }
+      for (const [path, file] of Object.entries(plan.restore)) {
+        scheduleIncrementalFileReindex(
+          targetSessionId,
+          normalizeFilePath(path) || path,
+          file.content,
+          true
+        );
+        if (diskRoot) void diskMirror.write(diskRoot, path, file.content);
       }
     },
-    [removeDeletedFileFromIndex, scheduleIncrementalFileReindex, updateActiveSession]
+    [diskMirror, removeDeletedFileFromIndex, scheduleIncrementalFileReindex, updateActiveSession]
   );
 
   const activeDiffModalMessage = useMemo(
@@ -8447,6 +8475,14 @@ export default function App() {
         onClose={() => setProjectModalState({ open: false, project: null })}
         onSave={handleSaveProject}
         onDelete={handleDeleteProject}
+      />
+
+      <SaveProblemNotice
+        sessionProblem={sessionSaveProblem}
+        diskFailures={diskFailures}
+        message={workspaceNotice}
+        onDismissDiskFailures={diskMirror.clearFailures}
+        onDismissMessage={() => setWorkspaceNotice(null)}
       />
 
       {deletedSessionUndo && (

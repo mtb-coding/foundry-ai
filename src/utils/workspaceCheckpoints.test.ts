@@ -5,7 +5,10 @@ import {
   buildSideBySideDiff,
   cloneWorkspaceSnapshot,
   diffWorkspaceSnapshots,
+  keepChangedFiles,
+  planTurnRevert,
   summarizeWorkspaceDiff,
+  trimSessionSnapshots,
 } from './workspaceCheckpoints';
 
 function makeFile(path: string, content: string): WorkspaceFile {
@@ -93,4 +96,71 @@ test('buildSideBySideDiff treats added files with blank lines as pure additions 
     rows.map((r) => r.rightLineNum),
     [1, 2, 3]
   );
+});
+
+const files = (entries: Record<string, string>): Record<string, WorkspaceFile> =>
+  Object.fromEntries(Object.entries(entries).map(([p, content]) => [p, makeFile(p, content)]));
+
+test('keepChangedFiles drops files that are the same in both snapshots', () => {
+  const { before, after } = keepChangedFiles(
+    files({ 'keep.ts': 'same', 'edit.ts': 'old', 'gone.ts': 'bye' }),
+    files({ 'keep.ts': 'same', 'edit.ts': 'new', 'added.ts': 'hi' })
+  );
+  assert.deepEqual(Object.keys(before).sort(), ['edit.ts', 'gone.ts']);
+  assert.deepEqual(Object.keys(after).sort(), ['added.ts', 'edit.ts']);
+});
+
+test('planTurnRevert undoes only the files the turn changed', () => {
+  const plan = planTurnRevert(
+    files({ 'edit.ts': 'old', 'gone.ts': 'bye' }),
+    files({ 'edit.ts': 'new', 'added.ts': 'hi' }),
+    files({ 'edit.ts': 'new', 'added.ts': 'hi', 'README.md': 'unrelated' })
+  );
+  assert.deepEqual(plan.remove, ['added.ts']);
+  assert.deepEqual(Object.keys(plan.restore).sort(), ['edit.ts', 'gone.ts']);
+  assert.equal(plan.restore['edit.ts'].content, 'old');
+  assert.deepEqual(plan.skipped, []);
+});
+
+test('planTurnRevert never removes files of a folder linked after the turn', () => {
+  const plan = planTurnRevert(
+    {},
+    files({ 'src/types/kanban.ts': 'generated' }),
+    files({ 'README.md': '# precious', 'src/main.ts': 'export const x = 1;' })
+  );
+  assert.deepEqual(plan, { restore: {}, remove: [], skipped: [] });
+});
+
+test('planTurnRevert skips files that changed again after the turn', () => {
+  const plan = planTurnRevert(
+    files({ 'a.ts': 'v1' }),
+    files({ 'a.ts': 'v2', 'b.ts': 'new' }),
+    files({ 'a.ts': 'v3', 'b.ts': 'edited by hand' })
+  );
+  assert.deepEqual(plan, { restore: {}, remove: [], skipped: ['a.ts', 'b.ts'] });
+});
+
+test('trimSessionSnapshots shrinks full snapshots from older versions', () => {
+  const session = {
+    id: 's',
+    title: 's',
+    updatedAt: 1,
+    model: 'm',
+    files: {},
+    artifactVersions: {},
+    messages: [
+      {
+        id: 'm1',
+        role: 'assistant' as const,
+        content: '',
+        createdAt: 1,
+        workspaceBefore: files({ 'a.ts': '1', 'big.ts': 'same' }),
+        workspaceAfter: files({ 'a.ts': '2', 'big.ts': 'same' }),
+      },
+    ],
+  };
+  const [trimmed] = trimSessionSnapshots([session]);
+  assert.deepEqual(Object.keys(trimmed.messages[0].workspaceBefore || {}), ['a.ts']);
+  assert.deepEqual(Object.keys(trimmed.messages[0].workspaceAfter || {}), ['a.ts']);
+  assert.equal(trimSessionSnapshots([trimmed])[0], trimmed);
 });
