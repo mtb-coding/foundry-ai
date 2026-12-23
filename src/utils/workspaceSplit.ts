@@ -1,4 +1,5 @@
 import type { StudioSession } from '../types/harness';
+import { repairSessions } from './sessionRepair';
 
 export const DEFAULT_SPLIT_PERCENT = 44;
 export const MIN_SPLIT_PERCENT = 24;
@@ -65,10 +66,10 @@ export function getWorkspacePaneClasses(
 /**
  * Normalizes any interrupted in-flight agent steps persisted in localStorage
  * so reloaded sessions never display stuck spinners or dead approval buttons.
+ * Also repairs malformed sessions, because every load path goes through here.
  */
 export function sanitizeInterruptedAgentSteps(sessions: StudioSession[]): StudioSession[] {
-  return sessions.map((sess) => {
-    if (!Array.isArray(sess.messages)) return sess;
+  return repairSessions(sessions).map((sess) => {
     let sessionChanged = false;
     const nextMessages = sess.messages.map((msg) => {
       if (!Array.isArray(msg.agentSteps) || msg.agentSteps.length === 0) return msg;

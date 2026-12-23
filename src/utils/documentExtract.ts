@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { foundryAuthHeaders } from './foundryAuth';
 
 export interface ExtractedDocumentResult {
@@ -97,6 +96,7 @@ export async function extractTextFromDocxBytes(
   maxXmlBytes = MAX_DOCX_XML_BYTES
 ): Promise<ExtractedDocumentResult> {
   try {
+    const { default: JSZip } = await import('jszip');
     const zip = await JSZip.loadAsync(bytes);
     const docFile = zip.file('word/document.xml');
     if (!docFile) {

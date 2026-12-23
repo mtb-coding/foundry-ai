@@ -152,7 +152,7 @@ test('LaTeX printable HTML, serif PDF fallback, and DOCX export all succeed clea
   });
   assert.match(autoHtml, /tex-titleblock/);
 
-  const pdfBytes = generatePdfBytes({
+  const pdfBytes = await generatePdfBytes({
     title: 'Local Inference Benchmarks',
     content: SAMPLE_LATEX,
     format: 'latex',

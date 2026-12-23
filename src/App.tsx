@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowDown,
@@ -272,20 +272,12 @@ import {
 } from './utils/regenerateModifiers';
 import { toggleIncognitoSession } from './utils/incognitoState';
 import { ChatMessageCard } from './components/ChatMessageCard';
-import { ArtifactStudio } from './components/ArtifactStudio';
-import { WorkspaceExplorer } from './components/WorkspaceExplorer';
+import { LazyPanel } from './components/ErrorBoundary';
 import { VibeComposer } from './components/VibeComposer';
 import { AskUserCard } from './components/AskUserCard';
 import { RoutingDisambiguationCard } from './components/RoutingDisambiguationCard';
 import { findActiveClarificationStep } from './utils/agentActivityTimeline';
-import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
-import { MemoryModal } from './components/MemoryModal';
-import { SkillsModal } from './components/SkillsModal';
-import { RoutinesView } from './components/RoutinesView';
-import { DiffViewerModal } from './components/DiffViewerModal';
-import { BackupModal } from './components/BackupModal';
-import { ChangelogModal } from './components/ChangelogModal';
 import { ProjectModal } from './components/ProjectModal';
 import { SaveProblemNotice } from './components/SaveProblemNotice';
 import { createDiskMirror, type DiskMirrorFailure } from './utils/diskMirror';
@@ -297,9 +289,7 @@ import {
   formatVersionTag,
   type AppReleasesState,
 } from './utils/appVersion';
-import { TerminalPanel } from './components/TerminalPanel';
-import { GitPanel } from './components/GitPanel';
-import { CodeIntelPanel, type CodeIntelSubTab } from './components/CodeIntelPanel';
+import type { CodeIntelSubTab } from './components/CodeIntelPanel';
 import { collectRepoRules } from './utils/repoRules';
 import { fetchDiskRepoRulesApi } from './utils/harnessAdvancedApi';
 import {
@@ -318,7 +308,6 @@ import {
   unlockLocalVoiceAudioContext,
 } from './utils/localVoice';
 import { buildVoiceSessionTitle } from './utils/voiceActivity';
-import { VoiceChatView } from './components/VoiceChatView';
 import { playCompletionChime, setTabCompletionBadge } from './utils/completionNotify';
 import {
   aggregateSessionCost,
@@ -327,7 +316,7 @@ import {
 } from './utils/costAndCaching';
 import {
   createVersionBranch,
-  getMessageVersionInfo,
+  getVersionInfoByGroup,
   switchMessageVersion,
 } from './utils/messageVersions';
 import {
@@ -349,6 +338,48 @@ import {
   sanitizeInterruptedAgentSteps,
   stepSplitPercent,
 } from './utils/workspaceSplit';
+import { useShallowStable } from './utils/useShallowStable';
+import { useStableCallbacks } from './utils/useStableCallbacks';
+
+const ArtifactStudio = lazy(() =>
+  import('./components/ArtifactStudio').then((m) => ({ default: m.ArtifactStudio }))
+);
+const BackupModal = lazy(() =>
+  import('./components/BackupModal').then((m) => ({ default: m.BackupModal }))
+);
+const ChangelogModal = lazy(() =>
+  import('./components/ChangelogModal').then((m) => ({ default: m.ChangelogModal }))
+);
+const CodeIntelPanel = lazy(() =>
+  import('./components/CodeIntelPanel').then((m) => ({ default: m.CodeIntelPanel }))
+);
+const DiffViewerModal = lazy(() =>
+  import('./components/DiffViewerModal').then((m) => ({ default: m.DiffViewerModal }))
+);
+const GitPanel = lazy(() =>
+  import('./components/GitPanel').then((m) => ({ default: m.GitPanel }))
+);
+const MemoryModal = lazy(() =>
+  import('./components/MemoryModal').then((m) => ({ default: m.MemoryModal }))
+);
+const RoutinesView = lazy(() =>
+  import('./components/RoutinesView').then((m) => ({ default: m.RoutinesView }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const SkillsModal = lazy(() =>
+  import('./components/SkillsModal').then((m) => ({ default: m.SkillsModal }))
+);
+const TerminalPanel = lazy(() =>
+  import('./components/TerminalPanel').then((m) => ({ default: m.TerminalPanel }))
+);
+const VoiceChatView = lazy(() =>
+  import('./components/VoiceChatView').then((m) => ({ default: m.VoiceChatView }))
+);
+const WorkspaceExplorer = lazy(() =>
+  import('./components/WorkspaceExplorer').then((m) => ({ default: m.WorkspaceExplorer }))
+);
 
 const STORAGE_SESSIONS_KEY = 'foundry_sessions_v1';
 const STORAGE_ACTIVE_ID_KEY = 'foundry_active_session_v1';
@@ -6407,6 +6438,42 @@ export default function App() {
     [currentArtifact, currentVersionIdx, updateActiveSession]
   );
 
+  const versionInfoByGroup = useMemo(
+    () => getVersionInfoByGroup(activeSession.versionGroups),
+    [activeSession.versionGroups]
+  );
+  // Streaming copies both objects on every chunk, even when nothing in them changed.
+  const messageFiles = useShallowStable(activeSession.files);
+  const messageArtifacts = useShallowStable(activeSession.artifactVersions);
+  const messageCallbacks = useStableCallbacks({
+    onOpenArtifact: handleOpenArtifact,
+    onOpenArtifactById: handleOpenArtifactById,
+    onOpenFile: handleOpenFileOp,
+    onOpenFilePath: handleOpenFilePath,
+    onApplyFile: (fileOp: ParsedFileOp) => {
+      handleUpsertFile(fileOp.path, fileOp.content, 'model');
+      setSelectedFilePath(normalizeFilePath(fileOp.path));
+    },
+    onApplyPatch: handleApplyPatch,
+    onFixPatchFailure: handleFixPatchFailure,
+    onRevertFile: handleRevertFile,
+    onRevertArtifactPatch: handleRevertArtifactPatch,
+    onApproveCommand: handleApproveCommand,
+    onAnswerClarification: handleAnswerClarification,
+    onApprovePlan: handleApprovePlan,
+    onRequestPlanChanges: handleRequestPlanChanges,
+    onEditAndRegenerate: handleEditAndRegenerate,
+    onRegenerateMessage: handleRegenerateAssistant,
+    onForkFromMessage: handleForkFromMessage,
+    onQuoteSelection: handleQuoteSelection,
+    onInspectTurnDiff: (messageId: string) => setDiffModalMessageId(messageId),
+    onRevertTurnWorkspace: handleRevertTurnWorkspace,
+    onOpenMemory: () => setMemoryOpen(true),
+    onSwitchVersion: handleSwitchMessageVersion,
+    onSelectFollowUp: (question: string) => void handleSubmit(question),
+    onToggleSpeakMessage: ttsSupported ? handleToggleSpeakMessage : undefined,
+  });
+
   const workspaceFileCount = Object.keys(activeSession.files).length;
   const lastSessionMessage = activeSession.messages[activeSession.messages.length - 1];
   const latestAssistantHasFollowUps = Boolean(
@@ -7413,164 +7480,168 @@ export default function App() {
         </header>
 
         {activeView === 'routines' ? (
-          <RoutinesView
-            routines={routines}
-            runs={routineRuns}
-            runningRoutineIds={runningRoutineIds}
-            models={chatModels}
-            activeModel={activeModel}
-            sessions={sessions.map((s) => ({
-              id: s.id,
-              title: s.title,
-              fileCount: Object.keys(s.files).length,
-            }))}
-            activeSessionId={activeSession.id}
-            demoMode={settings.demoMode}
-            ollamaOnline={connectionStatus.ok}
-            checkingConnection={connectionStatus.checking}
-            onCheckConnection={() => testOllamaConnection(false)}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onBackToChat={() => setActiveView('chat')}
-            onSaveRoutine={handleSaveRoutineFromView}
-            onToggleRoutine={handleToggleRoutine}
-            onDeleteRoutine={handleDeleteRoutine}
-            onRunNow={handleRunRoutineNow}
-            onCancelQueued={handleCancelQueuedRoutine}
-            onClearRuns={handleClearRoutineRuns}
-            onContinueInChat={handleContinueRoutineInChat}
-            unreadRunCount={unreadRoutineCount}
-            lastSeenAt={routineLastSeenAt}
-            notificationsEnabled={routineNotificationsEnabled}
-            onToggleNotifications={handleToggleRoutineNotifications}
-            onMarkAllRead={handleMarkRoutinesRead}
-          />
+          <LazyPanel key="routines" name="Routines" open>
+            <RoutinesView
+              routines={routines}
+              runs={routineRuns}
+              runningRoutineIds={runningRoutineIds}
+              models={chatModels}
+              activeModel={activeModel}
+              sessions={sessions.map((s) => ({
+                id: s.id,
+                title: s.title,
+                fileCount: Object.keys(s.files).length,
+              }))}
+              activeSessionId={activeSession.id}
+              demoMode={settings.demoMode}
+              ollamaOnline={connectionStatus.ok}
+              checkingConnection={connectionStatus.checking}
+              onCheckConnection={() => testOllamaConnection(false)}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onBackToChat={() => setActiveView('chat')}
+              onSaveRoutine={handleSaveRoutineFromView}
+              onToggleRoutine={handleToggleRoutine}
+              onDeleteRoutine={handleDeleteRoutine}
+              onRunNow={handleRunRoutineNow}
+              onCancelQueued={handleCancelQueuedRoutine}
+              onClearRuns={handleClearRoutineRuns}
+              onContinueInChat={handleContinueRoutineInChat}
+              unreadRunCount={unreadRoutineCount}
+              lastSeenAt={routineLastSeenAt}
+              notificationsEnabled={routineNotificationsEnabled}
+              onToggleNotifications={handleToggleRoutineNotifications}
+              onMarkAllRead={handleMarkRoutinesRead}
+            />
+          </LazyPanel>
         ) : activeView === 'voice' ? (
-          <VoiceChatView
-            models={chatModels}
-            activeModel={activeModel}
-            onSelectModel={(model) =>
-              updateActiveSession((sess) => ({ ...sess, model }))
-            }
-            demoMode={settings.demoMode}
-            isStreaming={isStreaming}
-            messages={activeSession.messages}
-            isSavedInHistory={!activeSession.incognito}
-            shortcutsDisabled={
-              settingsOpen ||
-              paletteOpen ||
-              memoryOpen ||
-              skillsOpen ||
-              backupOpen ||
-              changelogOpen ||
-              projectModalState.open ||
-              Boolean(activeDiffModalMessage) ||
-              Boolean(pendingRoutingChoice) ||
-              Boolean(activeClarification)
-            }
-            pendingInteractionOverlay={(() => {
-              const pendingToolApprovals = activeSession.messages
-                .flatMap((m) => m.agentSteps || [])
-                .filter((s) => s.status === 'awaiting_approval');
-              if (
-                !pendingRoutingChoice &&
-                !activeClarification &&
-                pendingToolApprovals.length === 0
-              ) {
-                return null;
+          <LazyPanel key="voice" name="Voice chat" open>
+            <VoiceChatView
+              models={chatModels}
+              activeModel={activeModel}
+              onSelectModel={(model) =>
+                updateActiveSession((sess) => ({ ...sess, model }))
               }
-              return (
-                <div className="space-y-2" data-testid="voice-pending-interaction">
-                  {pendingRoutingChoice && (
-                    <RoutingDisambiguationCard
-                      outcome={pendingRoutingChoice.outcome}
-                      activeModel={pendingRoutingChoice.activeModel}
-                      onSelectContender={(contender) => resolvePendingRoutingChoice(contender)}
-                      onUseDefault={() => resolvePendingRoutingChoice('default')}
-                      onCancel={() => resolvePendingRoutingChoice('cancel')}
-                    />
-                  )}
-                  {activeClarification && (
-                    <AskUserCard
-                      stepId={activeClarification.stepId}
-                      title={activeClarification.title}
-                      questions={activeClarification.questions}
-                      onSubmitAnswers={handleAnswerClarification}
-                    />
-                  )}
-                  {pendingToolApprovals.map((step) => (
-                    <div
-                      key={step.id}
-                      role="alert"
-                      data-testid="voice-tool-approval-card"
-                      className="rounded-2xl border border-amber-500/35 bg-white/95 dark:bg-[#18181C]/95 backdrop-blur-md shadow-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                          Approval required · {step.name}
+              demoMode={settings.demoMode}
+              isStreaming={isStreaming}
+              messages={activeSession.messages}
+              isSavedInHistory={!activeSession.incognito}
+              shortcutsDisabled={
+                settingsOpen ||
+                paletteOpen ||
+                memoryOpen ||
+                skillsOpen ||
+                backupOpen ||
+                changelogOpen ||
+                projectModalState.open ||
+                Boolean(activeDiffModalMessage) ||
+                Boolean(pendingRoutingChoice) ||
+                Boolean(activeClarification)
+              }
+              pendingInteractionOverlay={(() => {
+                const pendingToolApprovals = activeSession.messages
+                  .flatMap((m) => m.agentSteps || [])
+                  .filter((s) => s.status === 'awaiting_approval');
+                if (
+                  !pendingRoutingChoice &&
+                  !activeClarification &&
+                  pendingToolApprovals.length === 0
+                ) {
+                  return null;
+                }
+                return (
+                  <div className="space-y-2" data-testid="voice-pending-interaction">
+                    {pendingRoutingChoice && (
+                      <RoutingDisambiguationCard
+                        outcome={pendingRoutingChoice.outcome}
+                        activeModel={pendingRoutingChoice.activeModel}
+                        onSelectContender={(contender) => resolvePendingRoutingChoice(contender)}
+                        onUseDefault={() => resolvePendingRoutingChoice('default')}
+                        onCancel={() => resolvePendingRoutingChoice('cancel')}
+                      />
+                    )}
+                    {activeClarification && (
+                      <AskUserCard
+                        stepId={activeClarification.stepId}
+                        title={activeClarification.title}
+                        questions={activeClarification.questions}
+                        onSubmitAnswers={handleAnswerClarification}
+                      />
+                    )}
+                    {pendingToolApprovals.map((step) => (
+                      <div
+                        key={step.id}
+                        role="alert"
+                        data-testid="voice-tool-approval-card"
+                        className="rounded-2xl border border-amber-500/35 bg-white/95 dark:bg-[#18181C]/95 backdrop-blur-md shadow-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                            Approval required · {step.name}
+                          </div>
+                          <div className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate">
+                            {typeof step.arguments?.command === 'string'
+                              ? step.arguments.command
+                              : typeof step.arguments?.path === 'string'
+                              ? step.arguments.path
+                              : typeof step.arguments?.url === 'string'
+                              ? step.arguments.url
+                              : typeof step.arguments?.query === 'string'
+                              ? step.arguments.query
+                              : Object.keys(step.arguments || {}).length > 0
+                              ? JSON.stringify(step.arguments)
+                              : 'Confirm tool execution to continue voice turn'}
+                          </div>
                         </div>
-                        <div className="text-[11px] font-mono text-zinc-600 dark:text-zinc-300 truncate">
-                          {typeof step.arguments?.command === 'string'
-                            ? step.arguments.command
-                            : typeof step.arguments?.path === 'string'
-                            ? step.arguments.path
-                            : typeof step.arguments?.url === 'string'
-                            ? step.arguments.url
-                            : typeof step.arguments?.query === 'string'
-                            ? step.arguments.query
-                            : Object.keys(step.arguments || {}).length > 0
-                            ? JSON.stringify(step.arguments)
-                            : 'Confirm tool execution to continue voice turn'}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleApproveCommand(step.id, true)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleApproveCommand(step.id, false)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.12] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                          >
+                            Deny
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveView('chat')}
+                            className="px-2 py-1 rounded-lg text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                          >
+                            Open in chat
+                          </button>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleApproveCommand(step.id, true)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors cursor-pointer"
-                        >
-                          Approve
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleApproveCommand(step.id, false)}
-                          className="px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.12] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
-                        >
-                          Deny
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveView('chat')}
-                          className="px-2 py-1 rounded-lg text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
-                        >
-                          Open in chat
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-            voiceSettings={settings.voice}
-            onUpdateVoiceSettings={(patch) =>
-              setSettings((prev) => ({
-                ...prev,
-                voice: {
-                  ...resolveVoiceSettings(prev.voice),
-                  ...patch,
-                },
-              }))
-            }
-            onOpenVoiceSettings={() => {
-              setSettingsInitialSection('settings-sec-voice');
-              setSettingsOpen(true);
-            }}
-            onSendVoiceTurn={handleVoiceChatTurn}
-            onEditVoiceMessage={handleEditVoiceMessage}
-            onStopGeneration={handleStop}
-            onNewVoiceChat={handleNewVoiceSession}
-            onSaveToHistory={handleSaveVoiceToHistory}
-            onOpenInTextChat={handleToggleVoiceChat}
-          />
+                    ))}
+                  </div>
+                );
+              })()}
+              voiceSettings={settings.voice}
+              onUpdateVoiceSettings={(patch) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  voice: {
+                    ...resolveVoiceSettings(prev.voice),
+                    ...patch,
+                  },
+                }))
+              }
+              onOpenVoiceSettings={() => {
+                setSettingsInitialSection('settings-sec-voice');
+                setSettingsOpen(true);
+              }}
+              onSendVoiceTurn={handleVoiceChatTurn}
+              onEditVoiceMessage={handleEditVoiceMessage}
+              onStopGeneration={handleStop}
+              onNewVoiceChat={handleNewVoiceSession}
+              onSaveToHistory={handleSaveVoiceToHistory}
+              onOpenInTextChat={handleToggleVoiceChat}
+            />
+          </LazyPanel>
         ) : (
           /* Split Workbench Body */
           <div ref={workspaceRef} className="flex-1 min-h-0 flex relative">
@@ -7902,42 +7973,19 @@ export default function App() {
                         theme={theme}
                         isStreaming={isLastStreaming}
                         activeArtifactId={layoutMode !== 'chat' ? currentArtifact?.id || null : null}
-                        appliedFiles={activeSession.files}
-                        appliedArtifacts={activeSession.artifactVersions}
+                        appliedFiles={messageFiles}
+                        appliedArtifacts={messageArtifacts}
                         appliedPatchStatuses={appliedPatchStatuses}
                         requirePatchApproval={settings.requirePatchApproval}
                         availableModels={chatModels}
-                        onOpenArtifact={handleOpenArtifact}
-                        onOpenArtifactById={handleOpenArtifactById}
-                        onOpenFile={handleOpenFileOp}
-                        onOpenFilePath={handleOpenFilePath}
-                        onApplyFile={(fileOp) => {
-                          handleUpsertFile(fileOp.path, fileOp.content, 'model');
-                          setSelectedFilePath(normalizeFilePath(fileOp.path));
-                        }}
-                        onApplyPatch={handleApplyPatch}
-                        onFixPatchFailure={handleFixPatchFailure}
-                        onRevertFile={handleRevertFile}
-                        onRevertArtifactPatch={handleRevertArtifactPatch}
-                        onApproveCommand={handleApproveCommand}
-                        onAnswerClarification={handleAnswerClarification}
-                        onApprovePlan={handleApprovePlan}
-                        onRequestPlanChanges={handleRequestPlanChanges}
-                        onEditAndRegenerate={handleEditAndRegenerate}
-                        onRegenerateMessage={handleRegenerateAssistant}
-                        onForkFromMessage={handleForkFromMessage}
-                        onQuoteSelection={handleQuoteSelection}
-                        onInspectTurnDiff={(msgId) => setDiffModalMessageId(msgId)}
-                        onRevertTurnWorkspace={handleRevertTurnWorkspace}
+                        {...messageCallbacks}
                         memoryEnabled={settings.memoryEnabled && !activeSession.incognito}
-                        onOpenMemory={() => setMemoryOpen(true)}
-                        versionInfo={getMessageVersionInfo(msg, activeSession.versionGroups)}
-                        onSwitchVersion={handleSwitchMessageVersion}
+                        versionInfo={
+                          (msg.versionGroupId && versionInfoByGroup[msg.versionGroupId]) || null
+                        }
                         isLatestAssistant={isLatestAssistant}
-                        onSelectFollowUp={(q) => void handleSubmit(q)}
                         highlighted={highlightedMessageId === msg.id}
                         speakingMessageId={speakingMessageId}
-                        onToggleSpeakMessage={ttsSupported ? handleToggleSpeakMessage : undefined}
                       />
                     );
                   })}
@@ -8322,7 +8370,12 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex-1 min-h-0">
+            <LazyPanel
+              name="This panel"
+              className="flex-1 min-h-0"
+              open={layoutMode !== 'chat' || mobileTab === 'studio'}
+              resetKey={`${activeSession.id}:${studioTab}:${currentArtifact?.id}:${selectedFilePath}`}
+            >
               {studioTab === 'artifact' ? (
                 <ArtifactStudio
                   artifact={currentArtifact}
@@ -8424,88 +8477,94 @@ export default function App() {
                   onFixDiagnosticsInChat={(summary) => handleSubmit(summary)}
                 />
               )}
-            </div>
+            </LazyPanel>
           </section>
         </div>
         )}
       </div>
 
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => {
-          setSettingsOpen(false);
-          setSettingsInitialSection(undefined);
-        }}
-        initialSection={settingsInitialSection}
-        settings={settings}
-        onChange={setSettings}
-        connectionStatus={connectionStatus}
-        onTestConnection={() => testOllamaConnection(false)}
-        activeModel={activeModel}
-        models={availableModels}
-        memories={memories}
-        sessionId={activeSession.id}
-        workspaceFiles={activeSession.files}
-        compactedSummary={activeSession.compactedSummary}
-        profiles={allProfiles}
-        activeProfileId={activeProfile.id}
-        onSelectProfile={handleSelectProfile}
-        onSaveCustomProfile={handleSaveCustomProfile}
-        onDeleteCustomProfile={handleDeleteCustomProfile}
-        mcpTools={mcpTools}
-        onRefreshMcpTools={() => void refreshMcpTools(settings.mcpServers || [])}
-        sessionApprovalRules={sessionApprovalRules}
-        onRemoveSessionApprovalRule={(id) => {
-          const next = removeApprovalRule(sessionApprovalRulesRef.current, id);
-          sessionApprovalRulesRef.current = next;
-          setSessionApprovalRules(next);
-        }}
-        onClearSessionApprovalRules={() => {
-          sessionApprovalRulesRef.current = [];
-          setSessionApprovalRules([]);
-        }}
-      />
+      <LazyPanel modal name="Settings" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
+        <SettingsModal
+          open={settingsOpen}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsInitialSection(undefined);
+          }}
+          initialSection={settingsInitialSection}
+          settings={settings}
+          onChange={setSettings}
+          connectionStatus={connectionStatus}
+          onTestConnection={() => testOllamaConnection(false)}
+          activeModel={activeModel}
+          models={availableModels}
+          memories={memories}
+          sessionId={activeSession.id}
+          workspaceFiles={activeSession.files}
+          compactedSummary={activeSession.compactedSummary}
+          profiles={allProfiles}
+          activeProfileId={activeProfile.id}
+          onSelectProfile={handleSelectProfile}
+          onSaveCustomProfile={handleSaveCustomProfile}
+          onDeleteCustomProfile={handleDeleteCustomProfile}
+          mcpTools={mcpTools}
+          onRefreshMcpTools={() => void refreshMcpTools(settings.mcpServers || [])}
+          sessionApprovalRules={sessionApprovalRules}
+          onRemoveSessionApprovalRule={(id) => {
+            const next = removeApprovalRule(sessionApprovalRulesRef.current, id);
+            sessionApprovalRulesRef.current = next;
+            setSessionApprovalRules(next);
+          }}
+          onClearSessionApprovalRules={() => {
+            sessionApprovalRulesRef.current = [];
+            setSessionApprovalRules([]);
+          }}
+        />
+      </LazyPanel>
 
-      <MemoryModal
-        open={memoryOpen}
-        onClose={() => {
-          setMemoryOpen(false);
-          setMemoryInitialTab('saved');
-        }}
-        memories={memories}
-        activeSessionId={activeSession.id}
-        activeSessionTitle={activeSession.title}
-        memoryEnabled={settings.memoryEnabled}
-        onToggleMemoryEnabled={(enabled) =>
-          setSettings((prev) => ({ ...prev, memoryEnabled: enabled }))
-        }
-        onSaveMemory={handleSaveMemoryFromModal}
-        onDeleteMemory={handleDeleteMemoryById}
-        initialTab={memoryInitialTab}
-        activeModel={activeModel}
-        demoMode={settings.demoMode}
-        onExtractMemoriesWithModel={(rawText, existingMemories, signal) =>
-          extractMemoriesWithModel({
-            rawText,
-            model: activeModel,
-            settings,
-            existingMemories,
-            signal,
-          })
-        }
-      />
+      <LazyPanel modal name="Memory" open={memoryOpen} onClose={() => setMemoryOpen(false)}>
+        <MemoryModal
+          open={memoryOpen}
+          onClose={() => {
+            setMemoryOpen(false);
+            setMemoryInitialTab('saved');
+          }}
+          memories={memories}
+          activeSessionId={activeSession.id}
+          activeSessionTitle={activeSession.title}
+          memoryEnabled={settings.memoryEnabled}
+          onToggleMemoryEnabled={(enabled) =>
+            setSettings((prev) => ({ ...prev, memoryEnabled: enabled }))
+          }
+          onSaveMemory={handleSaveMemoryFromModal}
+          onDeleteMemory={handleDeleteMemoryById}
+          initialTab={memoryInitialTab}
+          activeModel={activeModel}
+          demoMode={settings.demoMode}
+          onExtractMemoriesWithModel={(rawText, existingMemories, signal) =>
+            extractMemoriesWithModel({
+              rawText,
+              model: activeModel,
+              settings,
+              existingMemories,
+              signal,
+            })
+          }
+        />
+      </LazyPanel>
 
-      <SkillsModal
-        open={skillsOpen}
-        onClose={() => setSkillsOpen(false)}
-        skills={skills}
-        onSaveSkill={handleSaveSkill}
-        onToggleSkill={handleToggleSkill}
-        onToggleAlwaysActive={handleToggleAlwaysActiveSkill}
-        onDeleteSkill={handleDeleteSkill}
-        onResetBuiltInSkills={handleResetBuiltInSkills}
-        onInvokeSkillInComposer={handleInvokeSkillInComposer}
-      />
+      <LazyPanel modal name="Skills" open={skillsOpen} onClose={() => setSkillsOpen(false)}>
+        <SkillsModal
+          open={skillsOpen}
+          onClose={() => setSkillsOpen(false)}
+          skills={skills}
+          onSaveSkill={handleSaveSkill}
+          onToggleSkill={handleToggleSkill}
+          onToggleAlwaysActive={handleToggleAlwaysActiveSkill}
+          onDeleteSkill={handleDeleteSkill}
+          onResetBuiltInSkills={handleResetBuiltInSkills}
+          onInvokeSkillInComposer={handleInvokeSkillInComposer}
+        />
+      </LazyPanel>
 
       <CommandPalette
         open={paletteOpen}
@@ -8588,51 +8647,59 @@ export default function App() {
         updateAvailable={releasesState.updateAvailable}
       />
 
-      <DiffViewerModal
-        open={Boolean(activeDiffModalMessage)}
-        title="Workspace Checkpoint Diff"
-        subtitle={
-          activeDiffModalMessage
-            ? `Changes made by ${activeDiffModalMessage.model || activeModel} at ${new Date(
-                activeDiffModalMessage.createdAt
-              ).toLocaleTimeString()}`
-            : undefined
-        }
-        entries={activeDiffModalEntries}
-        onClose={() => setDiffModalMessageId(null)}
-        onRevert={
-          activeDiffModalMessage
-            ? () => handleRevertTurnWorkspace(activeDiffModalMessage.id)
-            : undefined
-        }
-      />
+      <LazyPanel modal name="The diff" open={Boolean(activeDiffModalMessage)} onClose={() => setDiffModalMessageId(null)}>
+        <DiffViewerModal
+          open={Boolean(activeDiffModalMessage)}
+          title="Workspace Checkpoint Diff"
+          subtitle={
+            activeDiffModalMessage
+              ? `Changes made by ${activeDiffModalMessage.model || activeModel} at ${new Date(
+                  activeDiffModalMessage.createdAt
+                ).toLocaleTimeString()}`
+              : undefined
+          }
+          entries={activeDiffModalEntries}
+          onClose={() => setDiffModalMessageId(null)}
+          onRevert={
+            activeDiffModalMessage
+              ? () => handleRevertTurnWorkspace(activeDiffModalMessage.id)
+              : undefined
+          }
+        />
+      </LazyPanel>
 
-      <BackupModal
-        open={backupOpen}
-        sessionCount={sessions.filter((s) => !s.incognito).length}
-        memoryCount={memories.length}
-        routineCount={routines.length}
-        skillCount={skills.length}
-        onClose={() => setBackupOpen(false)}
-        onExportBackup={handleExportBackup}
-        onImportBackup={handleImportBackup}
-      />
+      <LazyPanel modal name="Backup" open={backupOpen} onClose={() => setBackupOpen(false)}>
+        <BackupModal
+          open={backupOpen}
+          sessionCount={sessions.filter((s) => !s.incognito).length}
+          memoryCount={memories.length}
+          routineCount={routines.length}
+          skillCount={skills.length}
+          onClose={() => setBackupOpen(false)}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
+        />
+      </LazyPanel>
 
-      <ChangelogModal
-        open={changelogOpen}
-        onClose={() => setChangelogOpen(false)}
-        releasesState={releasesState}
-        onRefresh={() => void refreshAppReleases(true)}
-        theme={theme}
-      />
+      <LazyPanel modal name="The changelog" open={changelogOpen} onClose={() => setChangelogOpen(false)}>
+        <ChangelogModal
+          open={changelogOpen}
+          onClose={() => setChangelogOpen(false)}
+          releasesState={releasesState}
+          onRefresh={() => void refreshAppReleases(true)}
+          theme={theme}
+        />
+      </LazyPanel>
 
-      <ProjectModal
-        open={projectModalState.open}
-        project={projectModalState.project}
-        onClose={() => setProjectModalState({ open: false, project: null })}
-        onSave={handleSaveProject}
-        onDelete={handleDeleteProject}
-      />
+      <LazyPanel modal name="The project" open={projectModalState.open} onClose={() => setProjectModalState({ open: false, project: null })}>
+        <ProjectModal
+          open={projectModalState.open}
+          project={projectModalState.project}
+          onClose={() => setProjectModalState({ open: false, project: null })}
+          onSave={handleSaveProject}
+          onDelete={handleDeleteProject}
+        />
+      </LazyPanel>
 
       <SaveProblemNotice
         sessionProblem={sessionSaveProblem}

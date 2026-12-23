@@ -65,6 +65,7 @@ import { diffWorkspaceSnapshots, summarizeWorkspaceDiff } from '../utils/workspa
 import { getRenderableKindFromPath } from '../utils/renderableTypes';
 import type { MessageVersionInfo } from '../utils/messageVersions';
 import { extractSourcesFromTurn } from '../utils/messageSources';
+import { ErrorBoundary } from './ErrorBoundary';
 import { SiteFavicon } from './SiteFavicon';
 import {
   REGENERATE_MODIFIERS,
@@ -278,7 +279,7 @@ const EditablePlanCard: React.FC<{
   );
 };
 
-export const ChatMessageCard: React.FC<ChatMessageCardProps> = React.memo(({
+const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   message,
   theme = 'dark',
   isStreaming = false,
@@ -1870,7 +1871,7 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = React.memo(({
                   </button>
                   <button
                     type="button"
-                    onClick={() => downloadPdfDocument(replyDoc)}
+                    onClick={() => void downloadPdfDocument(replyDoc)}
                     aria-label="Download response as PDF"
                     className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
                   >
@@ -1954,5 +1955,11 @@ export const ChatMessageCard: React.FC<ChatMessageCardProps> = React.memo(({
       )}
     </div>
   );
-});
+};
+
+export const ChatMessageCard: React.FC<ChatMessageCardProps> = React.memo((props) => (
+  <ErrorBoundary name="This message" resetKey={props.message}>
+    <MessageCardContent {...props} />
+  </ErrorBoundary>
+));
 ChatMessageCard.displayName = 'ChatMessageCard';

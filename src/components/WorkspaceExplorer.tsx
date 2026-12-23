@@ -22,7 +22,6 @@ import {
   Unlink,
   Upload,
 } from 'lucide-react';
-import JSZip from 'jszip';
 import type { OllamaModelInfo, WorkspaceFile } from '../types/harness';
 import {
   isLikelyEmbeddingModel,
@@ -152,6 +151,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   };
 
   const handleExportZip = async () => {
+    const { default: JSZip } = await import('jszip');
     const zip = new JSZip();
     for (const [filePath, file] of Object.entries(files)) {
       zip.file(filePath, file.content);

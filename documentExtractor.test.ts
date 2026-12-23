@@ -9,7 +9,7 @@ test('isPdfMagicHeader validates %PDF- header and rejects non-PDF bytes', () => 
 });
 
 test('extractPdfFromBytes extracts multi-page text from generated PDF bytes', async () => {
-  const pdfBytes = generatePdfBytes({
+  const pdfBytes = await generatePdfBytes({
     title: 'Foundry Local PDF Test',
     content:
       '# Foundry Local PDF Test\n\nAlpha benchmark achieved 82 tokens per second on Apple Silicon.\n\n## Architecture Notes\n\nZero external cloud requests were made during evaluation.',
