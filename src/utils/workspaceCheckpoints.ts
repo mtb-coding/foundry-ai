@@ -1,4 +1,4 @@
-import type { WorkspaceFile } from '../types/harness';
+import type { StudioSession, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from './workspaceTree';
 
 export interface WorkspaceFileDiffEntry {
@@ -33,6 +33,82 @@ export function cloneWorkspaceSnapshot(
     out[path] = { ...file };
   }
   return out;
+}
+
+/**
+ * Drops files that are identical in both snapshots. Only changed files are needed to show
+ * or revert a turn, and keeping whole workspaces made chats grow by two copies per turn.
+ */
+export function keepChangedFiles(
+  before: Record<string, WorkspaceFile> | undefined,
+  after: Record<string, WorkspaceFile> | undefined
+): { before: Record<string, WorkspaceFile>; after: Record<string, WorkspaceFile> } {
+  const out = {
+    before: {} as Record<string, WorkspaceFile>,
+    after: {} as Record<string, WorkspaceFile>,
+  };
+  for (const [path, file] of Object.entries(before || {})) {
+    if (file && after?.[path]?.content !== file.content) out.before[path] = file;
+  }
+  for (const [path, file] of Object.entries(after || {})) {
+    if (file && before?.[path]?.content !== file.content) out.after[path] = file;
+  }
+  return out;
+}
+
+/** Applies `keepChangedFiles` to turns saved before snapshots were trimmed. */
+export function trimSessionSnapshots(sessions: StudioSession[]): StudioSession[] {
+  return sessions.map((session) => {
+    if (!Array.isArray(session.messages)) return session;
+    let trimmed = false;
+    const messages = session.messages.map((message) => {
+      if (!message.workspaceBefore || !message.workspaceAfter) return message;
+      const { before, after } = keepChangedFiles(message.workspaceBefore, message.workspaceAfter);
+      if (
+        Object.keys(before).length === Object.keys(message.workspaceBefore).length &&
+        Object.keys(after).length === Object.keys(message.workspaceAfter).length
+      ) {
+        return message;
+      }
+      trimmed = true;
+      return { ...message, workspaceBefore: before, workspaceAfter: after };
+    });
+    return trimmed ? { ...session, messages } : session;
+  });
+}
+
+export interface TurnRevertPlan {
+  restore: Record<string, WorkspaceFile>;
+  remove: string[];
+  /** Files left alone because they changed again after the turn. */
+  skipped: string[];
+}
+
+/**
+ * Works out how to undo one turn without touching anything else. A file is only reverted
+ * while it still has the content the turn left it with.
+ */
+export function planTurnRevert(
+  before: Record<string, WorkspaceFile> | undefined,
+  after: Record<string, WorkspaceFile> | undefined,
+  current: Record<string, WorkspaceFile>
+): TurnRevertPlan {
+  const plan: TurnRevertPlan = { restore: {}, remove: [], skipped: [] };
+  const changed = keepChangedFiles(before, after);
+  const paths = new Set([...Object.keys(changed.before), ...Object.keys(changed.after)]);
+  for (const path of Array.from(paths).sort()) {
+    const original = changed.before[path];
+    const content = current[path]?.content;
+    if (content === original?.content) continue;
+    if (content !== changed.after[path]?.content) {
+      plan.skipped.push(path);
+    } else if (original) {
+      plan.restore[path] = { ...original };
+    } else {
+      plan.remove.push(path);
+    }
+  }
+  return plan;
 }
 
 /**

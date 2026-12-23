@@ -255,10 +255,12 @@ export interface ChatMessage {
   agentRounds?: AgentRound[];
   ragHits?: RagChunkHit[];
   ragModel?: string;
-  /** Snapshot of workspace files immediately before this assistant turn modified them. */
+  /** Files this assistant turn changed, as they were before it. Files it created are absent. */
   workspaceBefore?: Record<string, WorkspaceFile>;
-  /** Snapshot of workspace files immediately after this assistant turn finished. */
+  /** Files this assistant turn changed, as it left them. Files it deleted are absent. */
   workspaceAfter?: Record<string, WorkspaceFile>;
+  /** Folder linked during this turn, or null for none. Absent on turns saved by older versions. */
+  workspaceDiskRoot?: string | null;
   /** Persisted apply/fail outcomes for <foundry_patch> blocks in this message. */
   appliedPatches?: Record<string, { status: 'applied' | 'failed'; detail?: string }>;
   /** Links this message to an inline sibling version group (< 1 / N >). */

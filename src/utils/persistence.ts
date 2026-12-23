@@ -9,6 +9,11 @@ import type {
   StudioSession,
 } from '../types/harness';
 import { foundryAuthHeaders } from './foundryAuth';
+import {
+  createSessionSaver,
+  mergeUnsavedSessions,
+  type SessionSaveProblem,
+} from './sessionSaver';
 
 export interface HistorySearchHit {
   sessionId: string;
@@ -23,6 +28,8 @@ export interface HydratedPersistenceState {
   engine: 'sqlite' | 'indexeddb' | 'localstorage';
   ftsEnabled: boolean;
   sessions?: StudioSession[];
+  /** IDs in `sessions` that the server does not hold in this version yet. */
+  unsavedSessionIds?: string[];
   routines?: Routine[];
   routineRuns?: RoutineRun[];
   settings?: Partial<InferenceSettings>;
@@ -107,6 +114,43 @@ async function idbSet(key: string, value: unknown): Promise<void> {
       resolve();
     }
   });
+}
+
+async function idbUpdate<T>(key: string, update: (current: T | null) => T): Promise<void> {
+  const db = await openIndexedDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(key);
+      req.onsuccess = () => {
+        store.put(update((req.result as T) ?? null), key);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+const UNSAVED_SESSIONS_KEY = 'foundry_unsaved_sessions_v1';
+const UNSAVED_TRACKING_KEY = 'foundry_unsaved_tracking_v1';
+
+/**
+ * Sessions the browser holds that the server never confirmed. Versions without tracking
+ * dropped failed saves silently, so the first load also checks the full browser copy.
+ */
+async function readUnsavedSessions(): Promise<StudioSession[]> {
+  const stashed = Object.values(
+    (await idbGet<Record<string, StudioSession>>(UNSAVED_SESSIONS_KEY)) || {}
+  );
+  if (await idbGet<boolean>(UNSAVED_TRACKING_KEY)) return stashed;
+  const browserCopy = (await idbGet<StudioSession[]>(PERSISTENCE_KEYS.sessions)) || [];
+  await idbSet(UNSAVED_TRACKING_KEY, true);
+  return [...(Array.isArray(browserCopy) ? browserCopy : []), ...stashed];
 }
 
 function readLegacyLocalStorageJson<T>(key: string): T | null {
@@ -200,10 +244,15 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
         }
 
         const kv = data.kv || {};
+        const { sessions, recoveredIds } = mergeUnsavedSessions(
+          Array.isArray(data.sessions) ? data.sessions : [],
+          await readUnsavedSessions()
+        );
         return {
           engine: 'sqlite',
           ftsEnabled: Boolean(data.ftsEnabled),
-          sessions: Array.isArray(data.sessions) && data.sessions.length > 0 ? data.sessions : undefined,
+          sessions: sessions.length > 0 ? sessions : undefined,
+          unsavedSessionIds: recoveredIds,
           routines: Array.isArray(data.routines) ? data.routines : undefined,
           routineRuns: Array.isArray(kv[PERSISTENCE_KEYS.routineRuns])
             ? (kv[PERSISTENCE_KEYS.routineRuns] as RoutineRun[])
@@ -278,40 +327,57 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
   }
 }
 
-let sessionSaveInFlight = false;
-let queuedSessionsToPersist: StudioSession[] | null = null;
+let sessionProblemListener: ((problem: SessionSaveProblem | null) => void) | null = null;
 
-async function flushQueuedSessionSaves(): Promise<void> {
-  if (sessionSaveInFlight) return;
-  sessionSaveInFlight = true;
-  try {
-    while (queuedSessionsToPersist !== null) {
-      const batch = queuedSessionsToPersist;
-      queuedSessionsToPersist = null;
-      await idbSet(PERSISTENCE_KEYS.sessions, batch);
-      if (serverStorageAvailable !== false) {
-        try {
-          const res = await fetch('/api/storage/sessions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
-            body: JSON.stringify({ sessions: batch }),
-          });
-          if (res.ok) {
-            serverStorageAvailable = true;
-          }
-        } catch {
-          // Fall through silently
-        }
+export function onSessionSaveProblem(
+  listener: (problem: SessionSaveProblem | null) => void
+): () => void {
+  sessionProblemListener = listener;
+  return () => {
+    if (sessionProblemListener === listener) sessionProblemListener = null;
+  };
+}
+
+const sessionSaver = createSessionSaver({
+  post: async ({ body }) => {
+    try {
+      const res = await fetch('/api/storage/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+        body,
+      });
+      if (res.ok) {
+        serverStorageAvailable = true;
+        return { ok: true, status: res.status };
       }
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      return { ok: false, status: res.status, error: data?.error || `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, status: 0, error: err instanceof Error ? err.message : undefined };
     }
-  } finally {
-    sessionSaveInFlight = false;
-  }
+  },
+  stashUnsaved: (sessions) =>
+    idbUpdate<Record<string, StudioSession>>(UNSAVED_SESSIONS_KEY, (current) => ({
+      ...(current || {}),
+      ...Object.fromEntries(sessions.map((s) => [s.id, s])),
+    })),
+  dropUnsaved: (ids) =>
+    idbUpdate<Record<string, StudioSession>>(UNSAVED_SESSIONS_KEY, (current) => {
+      const next = { ...(current || {}) };
+      for (const id of ids) delete next[id];
+      return next;
+    }),
+  onProblem: (problem) => sessionProblemListener?.(problem),
+});
+
+/** Records sessions loaded from the server, so only later changes are sent back. */
+export function markSessionsSaved(sessions: readonly StudioSession[]): void {
+  sessionSaver.markSaved(sessions);
 }
 
 export async function persistSessions(sessions: StudioSession[]): Promise<void> {
-  queuedSessionsToPersist = sessions;
-  await flushQueuedSessionSaves();
+  await idbSet(PERSISTENCE_KEYS.sessions, sessions);
+  await sessionSaver.save(sessions);
 }
 
 export async function persistRoutines(routines: Routine[]): Promise<void> {
