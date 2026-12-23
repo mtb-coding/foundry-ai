@@ -86,7 +86,7 @@ test('buildPrintableHtmlDocument escapes HTML in markdown and injects @page sizi
   assert.match(html, /<table><thead>/);
 });
 
-test('generatePdfBytes outputs valid multi-page selectable PDF binary for markdown and HTML', () => {
+test('generatePdfBytes outputs valid multi-page selectable PDF binary for markdown and HTML', async () => {
   const longContent = [
     '# Annual Architecture Review',
     '> Written with Unicode — smart “quotes” & arrows → checked.',
@@ -101,7 +101,7 @@ test('generatePdfBytes outputs valid multi-page selectable PDF binary for markdo
     ),
   ].join('\n\n');
 
-  const pdfBytes = generatePdfBytes({
+  const pdfBytes = await generatePdfBytes({
     title: 'Annual Architecture Review',
     content: longContent,
     pageSize: 'letter',
@@ -115,7 +115,7 @@ test('generatePdfBytes outputs valid multi-page selectable PDF binary for markdo
 
   assert.equal(sanitizePdfText('“smart”—test → ok'), '"smart" -- test -> ok');
 
-  const htmlPdf = generatePdfBytes({
+  const htmlPdf = await generatePdfBytes({
     title: 'HTML Invoice',
     content: '<html><body><h1>Invoice</h1><p>Amount due: $500</p></body></html>',
     format: 'html',

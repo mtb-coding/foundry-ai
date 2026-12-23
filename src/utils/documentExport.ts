@@ -1,6 +1,4 @@
 import DOMPurify from 'dompurify';
-import { jsPDF } from 'jspdf';
-import JSZip from 'jszip';
 import { tryParseMarkdownTable, type TableAlignment } from './markdownTables';
 import {
   buildPrintableLatexHtml,
@@ -742,12 +740,13 @@ ${printCss}
 /**
  * Generates a real, multi-page, selectable-text PDF binary (Uint8Array) using jsPDF.
  */
-export function generatePdfBytes(input: DocumentExportInput): Uint8Array {
+export async function generatePdfBytes(input: DocumentExportInput): Promise<Uint8Array> {
   const format = detectDocumentFormat(input.content, input.format);
   if (format === 'latex') {
     return generateLatexFallbackPdfBytes(input);
   }
 
+  const { jsPDF } = await import('jspdf');
   const pageSize = input.pageSize === 'a4' ? 'a4' : 'letter';
   const doc = new jsPDF({
     unit: 'pt',
@@ -1007,7 +1006,8 @@ export function generatePdfBytes(input: DocumentExportInput): Uint8Array {
 /**
  * Generates an academic serif PDF fallback for LaTeX documents when no local TeX compiler is installed.
  */
-function generateLatexFallbackPdfBytes(input: DocumentExportInput): Uint8Array {
+async function generateLatexFallbackPdfBytes(input: DocumentExportInput): Promise<Uint8Array> {
+  const { jsPDF } = await import('jspdf');
   const parsed = parseLatexDocument(input.content);
   const pageSize = input.pageSize === 'a4' ? 'a4' : 'letter';
   const doc = new jsPDF({
@@ -1514,6 +1514,7 @@ export async function generateDocxBytes(input: DocumentExportInput): Promise<Uin
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
 
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   zip.file('[Content_Types].xml', contentTypesXml);
   zip.file('_rels/.rels', relsXml);
@@ -1608,8 +1609,8 @@ export async function compileLatexViaBackend(source: string): Promise<LatexCompi
   }
 }
 
-export function downloadPdfDocument(input: DocumentExportInput): void {
-  const pdfBytes = generatePdfBytes(input);
+export async function downloadPdfDocument(input: DocumentExportInput): Promise<void> {
+  const pdfBytes = await generatePdfBytes(input);
   triggerBlobDownload(
     pdfBytes,
     'application/pdf',
@@ -1635,7 +1636,7 @@ export async function downloadSmartPdfDocument(
       );
       return { engine: compiled.engine || 'latex', native: true };
     }
-    const fallbackBytes = generatePdfBytes({ ...input, format: 'latex' });
+    const fallbackBytes = await generatePdfBytes({ ...input, format: 'latex' });
     triggerBlobDownload(
       fallbackBytes,
       'application/pdf',
@@ -1648,7 +1649,7 @@ export async function downloadSmartPdfDocument(
     };
   }
 
-  downloadPdfDocument(input);
+  await downloadPdfDocument(input);
   return { engine: 'built-in', native: false };
 }
 

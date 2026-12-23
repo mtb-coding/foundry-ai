@@ -1,4 +1,3 @@
-import mermaid from 'mermaid';
 import { sanitizeMermaidSvg } from './renderableTypes';
 
 export interface MermaidRenderResult {
@@ -143,6 +142,7 @@ async function tryParseAndRender(
   theme: 'dark' | 'light',
   idPrefix: string
 ): Promise<string> {
+  const { default: mermaid } = await import('mermaid');
   mermaid.initialize({
     startOnLoad: false,
     theme: theme === 'dark' ? 'dark' : 'default',
