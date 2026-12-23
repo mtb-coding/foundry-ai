@@ -22,6 +22,8 @@ export interface SandboxCapabilities {
 export interface SandboxedSpawnSpec {
   executable: string;
   args: string[];
+  /** Must be passed to `spawn`. Without it, Node escapes the command's quotes in a way cmd.exe doesn't understand. */
+  windowsVerbatimArguments: boolean;
   env: NodeJS.ProcessEnv;
   backendUsed: SandboxBackendKind;
   mode: SandboxMode;
@@ -164,13 +166,16 @@ export function buildSandboxedSpawnSpec(
     FOUNDRY_SANDBOX_MODE: mode,
   };
 
-  const shellBin = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
+  const isWindows = process.platform === 'win32';
+  const shellBin = isWindows ? 'cmd.exe' : '/bin/sh';
+  // With /s, cmd.exe removes the outer quotes and runs everything between them unchanged.
+  const shellArgs = isWindows ? ['/d', '/s', '/c', `"${command}"`] : ['-c', command];
 
   if (mode === 'off') {
     return {
       executable: shellBin,
       args: shellArgs,
+      windowsVerbatimArguments: isWindows,
       env: safeEnv,
       backendUsed: 'restricted-env',
       mode: 'off',
@@ -206,6 +211,7 @@ export function buildSandboxedSpawnSpec(
     return {
       executable: 'bwrap',
       args,
+      windowsVerbatimArguments: false,
       env: safeEnv,
       backendUsed: 'bwrap',
       mode,
@@ -219,6 +225,7 @@ export function buildSandboxedSpawnSpec(
     return {
       executable: 'sandbox-exec',
       args: ['-p', profile, '/bin/sh', '-c', command],
+      windowsVerbatimArguments: false,
       env: safeEnv,
       backendUsed: 'sandbox-exec',
       mode,
@@ -236,6 +243,7 @@ export function buildSandboxedSpawnSpec(
     return {
       executable: 'unshare',
       args,
+      windowsVerbatimArguments: false,
       env: safeEnv,
       backendUsed: 'unshare',
       mode,
@@ -256,6 +264,7 @@ export function buildSandboxedSpawnSpec(
   return {
     executable: shellBin,
     args: shellArgs,
+    windowsVerbatimArguments: isWindows,
     env: safeEnv,
     backendUsed: 'restricted-env',
     mode,

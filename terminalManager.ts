@@ -178,7 +178,7 @@ code = proc.wait()
 sys.exit(code if code >= 0 else 128 + abs(code))
 `.trim();
 
-function killChildTree(child: ChildProcess, signal: NodeJS.Signals): void {
+export function killChildTree(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (!pid || pid <= 0) return;
   if (process.platform === 'win32') {
@@ -299,6 +299,7 @@ export class TerminalManager {
         FORCE_COLOR: '0',
       },
       shell: false,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
