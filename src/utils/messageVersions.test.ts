@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ChatMessage } from '../types/harness';
 import {
   createVersionBranch,
-  getMessageVersionInfo,
+  getVersionInfoByGroup,
   switchMessageVersion,
 } from './messageVersions';
 
@@ -31,7 +31,7 @@ test('createVersionBranch preserves original tail and creates 2/2 switcher on re
   assert.equal(branched.messages[1].id, 'a1-v2');
   assert.equal(branched.messages[1].versionGroupId, 'vg-a1');
 
-  const info = getMessageVersionInfo(branched.messages[1], branched.versionGroups);
+  const info = getVersionInfoByGroup(branched.versionGroups)[branched.messages[1].versionGroupId!];
   assert.deepEqual(info, { groupId: 'vg-a1', index: 1, total: 2 });
 
   // Switch back to version 1/2 — downstream follow-up turns u2 & a2 must be restored losslessly
@@ -47,7 +47,7 @@ test('createVersionBranch preserves original tail and creates 2/2 switcher on re
     back.messages.map((m) => m.id),
     ['u1', 'a1', 'u2', 'a2']
   );
-  assert.deepEqual(getMessageVersionInfo(back.messages[1], back.versionGroups), {
+  assert.deepEqual(getVersionInfoByGroup(back.versionGroups)[back.messages[1].versionGroupId!], {
     groupId: 'vg-a1',
     index: 0,
     total: 2,
@@ -80,7 +80,7 @@ test('createVersionBranch supports multiple regenerations and preserves edits ad
   });
 
   assert.equal(v3.groupId, 'vg-u1');
-  assert.deepEqual(getMessageVersionInfo(v3.messages[0], v3.versionGroups), {
+  assert.deepEqual(getVersionInfoByGroup(v3.versionGroups)[v3.messages[0].versionGroupId!], {
     groupId: 'vg-u1',
     index: 2,
     total: 3,
@@ -121,5 +121,5 @@ test('switchMessageVersion ignores invalid or same-index requests', () => {
   });
   assert.equal(res.changed, false);
   assert.equal(res.messages, messages);
-  assert.equal(getMessageVersionInfo(messages[0], {}), null);
+  assert.deepEqual(getVersionInfoByGroup({}), {});
 });

@@ -123,19 +123,21 @@ export function switchMessageVersion(params: {
 }
 
 /**
- * Returns version switcher metadata (`index` is 0-based) if the message belongs
- * to a version group with at least 2 versions.
+ * Version switcher metadata (`index` is 0-based) for groups with at least 2 versions. Memoize the
+ * result so unchanged messages receive the same object on every render.
  */
-export function getMessageVersionInfo(
-  message: ChatMessage,
+export function getVersionInfoByGroup(
   versionGroups?: Record<string, MessageVersionGroup>
-): MessageVersionInfo | null {
-  if (!message.versionGroupId || !versionGroups) return null;
-  const group = versionGroups[message.versionGroupId];
-  if (!group || group.branches.length < 2) return null;
-  return {
-    groupId: group.id,
-    index: Math.max(0, Math.min(group.activeIndex, group.branches.length - 1)),
-    total: group.branches.length,
-  };
+): Record<string, MessageVersionInfo> {
+  const byGroup: Record<string, MessageVersionInfo> = {};
+  for (const [groupId, group] of Object.entries(versionGroups || {})) {
+    if (group.branches.length < 2) continue;
+    byGroup[groupId] = {
+      groupId: group.id,
+      index: Math.max(0, Math.min(group.activeIndex, group.branches.length - 1)),
+      total: group.branches.length,
+    };
+  }
+  return byGroup;
 }
+
