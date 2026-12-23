@@ -141,6 +141,23 @@ Open the **Files** tab in the Studio pane to manage project files:
 
 ---
 
+## Using Foundry from Another Device
+
+Foundry accepts connections only from this computer by default. To allow other devices on your network, set `HOST=0.0.0.0` before you start `server.ts`, then open the link it prints:
+
+```
+http://192.168.1.5:3000/?key=...
+```
+
+- **Anyone with the access key can run commands on this computer.** Share it only with people you trust.
+- The connection is not encrypted, so use it only on networks you trust. For anything else, put an HTTPS reverse proxy in front, set `FOUNDRY_ACCESS_KEY`, and list the proxy's host name in `FOUNDRY_ALLOWED_HOSTS`. The proxy must pass on the original `Host` header and set `X-Forwarded-For` and `X-Forwarded-Proto`; without them, Foundry can mistake its requests for local ones.
+- The key changes at every start. Set `FOUNDRY_ACCESS_KEY` (at least 16 characters) to keep the same one.
+- This computer doesn't need the key when you open `http://localhost:3000`.
+- Browsers allow the microphone only on HTTPS or localhost, so voice input doesn't work over plain HTTP.
+- In development mode, artifact previews don't load on other devices. Use the production build.
+
+---
+
 ## Running Tests
 
 Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent tool runner, renderables, embeddings, context compaction, persistent memory):
@@ -160,4 +177,4 @@ python -m unittest -v backend_test.py
 - **Ollama shows "Unreachable"**: Ensure `ollama serve` is running on `127.0.0.1:11434`. Use **Server Proxy (`/api/ollama`)** transport (default) so you don't hit browser CORS blocks.
 - **`ERESOLVE` during `npm install`**: Included `.npmrc` sets `legacy-peer-deps=true`; if installing manually, pass `--legacy-peer-deps`.
 - **Blank page on Windows with `backend.py`**: Always open the app via `http://127.0.0.1:3000` served by `backend.py` (never double-click `dist\index.html` directly as a `file://` URL).
-- **Local server bind**: `server.ts` and `backend.py` listen on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. Set `HOST` only if you intend to expose the server on another interface.
+- **Local server bind**: `server.ts` and `backend.py` listen on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. To open Foundry from other devices, see [Using Foundry from Another Device](#using-foundry-from-another-device).

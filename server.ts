@@ -35,13 +35,19 @@ import {
   injectFoundryToken,
   isAllowedApiHost,
   isAllowedApiOrigin,
-  isLoopbackBindHost,
+  isApiPath,
   isNullOriginStaticAssetPath,
   normalizeSafeCloudBase,
   normalizeSafeOllamaBase,
   normalizeSafeOpenAiBase,
   tokensMatch,
 } from './localSecurity';
+import {
+  ACCESS_FORM_PATH,
+  createNetworkAccess,
+  describeNetworkAccess,
+  renderAccessPage,
+} from './networkAccess';
 import { createVoiceRouter } from './serverVoiceRoutes';
 import { createReleasesRouter } from './serverReleasesRoute';
 import {
@@ -349,13 +355,23 @@ function requireFoundryToken(req: Request, res: Response, next: NextFunction): v
 }
 
 async function startServer() {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const networkAccess = createNetworkAccess({ host: HOST, isProduction });
   const app = express();
   app.use(express.json({ limit: '50mb' }));
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    if (!req.path.startsWith('/api')) {
+    let isNetworkClient = false;
+    if (networkAccess && !(req.method === 'POST' && req.path === ACCESS_FORM_PATH)) {
+      const { key } = req.query;
+      const isKeyLink = req.method === 'GET' && !isApiPath(req.path) && typeof key === 'string';
+      const kind = checkNetworkAccess(req, res, isKeyLink ? key : undefined);
+      if (!kind) return;
+      isNetworkClient = kind !== 'local';
+    }
+    if (!isApiPath(req.path)) {
       // Allow opaque-origin (sandbox="allow-scripts") preview iframe to load static JS/CSS/font assets,
       // while never setting CORS headers on HTML documents, SPA fallback routes, or /api/*.
       if (req.headers.origin === 'null' && isNullOriginStaticAssetPath(req.path)) {
@@ -365,11 +381,11 @@ async function startServer() {
       return;
     }
     const listenPort = req.socket.localPort || PORT;
-    if (!isAllowedApiHost(req.headers.host, listenPort)) {
+    if (!isNetworkClient && !isAllowedApiHost(req.headers.host, listenPort)) {
       res.status(403).json({ error: 'Forbidden host' });
       return;
     }
-    if (!isAllowedApiOrigin(req.headers.origin, listenPort)) {
+    if (!isNetworkClient && !isAllowedApiOrigin(req.headers.origin, listenPort)) {
       res.status(403).json({ error: 'Forbidden origin' });
       return;
     }
@@ -378,6 +394,39 @@ async function startServer() {
       return;
     }
     next();
+  });
+
+  /** Returns how the request may continue, or null after answering it. */
+  function checkNetworkAccess(req: Request, res: Response, submittedKey?: string) {
+    if (!networkAccess) return 'local';
+    const decision = networkAccess.check({
+      method: req.method,
+      path: req.path,
+      remoteAddress: req.socket.remoteAddress,
+      localPort: req.socket.localPort || PORT,
+      headers: req.headers,
+      submittedKey,
+    });
+    if (decision.kind === 'signed-in') {
+      res.setHeader('Set-Cookie', decision.cookie);
+      res.redirect(303, '/');
+      return null;
+    }
+    if (decision.kind !== 'denied') return decision.kind;
+    res.status(decision.status).setHeader('Cache-Control', 'no-store');
+    if (isApiPath(req.path)) {
+      res.json({ error: decision.reason || 'Access key required' });
+    } else {
+      // With `no-referrer`, browsers send `Origin: null` when the form is submitted.
+      res.setHeader('Referrer-Policy', 'same-origin');
+      res.type('html').send(renderAccessPage(decision.reason));
+    }
+    return null;
+  }
+
+  app.post(ACCESS_FORM_PATH, express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    const kind = checkNetworkAccess(req, res, String(req.body?.key ?? ''));
+    if (kind) res.redirect(303, '/');
   });
 
   app.get('/api/ollama/health', async (req, res) => {
@@ -3123,7 +3172,7 @@ async function startServer() {
     res.type('html').send(html);
   };
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProduction) {
     app.use((req, res, next) => {
       const reqPath = req.path.toLowerCase();
       if (reqPath === '/' || reqPath === '/index.html') {
@@ -3155,20 +3204,23 @@ async function startServer() {
       sendIndexedHtml(res, indexPath);
     });
     app.use(express.static(distPath, { index: false }));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      // Asset paths skip the access key, so a missing one must never return the page with the token.
+      if (isNullOriginStaticAssetPath(req.path)) {
+        res.sendStatus(404);
+        return;
+      }
       sendIndexedHtml(res, indexPath);
     });
   }
 
-  if (!isLoopbackBindHost(HOST)) {
-    console.warn(
-      `Warning: HOST is set to ${HOST}, which is not a loopback address. Workspace and model-management APIs will be reachable on that interface.`
-    );
-  }
-
   app.listen(PORT, HOST, () => {
     console.log(`Foundry server listening on http://${HOST}:${PORT}`);
+    if (networkAccess) console.warn(describeNetworkAccess(networkAccess, HOST, PORT));
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});

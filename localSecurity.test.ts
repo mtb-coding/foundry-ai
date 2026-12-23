@@ -6,6 +6,7 @@ import {
   injectFoundryToken,
   isAllowedApiHost,
   isAllowedApiOrigin,
+  isApiPath,
   isLoopbackBindHost,
   isNullOriginStaticAssetPath,
   isVoiceApiKeyAllowedForTarget,
@@ -159,3 +160,11 @@ test('isVoiceApiKeyAllowedForTarget limits LOCAL_VOICE_API_KEY to loopback or ex
 });
 
 
+
+test('API paths are recognised in any case, as Express does', () => {
+  for (const path of ['/api', '/api/workspace/exec', '/API/workspace/exec', '/Api/x.js']) {
+    assert.equal(isApiPath(path), true, path);
+    assert.equal(isNullOriginStaticAssetPath(path), false, path);
+  }
+  assert.equal(isApiPath('/apiary'), false);
+});
