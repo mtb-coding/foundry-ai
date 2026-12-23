@@ -264,6 +264,7 @@ import { AskUserCard } from './components/AskUserCard';
 import { RoutingDisambiguationCard } from './components/RoutingDisambiguationCard';
 import { findActiveClarificationStep } from './utils/agentActivityTimeline';
 import { CommandPalette } from './components/CommandPalette';
+import { ProjectModal } from './components/ProjectModal';
 import {
   APP_VERSION,
   createInitialReleasesState,
@@ -343,9 +344,6 @@ const GitPanel = lazy(() =>
 );
 const MemoryModal = lazy(() =>
   import('./components/MemoryModal').then((m) => ({ default: m.MemoryModal }))
-);
-const ProjectModal = lazy(() =>
-  import('./components/ProjectModal').then((m) => ({ default: m.ProjectModal }))
 );
 const RoutinesView = lazy(() =>
   import('./components/RoutinesView').then((m) => ({ default: m.RoutinesView }))
