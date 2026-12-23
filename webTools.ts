@@ -192,7 +192,7 @@ const FETCH_TIMEOUT_MS = 10_000;
 const USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0';
 const API_USER_AGENT =
-  'FoundryLocalStudio/1.0 (https://localhost; local coding assistant)';
+  'FoundryLocalStudio/1.0 (https://github.com/mtb-coding/foundry-ai; local coding assistant)';
 
 const SAFE_RASTER_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -252,7 +252,7 @@ function isLikelyDecorativeOrTrackingImage(
   if (isLikelyUnsafeOrNonRasterImageUrl(url)) return true;
   const lower = url.toLowerCase();
   if (
-    /(?:1x1|spacer|pixel|beacon|blank\.gif|transparent\.gif|doubleclick\.net|googlesyndication|facebook\.com\/tr|analytics|tracking|gravatar\.com\/avatar|emoji|twemoji|s\.w\.org\/images\/core\/emoji)/i.test(
+    /(?:1x1|spacer|pixel|beacon|blank\.gif|transparent\.gif|doubleclick\.net|googlesyndication|facebook\.com\/tr|analytics|tracking|gravatar\.com\/avatar|emoji|twemoji|s\.w\.org\/images\/core\/emoji|(?:^|[/_-])(?:grey[-_]?)?placeholder(?:\.[a-z0-9]+)?(?:[?#]|$)|loading[-_]?spinner)/i.test(
       lower
     )
   ) {
@@ -529,10 +529,458 @@ function resolveSafeHttpUrl(href: string, baseUrl?: string): string | null {
   }
 }
 
+/**
+ * Linear-time, quote-aware HTML tag stripper. Unlike `/<[^>]+>/g`, this never splits on
+ * literal `>` characters inside double- or single-quoted attributes (such as embedded JSON
+ * `data-props` payloads on Hugging Face, GitHub, or Next.js/SvelteKit SSR pages).
+ */
+function stripHtmlTags(html: string, replacement = ''): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+    const nextCh = html[lt + 1];
+    if (!nextCh || !/[a-zA-Z/!?]/.test(nextCh)) {
+      i = lt + 1;
+      continue;
+    }
+    if (html.startsWith('<!--', lt)) {
+      parts.push(html.slice(cursor, lt));
+      const commentEnd = html.indexOf('-->', lt + 4);
+      i = commentEnd === -1 ? html.length : commentEnd + 3;
+      cursor = i;
+      continue;
+    }
+    const gt = findTagCloseIndex(html, lt);
+    if (gt === -1) {
+      parts.push(html.slice(cursor, lt));
+      cursor = html.length;
+      break;
+    }
+    parts.push(html.slice(cursor, lt));
+    if (replacement) parts.push(replacement);
+    i = gt + 1;
+    cursor = i;
+  }
+  if (cursor < html.length) {
+    parts.push(html.slice(cursor));
+  }
+  return parts.join('');
+}
+
 function stripTags(html: string): string {
-  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
+  return decodeHtmlEntities(stripHtmlTags(html, ' '))
     .replace(/[ \t]+/g, ' ')
     .trim();
+}
+
+const WIKIMEDIA_ROOT_DOMAINS = [
+  'wikipedia.org',
+  'wikimedia.org',
+  'wiktionary.org',
+  'wikibooks.org',
+  'wikiquote.org',
+  'wikisource.org',
+  'wikinews.org',
+  'wikiversity.org',
+  'wikivoyage.org',
+  'wikidata.org',
+  'mediawiki.org',
+];
+
+export function isWikimediaHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return WIKIMEDIA_ROOT_DOMAINS.some((root) => lower === root || lower.endsWith(`.${root}`));
+}
+
+const HTML_VOID_ELEMENTS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+
+const HTML_RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'noscript', 'textarea', 'title']);
+
+const STRIP_ALWAYS_TAGS = new Set([
+  'script', 'style', 'noscript', 'svg', 'iframe', 'canvas', 'template',
+  'nav', 'footer', 'aside', 'dialog', 'form', 'menu', 'select',
+]);
+
+const STRIP_ARIA_ROLES = new Set([
+  'navigation', 'banner', 'contentinfo', 'complementary', 'search',
+  'dialog', 'alertdialog', 'menubar', 'menu', 'toolbar',
+]);
+
+const STRIP_ID_RE =
+  /^(?:p-lang-btn|p-lang-btn-sticky-header|p-views|p-cactions|p-tb|p-personal|p-search|mw-navigation|mw-head|mw-panel|catlinks|toc|gtoc|toc-picker|column2|sidebar|table-of-contents|breadcrumbs|cookie-banner|cookie-consent|consent-banner|onetrust-consent-sdk|siteSub|contentSub|jump-to-nav)$/i;
+
+const STRIP_CLASS_TOKEN_RE =
+  /^(?:mw-editsection|mw-jump-link|mw-empty-elt|mw-indicators|mw-portlet-lang|interlanguage-link|vector-page-titlebar|vector-page-toolbar|vector-column-start|vector-column-end|vector-header-container|vector-dropdown-content|vector-toc|navbox|navbox-styles|vertical-navbox|sistersitebox|printfooter|catlinks|noprint|noexcerpt|shortdescription|skip-to-content|skip-link|sr-only|visually-hidden|screen-reader-text|toc|table-of-contents|picker-header|breadcrumbs|breadcrumb|cookie-banner|cookie-consent|consent-banner|js-repo-nav|UnderlineNav|pagehead-actions|AppHeader|HeaderMenu)$/i;
+
+function findTagCloseIndex(html: string, startIdx: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = startIdx + 1; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findRawTextCloseEnd(html: string, afterOpenIdx: number, tagName: string): number {
+  const closeNeedle = `</${tagName}`;
+  const lower = html.toLowerCase();
+  let searchFrom = afterOpenIdx;
+  while (searchFrom < lower.length) {
+    const closeIdx = lower.indexOf(closeNeedle, searchFrom);
+    if (closeIdx === -1) return html.length;
+    const afterName = closeIdx + closeNeedle.length;
+    const nextCh = lower[afterName];
+    if (!nextCh || nextCh === '>' || /\s/.test(nextCh)) {
+      const gt = lower.indexOf('>', afterName);
+      return gt === -1 ? html.length : gt + 1;
+    }
+    searchFrom = afterName;
+  }
+  return html.length;
+}
+
+function parseTagToken(
+  html: string,
+  ltIdx: number,
+  gtIdx: number
+): { isClosing: boolean; tagName: string; attrs: string; selfClosing: boolean } | null {
+  let pos = ltIdx + 1;
+  while (pos < gtIdx && /\s/.test(html[pos])) pos += 1;
+  if (pos >= gtIdx) return null;
+  const isClosing = html[pos] === '/';
+  if (isClosing) {
+    pos += 1;
+    while (pos < gtIdx && /\s/.test(html[pos])) pos += 1;
+  }
+  const nameStart = pos;
+  while (pos < gtIdx && /[a-zA-Z0-9:-]/.test(html[pos])) pos += 1;
+  if (pos === nameStart) return null;
+  const tagName = html.slice(nameStart, pos).toLowerCase();
+  const attrs = isClosing ? '' : html.slice(pos, gtIdx);
+  const selfClosing =
+    !isClosing && (html[gtIdx - 1] === '/' || HTML_VOID_ELEMENTS.has(tagName));
+  return { isClosing, tagName, attrs, selfClosing };
+}
+
+function shouldStripElementByAttrs(attrs: string): boolean {
+  if (!attrs || !attrs.trim()) return false;
+  if (/(?:^|\s)hidden(?=\s|$|=\s*["']?(?:hidden)?["']?(?:\s|$))/i.test(attrs)) {
+    return true;
+  }
+  const ariaHidden = extractAttrValue(attrs, 'aria-hidden');
+  if (ariaHidden && ariaHidden.toLowerCase() === 'true') {
+    return true;
+  }
+  const ariaModal = extractAttrValue(attrs, 'aria-modal');
+  if (ariaModal && ariaModal.toLowerCase() === 'true') {
+    return true;
+  }
+  const styleVal = extractAttrValue(attrs, 'style');
+  if (styleVal && /\bdisplay\s*:\s*none\b/i.test(styleVal)) {
+    return true;
+  }
+  const roleVal = extractAttrValue(attrs, 'role');
+  if (roleVal && STRIP_ARIA_ROLES.has(roleVal.toLowerCase())) {
+    return true;
+  }
+  const idVal = extractAttrValue(attrs, 'id');
+  if (idVal && STRIP_ID_RE.test(idVal)) {
+    return true;
+  }
+  const classVal = extractAttrValue(attrs, 'class');
+  if (classVal && classVal.split(/\s+/).some((token) => STRIP_CLASS_TOKEN_RE.test(token))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts the inner HTML of the first balanced element matching `matchesOpenTag` in O(n) time.
+ * Handles nested elements of the same tag name as well as pages truncated before the closing tag.
+ */
+function extractBalancedElementInnerHtml(
+  html: string,
+  matchesOpenTag: (tagName: string, attrs: string) => boolean
+): string | null {
+  let i = 0;
+  let targetTag: string | null = null;
+  let innerStart = -1;
+  let depth = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+
+    if (html.startsWith('<!--', lt)) {
+      const commentEnd = html.indexOf('-->', lt + 4);
+      i = commentEnd === -1 ? html.length : commentEnd + 3;
+      continue;
+    }
+    if (html[lt + 1] === '!' || html[lt + 1] === '?') {
+      const gt = findTagCloseIndex(html, lt);
+      i = gt === -1 ? html.length : gt + 1;
+      continue;
+    }
+
+    const gt = findTagCloseIndex(html, lt);
+    if (gt === -1) break;
+
+    const token = parseTagToken(html, lt, gt);
+    if (!token) {
+      i = lt + 1;
+      continue;
+    }
+
+    if (targetTag === null) {
+      if (!token.isClosing && matchesOpenTag(token.tagName, token.attrs)) {
+        if (token.selfClosing) return '';
+        targetTag = token.tagName;
+        innerStart = gt + 1;
+        depth = 1;
+        i = gt + 1;
+        continue;
+      }
+      if (!token.isClosing && !token.selfClosing && HTML_RAW_TEXT_ELEMENTS.has(token.tagName)) {
+        i = findRawTextCloseEnd(html, gt + 1, token.tagName);
+        continue;
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    if (token.tagName === targetTag) {
+      if (token.isClosing) {
+        depth -= 1;
+        if (depth === 0) {
+          return html.slice(innerStart, lt);
+        }
+      } else if (!token.selfClosing) {
+        depth += 1;
+      }
+      i = gt + 1;
+      continue;
+    }
+
+    if (!token.isClosing && !token.selfClosing && HTML_RAW_TEXT_ELEMENTS.has(token.tagName)) {
+      i = findRawTextCloseEnd(html, gt + 1, token.tagName);
+      continue;
+    }
+
+    i = gt + 1;
+  }
+
+  return targetTag !== null && innerStart >= 0 ? html.slice(innerStart) : null;
+}
+
+/**
+ * Strips comments and balanced non-content elements (scripts, styles, navigation/sidebars,
+ * hidden/aria-hidden blocks, and MediaWiki interlanguage/toolbar/edit-link chrome) in O(n) time.
+ */
+function removeNonContentHtmlElements(html: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+
+    if (html.startsWith('<!--', lt)) {
+      parts.push(html.slice(cursor, lt));
+      const commentEnd = html.indexOf('-->', lt + 4);
+      i = commentEnd === -1 ? html.length : commentEnd + 3;
+      cursor = i;
+      continue;
+    }
+    if (html[lt + 1] === '!' || html[lt + 1] === '?') {
+      const gt = findTagCloseIndex(html, lt);
+      i = gt === -1 ? html.length : gt + 1;
+      continue;
+    }
+
+    const gt = findTagCloseIndex(html, lt);
+    if (gt === -1) break;
+
+    const token = parseTagToken(html, lt, gt);
+    if (!token) {
+      i = lt + 1;
+      continue;
+    }
+
+    if (
+      !token.isClosing &&
+      (STRIP_ALWAYS_TAGS.has(token.tagName) || shouldStripElementByAttrs(token.attrs))
+    ) {
+      parts.push(html.slice(cursor, lt));
+      if (token.selfClosing) {
+        i = gt + 1;
+      } else if (HTML_RAW_TEXT_ELEMENTS.has(token.tagName)) {
+        i = findRawTextCloseEnd(html, gt + 1, token.tagName);
+      } else {
+        const skipTag = token.tagName;
+        let depth = 1;
+        let j = gt + 1;
+        while (j < html.length && depth > 0) {
+          const nextLt = html.indexOf('<', j);
+          if (nextLt === -1) {
+            j = html.length;
+            break;
+          }
+          if (html.startsWith('<!--', nextLt)) {
+            const commentEnd = html.indexOf('-->', nextLt + 4);
+            j = commentEnd === -1 ? html.length : commentEnd + 3;
+            continue;
+          }
+          if (html[nextLt + 1] === '!' || html[nextLt + 1] === '?') {
+            const nextGt = findTagCloseIndex(html, nextLt);
+            j = nextGt === -1 ? html.length : nextGt + 1;
+            continue;
+          }
+          const nextGt = findTagCloseIndex(html, nextLt);
+          if (nextGt === -1) {
+            j = html.length;
+            break;
+          }
+          const innerTok = parseTagToken(html, nextLt, nextGt);
+          if (!innerTok) {
+            j = nextLt + 1;
+            continue;
+          }
+          if (innerTok.tagName === skipTag) {
+            if (innerTok.isClosing) depth -= 1;
+            else if (!innerTok.selfClosing) depth += 1;
+            j = nextGt + 1;
+          } else if (
+            !innerTok.isClosing &&
+            !innerTok.selfClosing &&
+            HTML_RAW_TEXT_ELEMENTS.has(innerTok.tagName)
+          ) {
+            j = findRawTextCloseEnd(html, nextGt + 1, innerTok.tagName);
+          } else {
+            j = nextGt + 1;
+          }
+        }
+        i = j;
+      }
+      cursor = i;
+      continue;
+    }
+
+    if (!token.isClosing && !token.selfClosing && HTML_RAW_TEXT_ELEMENTS.has(token.tagName)) {
+      i = findRawTextCloseEnd(html, gt + 1, token.tagName);
+      continue;
+    }
+
+    i = gt + 1;
+  }
+
+  parts.push(html.slice(cursor));
+  return parts.join('');
+}
+
+function extractMetaDescription(html: string): string {
+  const metaMatches = html.matchAll(/<meta\b([^>]+)>/gi);
+  for (const match of metaMatches) {
+    const attrs = match[1] || '';
+    const name = (extractAttrValue(attrs, 'name') || extractAttrValue(attrs, 'property') || '').toLowerCase();
+    if (name === 'description' || name === 'og:description') {
+      const content = extractAttrValue(attrs, 'content');
+      if (content) return content.trim();
+    }
+  }
+  return '';
+}
+
+function countOpeningTag(html: string, targetTag: string, maxCount = 5): number {
+  let count = 0;
+  let i = 0;
+  const target = targetTag.toLowerCase();
+  while (i < html.length && count < maxCount) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      i = end === -1 ? html.length : end + 3;
+      continue;
+    }
+    const gt = findTagCloseIndex(html, lt);
+    if (gt === -1) break;
+    const tok = parseTagToken(html, lt, gt);
+    if (tok && !tok.isClosing && tok.tagName === target) {
+      count += 1;
+    }
+    if (tok && !tok.isClosing && !tok.selfClosing && HTML_RAW_TEXT_ELEMENTS.has(tok.tagName)) {
+      i = findRawTextCloseEnd(html, gt + 1, tok.tagName);
+      continue;
+    }
+    i = gt + 1;
+  }
+  return count;
+}
+
+function extractEmbeddedGitHubContent(
+  html: string
+): { kind: 'readme'; richTextHtml: string } | { kind: 'blob'; path: string; rawLines: string[] } | null {
+  const scriptRe = /<script\b[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  for (const match of html.matchAll(scriptRe)) {
+    const rawJson = match[1];
+    if (!rawJson) continue;
+    if (!rawJson.includes('"richText"') && !rawJson.includes('"rawLines"')) continue;
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      const payload = (parsed.payload as Record<string, unknown> | undefined) ?? parsed;
+
+      const repoRoute = payload.codeViewRepoRoute as Record<string, unknown> | undefined;
+      const overview = repoRoute?.overview as Record<string, unknown> | undefined;
+      const overviewFiles = overview?.overviewFiles as Array<Record<string, unknown>> | undefined;
+      if (Array.isArray(overviewFiles)) {
+        const readme = overviewFiles.find(
+          (f) => typeof f?.richText === 'string' && String(f.richText).trim().length > 40
+        );
+        if (readme && typeof readme.richText === 'string') {
+          return { kind: 'readme', richTextHtml: readme.richText };
+        }
+      }
+
+      const blob = payload.blob as Record<string, unknown> | undefined;
+      if (blob && Array.isArray(blob.rawLines) && blob.rawLines.length > 0) {
+        const lines = blob.rawLines.filter((l): l is string => typeof l === 'string');
+        if (lines.length > 0) {
+          const path = typeof payload.path === 'string' ? payload.path : '';
+          return { kind: 'blob', path, rawLines: lines };
+        }
+      }
+    } catch {
+      // ignore non-matching JSON script blocks
+    }
+  }
+  return null;
+}
+
+function inferCodeFenceLanguage(filePath: string): string {
+  const ext = filePath.split('.').pop()?.toLowerCase() || '';
+  const map: Record<string, string> = {
+    ts: 'ts', tsx: 'tsx', js: 'js', jsx: 'jsx', mjs: 'js', cjs: 'js',
+    py: 'python', rs: 'rust', go: 'go', java: 'java', kt: 'kotlin',
+    c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cs: 'csharp', rb: 'ruby',
+    php: 'php', sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell',
+    json: 'json', yaml: 'yaml', yml: 'yaml', toml: 'toml', xml: 'xml',
+    html: 'html', css: 'css', scss: 'scss', sql: 'sql', graphql: 'graphql',
+    dockerfile: 'dockerfile', makefile: 'makefile',
+  };
+  return map[ext] || '';
 }
 
 export function htmlToCleanMarkdown(
@@ -541,32 +989,128 @@ export function htmlToCleanMarkdown(
 ): { title: string; markdown: string; images: ExtractedWebImage[] } {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? stripTags(titleMatch[1]) : '';
+  const metaDescription = extractMetaDescription(html);
   const ogImage = extractOpenGraphImage(html, sourceUrl);
 
-  // Prefer <main> or <article> when it contains meaningful body text
-  let working = html;
-  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  if (bodyMatch) working = bodyMatch[1];
+  const sourceHost = (() => {
+    if (!sourceUrl) return '';
+    try {
+      return new URL(sourceUrl).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  })();
 
-  const mainMatch = working.match(/<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)>/i);
-  if (mainMatch && stripTags(mainMatch[1]).length >= 200) {
-    working = mainMatch[1];
+  // GitHub repo overview & blob pages render their primary content inside embedded JSON
+  // script payloads while `<main>` is dominated by navigation, login links, and file tables.
+  if (sourceHost === 'github.com' || sourceHost === 'www.github.com') {
+    const embedded = extractEmbeddedGitHubContent(html);
+    if (embedded?.kind === 'blob') {
+      const content = embedded.rawLines.join('\n');
+      const isPlainDoc = /\.(?:md|mdx|markdown|txt|rst)$/i.test(embedded.path);
+      const lang = isPlainDoc ? '' : inferCodeFenceLanguage(embedded.path);
+      const heading = embedded.path || title || 'GitHub file';
+      const body = isPlainDoc ? content : `\`\`\`${lang}\n${content}\n\`\`\``;
+      return {
+        title: title || heading,
+        markdown: `# ${heading}\n\n${body}`.trim(),
+        images: ogImage ? [{ url: ogImage.url, alt: sanitizeMarkdownAlt(title || ogImage.alt, 'GitHub preview') }] : [],
+      };
+    }
+    if (embedded?.kind === 'readme') {
+      const readmeConverted = htmlToCleanMarkdown(
+        `<html><head><title>${title}</title></head><body>${embedded.richTextHtml}</body></html>`,
+        sourceUrl
+      );
+      const intro = metaDescription && !readmeConverted.markdown.includes(metaDescription)
+        ? `> ${metaDescription}\n\n`
+        : '';
+      const combined = `${intro}${readmeConverted.markdown}`.trim();
+      return {
+        title: title || readmeConverted.title,
+        markdown: combined,
+        images: readmeConverted.images.length > 0
+          ? readmeConverted.images
+          : ogImage
+          ? [{ url: ogImage.url, alt: sanitizeMarkdownAlt(title || ogImage.alt, 'Repository preview') }]
+          : [],
+      };
+    }
   }
 
-  // Remove non-content elements
-  working = working
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(script|style|noscript|svg|iframe|canvas|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  // Extract primary body container (supports truncated large HTML documents cleanly)
+  let working = extractBalancedElementInnerHtml(html, (tag) => tag === 'body') ?? html;
+
+  // Prefer MediaWiki/Wikipedia article body (#mw-content-text) when present so interlanguage links,
+  // page toolbars, and sidebars never crowd out the article text.
+  const firstHeadingHtml = extractBalancedElementInnerHtml(
+    working,
+    (tag, attrs) => tag === 'h1' && extractAttrValue(attrs, 'id')?.toLowerCase() === 'firstheading'
+  );
+  const mwContentHtml = extractBalancedElementInnerHtml(
+    working,
+    (tag, attrs) =>
+      (tag === 'div' || tag === 'section') &&
+      extractAttrValue(attrs, 'id')?.toLowerCase() === 'mw-content-text'
+  );
+  let headingPrefix = '';
+  let isMediaWikiPage = false;
+
+  if (mwContentHtml && stripTags(mwContentHtml).length >= 100) {
+    working = mwContentHtml;
+    headingPrefix = firstHeadingHtml ? stripTags(firstHeadingHtml) : '';
+    isMediaWikiPage = true;
+  } else {
+    // Prefer dedicated API documentation body (#apicontent, e.g. Node.js docs) before falling back to <main>/<article>
+    const apiContentHtml = extractBalancedElementInnerHtml(
+      working,
+      (tag, attrs) =>
+        (tag === 'div' || tag === 'section') &&
+        extractAttrValue(attrs, 'id')?.toLowerCase() === 'apicontent'
+    );
+    if (apiContentHtml && stripTags(apiContentHtml).length >= 200) {
+      working = apiContentHtml;
+    } else {
+      const mainHtml = extractBalancedElementInnerHtml(
+        working,
+        (tag, attrs) =>
+          tag === 'main' || extractAttrValue(attrs, 'role')?.toLowerCase() === 'main'
+      );
+      if (mainHtml && stripTags(mainHtml).length >= 200) {
+        working = mainHtml;
+        // If `<main>` contains a single primary `<article>` (not a feed/listing of many cards),
+        // prefer `<article>` to drop breadcrumbs, repo toolbars, and right-rail chrome.
+        const articleCount = countOpeningTag(working, 'article', 3);
+        if (articleCount >= 1 && articleCount <= 2) {
+          const articleHtml = extractBalancedElementInnerHtml(working, (tag) => tag === 'article');
+          if (articleHtml && stripTags(articleHtml).length >= 400) {
+            working = articleHtml;
+          }
+        }
+      } else {
+        const articleCount = countOpeningTag(working, 'article', 3);
+        if (articleCount >= 1 && articleCount <= 2) {
+          const articleHtml = extractBalancedElementInnerHtml(working, (tag) => tag === 'article');
+          if (articleHtml && stripTags(articleHtml).length >= 250) {
+            working = articleHtml;
+          }
+        }
+      }
+    }
+  }
+
+  // Remove non-content elements (scripts, styles, nav/aside/footer, forms, dialogs, hidden blocks, wiki/docs chrome)
+  working = removeNonContentHtmlElements(working);
 
   // Preserve fenced code blocks before collapsing whitespace
   const codePlaceholders: string[] = [];
   working = working.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner) => {
     const langMatch = inner.match(/<code\b[^>]*class=["'][^"']*(?:language|lang)-([a-zA-Z0-9_+-]+)/i);
     const lang = langMatch ? langMatch[1].toLowerCase() : '';
-    const codeText = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '');
+    const codeText = decodeHtmlEntities(stripHtmlTags(inner, '')).replace(/^\n+|\n+$/g, '');
     const token = `__FOUNDRY_CODE_BLOCK_${codePlaceholders.length}__`;
-    codePlaceholders.push(`\n\n\`\`\`${lang}\n${codeText}\n\`\`\`\n\n`);
-    return token;
+    codePlaceholders.push(`\`\`\`${lang}\n${codeText}\n\`\`\``);
+    return `\n\n${token}\n\n`;
   });
 
   // Extract meaningful content images before stripping tags
@@ -603,15 +1147,20 @@ export function htmlToCleanMarkdown(
     return txt ? `\`${txt}\`` : '';
   });
 
-  // Headings
+  // Headings (strip trailing anchor/permalink glyphs like `¶`, `#`, zero-width spaces)
   for (let level = 1; level <= 6; level++) {
     const hashes = '#'.repeat(level);
     const re = new RegExp(`<h${level}\\b[^>]*>([\\s\\S]*?)<\\/h${level}>`, 'gi');
     working = working.replace(re, (_m, inner) => {
-      const txt = stripTags(inner);
+      const txt = stripTags(inner)
+        .replace(/\u200b/g, '')
+        .replace(/\s*[¶#§]+$/, '')
+        .trim();
       return txt ? `\n\n${hashes} ${txt}\n\n` : '';
     });
   }
+
+  const compactWikiInternalLinks = isWikimediaHost(sourceHost) || isMediaWikiPage;
 
   // Links (preserve image tokens inside anchor tags if no text label)
   working = working.replace(
@@ -622,7 +1171,24 @@ export function htmlToCleanMarkdown(
       const resolved = resolveSafeHttpUrl(href, sourceUrl);
       const imgPart = imgTokens ? `\n\n${imgTokens.join('\n\n')}\n\n` : '';
       if (!label) return imgPart;
-      return `${imgPart}${resolved ? `[${label}](${resolved})` : label}`;
+      let omitWikiInternalUrl = false;
+      if (compactWikiInternalLinks && resolved) {
+        try {
+          const target = new URL(resolved);
+          const targetHost = target.hostname.toLowerCase();
+          if (
+            (targetHost === sourceHost || isWikimediaHost(targetHost)) &&
+            (target.pathname.startsWith('/wiki/') ||
+              target.pathname.startsWith('/w/') ||
+              target.pathname.startsWith('/title/'))
+          ) {
+            omitWikiInternalUrl = true;
+          }
+        } catch {
+          // keep link as-is
+        }
+      }
+      return `${imgPart}${resolved && !omitWikiInternalUrl ? `[${label}](${resolved})` : label}`;
     }
   );
 
@@ -633,7 +1199,7 @@ export function htmlToCleanMarkdown(
       return txt ? `\n\n> ${txt}\n\n` : '';
     })
     .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner) => {
-      const txt = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      const txt = decodeHtmlEntities(stripHtmlTags(inner, ' ')).replace(/\s+/g, ' ').trim();
       return txt ? `\n- ${txt}` : '';
     })
     .replace(/<(?:tr)\b[^>]*>/gi, '\n')
@@ -643,10 +1209,9 @@ export function htmlToCleanMarkdown(
     })
     .replace(/<hr\b[^>]*\/?>/gi, '\n\n---\n\n')
     .replace(/<br\b[^>]*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|section|header|ul|ol|table|dl|dt|dd|figure|figcaption)>/gi, '\n\n')
-    .replace(/<[^>]+>/g, '');
+    .replace(/<\/(?:p|div|section|header|ul|ol|table|dl|dt|dd|figure|figcaption)>/gi, '\n\n');
 
-  working = decodeHtmlEntities(working);
+  working = decodeHtmlEntities(stripHtmlTags(working, ''));
 
   // Normalize lines while preserving code blocks & images
   working = working
@@ -672,8 +1237,9 @@ export function htmlToCleanMarkdown(
     });
   }
 
-  const finalMarkdown = title && !working.startsWith('#')
-    ? `# ${title}\n\n${working}`
+  const displayHeading = headingPrefix || title;
+  const finalMarkdown = displayHeading && !working.startsWith('#')
+    ? `# ${displayHeading}\n\n${working}`
     : working;
 
   return {
@@ -721,6 +1287,318 @@ async function readResponseTextWithLimit(
   return { text: merged.toString('utf-8'), truncated };
 }
 
+function clipMarkdownResult(markdown: string, maxChars: number): { clipped: string; charTruncated: boolean } {
+  const charTruncated = markdown.length > maxChars;
+  const clipped = charTruncated
+    ? `${markdown.slice(0, maxChars)}\n\n...[truncated at ${maxChars} chars]`
+    : markdown;
+  return { clipped, charTruncated };
+}
+
+async function fetchValidatedJsonOrText(
+  targetUrl: string,
+  fetchFn: typeof fetch,
+  lookupFn: LookupAllFn | undefined,
+  accept: string
+): Promise<{ ok: true; text: string; contentType: string; truncated: boolean } | null> {
+  const validated = await validatePublicFetchUrl(targetUrl, lookupFn);
+  if (!validated.ok) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetchFn(validated.url.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': API_USER_AGENT,
+        Accept: accept,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const contentType = (res.headers.get('content-type') || 'text/plain').toLowerCase();
+    const mimeType = contentType.split(';')[0].trim();
+    if (
+      /^(?:image|audio|video|font)\//.test(mimeType) ||
+      /^application\/(?:octet-stream|pdf|zip|gzip|x-tar|wasm|vnd\.)/.test(mimeType)
+    ) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const { text, truncated } = await readResponseTextWithLimit(res);
+    return { ok: true, text, contentType: mimeType, truncated };
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+export function resolveGitHubBlobRawUrl(url: URL): { rawUrl: string; owner: string; repo: string; filePath: string } | null {
+  const host = url.hostname.toLowerCase();
+  if (host !== 'github.com' && host !== 'www.github.com') return null;
+  const parts = url.pathname.split('/').filter(Boolean);
+  // /{owner}/{repo}/blob/{ref}/{path...}
+  if (parts.length < 5 || parts[2] !== 'blob') return null;
+  const [owner, repo, , ref, ...rest] = parts;
+  if (!owner || !repo || !ref || rest.length === 0) return null;
+  const filePath = rest.join('/');
+  return {
+    rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`,
+    owner,
+    repo,
+    filePath: decodeURIComponent(filePath),
+  };
+}
+
+async function tryFetchGitHubRawBlob(
+  url: URL,
+  originalUrl: string,
+  maxChars: number,
+  fetchFn: typeof fetch,
+  lookupFn: LookupAllFn | undefined
+): Promise<WebFetchResult | null> {
+  const parsed = resolveGitHubBlobRawUrl(url);
+  if (!parsed) return null;
+  const fetched = await fetchValidatedJsonOrText(
+    parsed.rawUrl,
+    fetchFn,
+    lookupFn,
+    'text/plain, text/markdown, */*;q=0.5'
+  );
+  if (!fetched) return null;
+  const isPlainDoc = /\.(?:md|mdx|markdown|txt|rst)$/i.test(parsed.filePath);
+  const lang = isPlainDoc ? '' : inferCodeFenceLanguage(parsed.filePath);
+  const trimmed = fetched.text.replace(/^\n+|\n+$/g, '');
+  const body = isPlainDoc ? trimmed : `\`\`\`${lang}\n${trimmed}\n\`\`\``;
+  const title = `${parsed.owner}/${parsed.repo}: ${parsed.filePath}`;
+  const fullMarkdown = `# ${title}\n\nSource: ${url.toString()}\n\n${body}`.trim();
+  const { clipped, charTruncated } = clipMarkdownResult(fullMarkdown, maxChars);
+  return {
+    ok: true,
+    url: originalUrl,
+    finalUrl: url.toString(),
+    title,
+    contentType: fetched.contentType || 'text/plain',
+    markdown: clipped,
+    truncated: fetched.truncated || charTruncated,
+  };
+}
+
+export function parseStackExchangeQuestionUrl(url: URL): { site: string; questionId: string } | null {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  const standaloneSites: Record<string, string> = {
+    'stackoverflow.com': 'stackoverflow',
+    'superuser.com': 'superuser',
+    'serverfault.com': 'serverfault',
+    'askubuntu.com': 'askubuntu',
+    'mathoverflow.net': 'mathoverflow',
+    'stackapps.com': 'stackapps',
+  };
+  let site = standaloneSites[host];
+  if (!site && host.endsWith('.stackexchange.com')) {
+    site = host.slice(0, -'.stackexchange.com'.length);
+  }
+  if (!site || !/^[a-z0-9.-]+$/.test(site)) return null;
+  const match = url.pathname.match(/^\/(?:questions|q)\/(\d+)(?:\/|$)/i);
+  if (!match) return null;
+  return { site, questionId: match[1] };
+}
+
+async function tryFetchStackExchangeQuestion(
+  url: URL,
+  originalUrl: string,
+  maxChars: number,
+  fetchFn: typeof fetch,
+  lookupFn: LookupAllFn | undefined
+): Promise<WebFetchResult | null> {
+  const parsed = parseStackExchangeQuestionUrl(url);
+  if (!parsed) return null;
+
+  const qEndpoint = `https://api.stackexchange.com/2.3/questions/${parsed.questionId}?site=${encodeURIComponent(parsed.site)}&filter=withbody`;
+  const aEndpoint = `https://api.stackexchange.com/2.3/questions/${parsed.questionId}/answers?order=desc&sort=votes&pagesize=4&site=${encodeURIComponent(parsed.site)}&filter=withbody`;
+
+  const [qRes, aRes] = await Promise.all([
+    fetchValidatedJsonOrText(qEndpoint, fetchFn, lookupFn, 'application/json'),
+    fetchValidatedJsonOrText(aEndpoint, fetchFn, lookupFn, 'application/json'),
+  ]);
+  if (!qRes) return null;
+
+  try {
+    const qJson = JSON.parse(qRes.text) as {
+      items?: Array<{
+        title?: string;
+        body?: string;
+        score?: number;
+        tags?: string[];
+        is_answered?: boolean;
+        answer_count?: number;
+        owner?: { display_name?: string };
+      }>;
+    };
+    const question = qJson.items?.[0];
+    if (!question || !question.title) return null;
+
+    const title = decodeHtmlEntities(question.title).trim();
+    const tags = Array.isArray(question.tags) && question.tags.length > 0
+      ? `Tags: ${question.tags.map((t) => `\`${t}\``).join(', ')}`
+      : '';
+    const metaBits = [
+      typeof question.score === 'number' ? `Score: ${question.score}` : '',
+      typeof question.answer_count === 'number' ? `Answers: ${question.answer_count}` : '',
+      question.owner?.display_name ? `Asked by: ${decodeHtmlEntities(question.owner.display_name)}` : '',
+      tags,
+    ].filter(Boolean);
+
+    const qBodyMd = question.body
+      ? htmlToCleanMarkdown(`<body>${question.body}</body>`, url.toString()).markdown
+      : '';
+
+    const sections: string[] = [
+      `# ${title}`,
+      metaBits.length > 0 ? metaBits.join(' · ') : '',
+      qBodyMd,
+    ].filter(Boolean);
+
+    if (aRes) {
+      try {
+        const aJson = JSON.parse(aRes.text) as {
+          items?: Array<{
+            body?: string;
+            score?: number;
+            is_accepted?: boolean;
+            owner?: { display_name?: string };
+          }>;
+        };
+        const answers = (aJson.items || []).slice(0, 4);
+        answers.forEach((ans, idx) => {
+          if (!ans.body) return;
+          const badge = ans.is_accepted ? 'Accepted Answer' : `Answer ${idx + 1}`;
+          const scoreLabel = typeof ans.score === 'number' ? `Score: ${ans.score}` : '';
+          const authorLabel = ans.owner?.display_name ? `by ${decodeHtmlEntities(ans.owner.display_name)}` : '';
+          const header = [badge, scoreLabel, authorLabel].filter(Boolean).join(' · ');
+          const ansMd = htmlToCleanMarkdown(`<body>${ans.body}</body>`, url.toString()).markdown;
+          sections.push(`## ${header}\n\n${ansMd}`);
+        });
+      } catch {
+        // return question even if answers JSON failed
+      }
+    }
+
+    const fullMarkdown = sections.join('\n\n---\n\n').trim();
+    const { clipped, charTruncated } = clipMarkdownResult(fullMarkdown, maxChars);
+    return {
+      ok: true,
+      url: originalUrl,
+      finalUrl: url.toString(),
+      title,
+      contentType: 'application/json',
+      markdown: clipped,
+      truncated: qRes.truncated || charTruncated,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseNpmPackageUrl(url: URL): { packageName: string; encodedName: string } | null {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  if (host !== 'npmjs.com') return null;
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (parts[0] !== 'package' || parts.length < 2) return null;
+  let packageName = '';
+  if (parts[1].startsWith('@')) {
+    if (parts.length < 3) return null;
+    packageName = `${decodeURIComponent(parts[1])}/${decodeURIComponent(parts[2])}`;
+  } else {
+    packageName = decodeURIComponent(parts[1]);
+  }
+  if (!packageName || /[\s\\<>]/.test(packageName)) return null;
+  return { packageName, encodedName: encodeURIComponent(packageName) };
+}
+
+async function tryFetchNpmPackage(
+  url: URL,
+  originalUrl: string,
+  maxChars: number,
+  fetchFn: typeof fetch,
+  lookupFn: LookupAllFn | undefined
+): Promise<WebFetchResult | null> {
+  const parsed = parseNpmPackageUrl(url);
+  if (!parsed) return null;
+
+  const registryUrl = `https://registry.npmjs.org/${parsed.encodedName}/latest`;
+  const readmeUrl = `https://cdn.jsdelivr.net/npm/${parsed.packageName}/README.md`;
+  const [metaRes, readmeRes] = await Promise.all([
+    fetchValidatedJsonOrText(registryUrl, fetchFn, lookupFn, 'application/json'),
+    fetchValidatedJsonOrText(readmeUrl, fetchFn, lookupFn, 'text/markdown, text/plain, */*;q=0.5'),
+  ]);
+  if (!metaRes) return null;
+
+  try {
+    const pkg = JSON.parse(metaRes.text) as {
+      name?: string;
+      version?: string;
+      description?: string;
+      license?: string;
+      homepage?: string;
+      keywords?: string[];
+      repository?: string | { url?: string };
+      dependencies?: Record<string, string>;
+    };
+    const name = pkg.name || parsed.packageName;
+    const version = pkg.version ? `@${pkg.version}` : '';
+    const title = `${name}${version} — npm`;
+    const repoUrl = typeof pkg.repository === 'string'
+      ? pkg.repository
+      : pkg.repository?.url || '';
+    const cleanRepo = repoUrl.replace(/^git\+/, '').replace(/\.git$/, '');
+
+    const lines: string[] = [`# ${name}${version}`];
+    if (pkg.description) lines.push('', pkg.description);
+    lines.push('', `Install: \`npm install ${name}\``);
+
+    const metaRows: string[] = [];
+    if (pkg.license) metaRows.push(`- **License:** ${pkg.license}`);
+    if (pkg.homepage) metaRows.push(`- **Homepage:** ${pkg.homepage}`);
+    if (cleanRepo) metaRows.push(`- **Repository:** ${cleanRepo}`);
+    if (Array.isArray(pkg.keywords) && pkg.keywords.length > 0) {
+      metaRows.push(`- **Keywords:** ${pkg.keywords.slice(0, 12).join(', ')}`);
+    }
+    if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+      const deps = Object.entries(pkg.dependencies)
+        .slice(0, 15)
+        .map(([k, v]) => `\`${k}@${v}\``)
+        .join(', ');
+      metaRows.push(`- **Dependencies:** ${deps}`);
+    }
+    if (metaRows.length > 0) {
+      lines.push('', ...metaRows);
+    }
+
+    if (readmeRes && readmeRes.text.trim()) {
+      lines.push('', '---', '', readmeRes.text.trim());
+    }
+
+    const fullMarkdown = lines.join('\n').trim();
+    const { clipped, charTruncated } = clipMarkdownResult(fullMarkdown, maxChars);
+    return {
+      ok: true,
+      url: originalUrl,
+      finalUrl: url.toString(),
+      title,
+      contentType: 'application/json',
+      markdown: clipped,
+      truncated: Boolean(readmeRes?.truncated) || charTruncated,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchPublicUrlAsMarkdown(
   rawUrl: string,
   options?: {
@@ -742,6 +1620,22 @@ export async function fetchPublicUrlAsMarkdown(
       return { ok: false, url: rawUrl, error: validation.error };
     }
 
+    // For GitHub blob URLs, fetch the raw source file directly so we get actual file contents
+    // instead of GitHub's React navigation shell. Falls back to normal HTML fetch if unavailable.
+    if (redirects === 0) {
+      const ghRaw = await tryFetchGitHubRawBlob(
+        validation.url,
+        rawUrl,
+        maxChars,
+        fetchFn,
+        lookupFn
+      );
+      if (ghRaw) return ghRaw;
+    }
+
+    const hostLower = validation.url.hostname.toLowerCase();
+    const useApiUa = isWikimediaHost(hostLower);
+
     let res: Response | null = null;
     let lastFetchErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -752,8 +1646,8 @@ export async function fetchPublicUrlAsMarkdown(
           method: 'GET',
           redirect: 'manual',
           headers: {
-            'User-Agent': USER_AGENT,
-            Accept: 'text/html, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5',
+            'User-Agent': useApiUa ? API_USER_AGENT : USER_AGENT,
+            Accept: 'text/markdown;q=0.95, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.8, */*;q=0.5',
           },
           signal: controller.signal,
         });
@@ -794,11 +1688,33 @@ export async function fetchPublicUrlAsMarkdown(
 
       if (!res.ok) {
         await res.body?.cancel().catch(() => {});
+        if (res.status === 403 || res.status === 429) {
+          const seFallback = await tryFetchStackExchangeQuestion(
+            validation.url,
+            rawUrl,
+            maxChars,
+            fetchFn,
+            lookupFn
+          );
+          if (seFallback) return seFallback;
+
+          const npmFallback = await tryFetchNpmPackage(
+            validation.url,
+            rawUrl,
+            maxChars,
+            fetchFn,
+            lookupFn
+          );
+          if (npmFallback) return npmFallback;
+        }
         return {
           ok: false,
           url: rawUrl,
           finalUrl: validation.url.toString(),
-          error: `Remote server returned HTTP ${res.status}.`,
+          error:
+            res.status === 403 || res.status === 429
+              ? `Remote server returned HTTP ${res.status} (access blocked or rate-limited by the site).`
+              : `Remote server returned HTTP ${res.status}.`,
         };
       }
 
@@ -1003,7 +1919,7 @@ export async function fetchPublicWebImage(
     }
 
     const hostLower = validation.url.hostname.toLowerCase();
-    const useApiUa = hostLower.endsWith('wikimedia.org') || hostLower.endsWith('wikipedia.org');
+    const useApiUa = isWikimediaHost(hostLower);
     let res: Response | null = null;
     let lastImgErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {

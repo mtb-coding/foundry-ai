@@ -3096,7 +3096,12 @@ async function startServer() {
     } else {
       // With `no-referrer`, browsers send `Origin: null` when the form is submitted.
       res.setHeader('Referrer-Policy', 'same-origin');
-      res.type('html').send(renderAccessPage(decision.reason));
+      const accessPageHint = !networkAccess.isKeyGenerated
+        ? 'Enter the access key configured in FOUNDRY_ACCESS_KEY.'
+        : process.env.K_SERVICE
+        ? 'Set FOUNDRY_ACCESS_KEY (at least 16 characters) in your environment or Settings → Secrets to unlock remote access.'
+        : undefined;
+      res.type('html').send(renderAccessPage(decision.reason, accessPageHint));
     }
     return null;
   }

@@ -36,7 +36,13 @@ export type AccessDecision =
 export interface NetworkAccess {
   key: string;
   isKeyGenerated: boolean;
+  trustedPreviewOrigin?: string;
   check(req: AccessRequest): AccessDecision;
+}
+
+export interface TrustedPreviewHost {
+  hostname: string;
+  origin: string;
 }
 
 function isLoopbackAddress(address: string | undefined): boolean {
@@ -63,6 +69,62 @@ function readCookie(header: string | undefined, name: string): string | undefine
 const single = (value: string | string[] | undefined): string | undefined =>
   Array.isArray(value) ? value[0] : value;
 
+function parseFirstForwardedValue(value: string | string[] | undefined): string | undefined {
+  const raw = single(value);
+  if (!raw) return undefined;
+  const first = raw.split(',')[0]?.trim();
+  return first || undefined;
+}
+
+function parseAppUrlHost(
+  env: NodeJS.ProcessEnv
+): { hostname: string; port: string | null } | null {
+  const raw = (env.APP_URL || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
+    return {
+      hostname: parsed.hostname.toLowerCase().replace(/^\[|\]$/g, ''),
+      port: parsed.port || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the exact trusted host/origin for a Google AI Studio dev preview container
+ * (`K_SERVICE=ais-dev-*` with a matching `https://*.run.app` `APP_URL`), where requests
+ * are already authenticated by the platform's edge proxy before reaching localhost:3000.
+ * Returns null if `FOUNDRY_ACCESS_KEY` is explicitly configured or on any non-dev/local host.
+ */
+export function resolveTrustedPreviewHost(
+  env: NodeJS.ProcessEnv = process.env
+): TrustedPreviewHost | null {
+  if ((env.FOUNDRY_ACCESS_KEY || '').trim()) return null;
+  const service = (env.K_SERVICE || '').trim().toLowerCase();
+  if (!/^ais-dev-[a-z0-9-]+$/.test(service)) return null;
+  const rawAppUrl = (env.APP_URL || '').trim();
+  if (!rawAppUrl) return null;
+  try {
+    const parsed = new URL(rawAppUrl);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname.endsWith('.run.app')) return null;
+    if (hostname !== `${service}.run.app` && !hostname.startsWith(`${service}-`)) return null;
+    return { hostname, origin: parsed.origin.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Guards Foundry when devices other than this computer can reach it. Returns null when they can't,
  * so the default setup is unchanged. Throws when FOUNDRY_ACCESS_KEY is too short, because the key
@@ -79,7 +141,8 @@ export function createNetworkAccess(options: {
   const listAddresses = options.listAddresses ?? listNetworkAddresses;
   const now = options.now ?? Date.now;
   const configuredKey = (env.FOUNDRY_ACCESS_KEY || '').trim();
-  if (isLoopbackBindHost(options.host) && !configuredKey) return null;
+  const trustedPreview = resolveTrustedPreviewHost(env);
+  if (isLoopbackBindHost(options.host) && !configuredKey && !trustedPreview) return null;
   if (configuredKey && configuredKey.length < MIN_KEY_LENGTH) {
     throw new Error(`FOUNDRY_ACCESS_KEY must have at least ${MIN_KEY_LENGTH} characters.`);
   }
@@ -90,6 +153,15 @@ export function createNetworkAccess(options: {
     .split(',')
     .map((entry) => parseHostHeader(entry))
     .filter((entry) => entry !== null);
+  const appUrlHost = parseAppUrlHost(env);
+  if (
+    appUrlHost &&
+    !extraHosts.some(
+      (extra) => extra.hostname === appUrlHost.hostname && extra.port === appUrlHost.port
+    )
+  ) {
+    extraHosts.push(appUrlHost);
+  }
   const machineName = os.hostname().toLowerCase();
   const failures = new Map<string, { count: number; since: number }>();
 
@@ -110,9 +182,14 @@ export function createNetworkAccess(options: {
     );
   };
 
-  const isSameOrigin = (origin: string, hostHeader: string | undefined): boolean => {
+  const isSameOrigin = (
+    origin: string,
+    hostHeader: string | undefined,
+    forwardedProto?: string
+  ): boolean => {
     try {
       const url = new URL(origin);
+      if (forwardedProto === 'https' && url.protocol !== 'https:') return false;
       return url.host === new URL(`${url.protocol}//${hostHeader}`).host;
     } catch {
       return false;
@@ -138,9 +215,13 @@ export function createNetworkAccess(options: {
   return {
     key,
     isKeyGenerated: !configuredKey,
+    ...(trustedPreview ? { trustedPreviewOrigin: trustedPreview.origin } : {}),
     check(req) {
       const host = single(req.headers.host);
       const origin = single(req.headers.origin);
+      const forwardedHost = parseFirstForwardedValue(req.headers['x-forwarded-host']);
+      const forwardedProto = parseFirstForwardedValue(req.headers['x-forwarded-proto'])?.toLowerCase();
+      const isLoopbackPeer = isLoopbackAddress(req.remoteAddress);
       const cookieName = `foundry_access_${req.localPort}`;
       // A reverse proxy on this computer connects from loopback on behalf of someone else.
       const isProxied = Boolean(
@@ -148,13 +229,49 @@ export function createNetworkAccess(options: {
       );
       if (
         !isProxied &&
-        isLoopbackAddress(req.remoteAddress) &&
+        isLoopbackPeer &&
         isAllowedApiHost(host, req.localPort)
       ) {
         return { kind: 'local' };
       }
 
-      if (!isAllowedHost(host, req.localPort)) {
+      if (trustedPreview) {
+        const parsedHost = parseHostHeader(host);
+        const parsedForwarded = parseHostHeader(forwardedHost);
+        const matchesProxiedPreview =
+          isLoopbackPeer &&
+          isAllowedApiHost(host, req.localPort) &&
+          parsedForwarded !== null &&
+          parsedForwarded.hostname === trustedPreview.hostname &&
+          (parsedForwarded.port === null || parsedForwarded.port === '443');
+        const matchesDirectPreview =
+          parsedHost !== null &&
+          parsedHost.hostname === trustedPreview.hostname &&
+          (parsedHost.port === null || parsedHost.port === '443') &&
+          (!forwardedHost ||
+            (parsedForwarded !== null &&
+              parsedForwarded.hostname === trustedPreview.hostname &&
+              (parsedForwarded.port === null || parsedForwarded.port === '443')));
+
+        if (matchesProxiedPreview || matchesDirectPreview) {
+          if (
+            (req.method === 'GET' || req.method === 'HEAD') &&
+            (req.path === '/preview.html' || isNullOriginStaticAssetPath(req.path))
+          ) {
+            if (!origin || origin === 'null' || origin.toLowerCase() === trustedPreview.origin) {
+              return { kind: 'public' };
+            }
+            return { kind: 'denied', status: 403, reason: 'Forbidden origin' };
+          }
+          if (origin && origin.toLowerCase() !== trustedPreview.origin) {
+            return { kind: 'denied', status: 403, reason: 'Forbidden origin' };
+          }
+          return { kind: 'granted' };
+        }
+      }
+
+      const effectiveHost = isLoopbackPeer && forwardedHost ? forwardedHost : host;
+      if (!isAllowedHost(host, req.localPort) || !isAllowedHost(effectiveHost, req.localPort)) {
         return {
           kind: 'denied',
           status: 403,
@@ -168,7 +285,7 @@ export function createNetworkAccess(options: {
       ) {
         return { kind: 'public' };
       }
-      if (origin && !isSameOrigin(origin, host)) {
+      if (origin && !isSameOrigin(origin, effectiveHost, forwardedProto)) {
         return { kind: 'denied', status: 403, reason: 'Forbidden origin' };
       }
 
@@ -179,10 +296,13 @@ export function createNetworkAccess(options: {
         }
         if (tokensMatch(req.submittedKey.trim(), key)) {
           failures.delete(address);
-          const secure = single(req.headers['x-forwarded-proto']) === 'https' ? '; Secure' : '';
+          const cookieAttrs =
+            forwardedProto === 'https'
+              ? 'Path=/; HttpOnly; SameSite=None; Secure; Partitioned'
+              : 'Path=/; HttpOnly; SameSite=Lax';
           return {
             kind: 'signed-in',
-            cookie: `${cookieName}=${cookieValue}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${COOKIE_MAX_AGE_SECONDS}${secure}`,
+            cookie: `${cookieName}=${cookieValue}; ${cookieAttrs}; Max-Age=${COOKIE_MAX_AGE_SECONDS}`,
           };
         }
         recordFailure(address);
@@ -196,8 +316,14 @@ export function createNetworkAccess(options: {
   };
 }
 
-export function renderAccessPage(reason: string): string {
-  const message = reason.replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
+export function renderAccessPage(
+  reason: string,
+  hint = 'Foundry shows the key in the window where it was started.'
+): string {
+  const escapeHtml = (value: string) =>
+    value.replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
+  const message = escapeHtml(reason);
+  const safeHint = escapeHtml(hint);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -218,7 +344,7 @@ export function renderAccessPage(reason: string): string {
 <body>
 <form method="post" action="${ACCESS_FORM_PATH}">
   <h1>Enter the access key</h1>
-  <p>Foundry shows the key in the window where it was started.</p>
+  <p>${safeHint}</p>
   ${message ? `<p role="alert">${message}</p>` : ''}
   <input type="password" name="key" aria-label="Access key" autocomplete="current-password" autofocus required>
   <button type="submit">Open Foundry</button>
@@ -234,6 +360,9 @@ export function describeNetworkAccess(
   port: number,
   addresses = listNetworkAddresses()
 ): string {
+  if (access.trustedPreviewOrigin) {
+    return `AI Studio preview access is enabled for ${access.trustedPreviewOrigin} (authenticated by the platform proxy). Set FOUNDRY_ACCESS_KEY to require an additional key.`;
+  }
   if (isLoopbackBindHost(host)) {
     return 'Requests that reach Foundry through a proxy need the key from FOUNDRY_ACCESS_KEY.';
   }

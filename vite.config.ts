@@ -16,6 +16,16 @@ export default defineConfig(() => {
     // Fallback to default version string
   }
 
+  const allowedHosts: string[] = [];
+  if (process.env.APP_URL) {
+    try {
+      const parsed = new URL(process.env.APP_URL);
+      if (parsed.hostname) allowedHosts.push(parsed.hostname);
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+
   return {
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
@@ -55,6 +65,7 @@ export default defineConfig(() => {
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      ...(allowedHosts.length > 0 ? { allowedHosts } : {}),
     },
   };
 });

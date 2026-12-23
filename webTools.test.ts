@@ -7,9 +7,13 @@ import {
   interleaveSearchResults,
   isBlockedIpAddress,
   isNewsLikeQuery,
+  isWikimediaHost,
   parseBingImageResults,
   parseDuckDuckGoHtmlResults,
   parseGoogleNewsRss,
+  parseNpmPackageUrl,
+  parseStackExchangeQuestionUrl,
+  resolveGitHubBlobRawUrl,
   searchWebFree,
   searchWebImagesFree,
   validatePublicFetchUrl,
@@ -582,6 +586,280 @@ test('parseBingImageResults and searchWebImagesFree prioritize Bing Images and s
   assert.equal(res.images.length, 2);
   assert.equal(openverseCalled, false);
 });
+
+test('htmlToCleanMarkdown strips Wikipedia interlanguage links, toolbars, edit links, and handles truncated pages', () => {
+  const manyLangLinks = Array.from({ length: 180 }, (_, idx) => {
+    const code = `l${idx}`;
+    return `<li class="interlanguage-link interwiki-${code}"><a href="https://${code}.wikipedia.org/wiki/Earth">Language ${idx}</a></li>`;
+  }).join('');
+
+  // Intentionally omit closing </div></main></body> to simulate hitting MAX_DOWNLOAD_BYTES on huge articles
+  const wikiHtml = `<!doctype html>
+  <html>
+    <head><title>Earth - Wikipedia</title></head>
+    <body>
+      <main id="content" class="mw-body">
+        <header class="mw-body-header vector-page-titlebar">
+          <h1 id="firstHeading">Earth</h1>
+          <div id="p-lang-btn" class="vector-dropdown mw-portlet mw-portlet-lang">
+            <span>180 languages</span>
+            <div class="vector-dropdown-content"><ul>${manyLangLinks}</ul></div>
+          </div>
+        </header>
+        <div class="vector-page-toolbar">
+          <nav aria-label="Namespaces"><div><nav>Nested nav</nav></div><a href="/wiki/Talk:Earth">Talk</a></nav>
+        </div>
+        <div id="mw-content-text" class="mw-body-content">
+          <div class="mw-parser-output">
+            <div class="shortdescription noprint" style="display:none" data-mw='{"x":"a > b"}'>Third planet from the Sun</div>
+            <p><b>Earth</b> is the third planet from the <a href="/wiki/Sun">Sun</a> and the only <a href="/wiki/Astronomical_object">astronomical object</a> known to harbor life. See <a href="https://science.nasa.gov/earth/">NASA Earth</a>.</p>
+            <h2>History<span class="mw-editsection"><a href="/w/index.php?title=Earth&amp;action=edit&amp;section=1">edit</a></span></h2>
+            <p>Earth formed over 4.5 billion years ago from the <a href="/wiki/Solar_nebula">solar nebula</a>.</p>
+            <div class="navbox"><table><tr><td>Navbox clutter that should be stripped</td></tr></table></div>`;
+
+  const { title, markdown } = htmlToCleanMarkdown(wikiHtml, 'https://en.wikipedia.org/wiki/Earth');
+  assert.equal(title, 'Earth - Wikipedia');
+  assert.match(markdown, /^# Earth\b/);
+  assert.match(markdown, /Earth is the third planet from the Sun/);
+  assert.match(markdown, /\[NASA Earth\]\(https:\/\/science\.nasa\.gov\/earth\/\)/);
+  assert.match(markdown, /## History\b/);
+  assert.match(markdown, /Earth formed over 4\.5 billion years ago/);
+
+  // None of the 180 interlanguage links, edit links, hidden short descriptions, or navboxes should leak
+  assert.doesNotMatch(markdown, /180 languages/);
+  assert.doesNotMatch(markdown, /Language 0/);
+  assert.doesNotMatch(markdown, /l179\.wikipedia\.org/);
+  assert.doesNotMatch(markdown, /action=edit/);
+  assert.doesNotMatch(markdown, /Navbox clutter/);
+  assert.doesNotMatch(markdown, /Nested nav/);
+  // Internal /wiki/ links are compacted to plain labels so article prose isn't drowned in URLs
+  assert.doesNotMatch(markdown, /en\.wikipedia\.org\/wiki\/Sun/);
+});
+
+test('fetchPublicUrlAsMarkdown sends Wikimedia-compliant User-Agent for wikipedia.org URLs', async () => {
+  const seenUserAgents: Array<{ url: string; ua: string }> = [];
+  const lookupFn = async () => [{ address: '208.80.154.224' }];
+  const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+    const headers = (init?.headers || {}) as Record<string, string>;
+    seenUserAgents.push({ url: String(input), ua: headers['User-Agent'] || '' });
+    return new Response(
+      '<html><head><title>Test</title></head><body><main><p>Hello from test page.</p></main></body></html>',
+      { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }
+    );
+  }) as typeof fetch;
+
+  await fetchPublicUrlAsMarkdown('https://en.wikipedia.org/wiki/TypeScript', {
+    lookupFn,
+    fetchFn: mockFetch,
+  });
+  await fetchPublicUrlAsMarkdown('https://example.com/article', {
+    lookupFn,
+    fetchFn: mockFetch,
+  });
+
+  assert.match(seenUserAgents[0].ua, /FoundryLocalStudio/);
+  assert.match(seenUserAgents[1].ua, /Mozilla\/5\.0/);
+});
+
+test('htmlToCleanMarkdown strips tags quote-aware so JSON attributes containing > never bleed into text', () => {
+  const html = `<!doctype html>
+  <html>
+    <head><title>Model Card · Hugging Face</title></head>
+    <body>
+      <main>
+        <div class="SVELTE_HYDRATER" data-props="{&quot;tokenizer_config&quot;:{&quot;bos_token&quot;:&quot;&lt;|begin_of_text|>&quot;,&quot;eos_token&quot;:&quot;&lt;|end_of_text|>&quot;},&quot;createdAt&quot;:&quot;2024-07-14&quot;}">
+          <h1>Llama 3.1 8B ¶</h1>
+          <p>Open-weight multilingual language model optimized for instruction following and coding.</p>
+          <p>${'Model architecture details and benchmark evaluations. '.repeat(6)}</p>
+        </div>
+      </main>
+    </body>
+  </html>`;
+
+  const { markdown } = htmlToCleanMarkdown(html, 'https://huggingface.co/meta-llama/Llama-3.1-8B');
+  assert.match(markdown, /# Llama 3\.1 8B\n/);
+  assert.match(markdown, /Open-weight multilingual language model/);
+  assert.doesNotMatch(markdown, /eos_token/);
+  assert.doesNotMatch(markdown, /createdAt/);
+  assert.doesNotMatch(markdown, /¶/);
+});
+
+test('htmlToCleanMarkdown extracts #apicontent for Node.js-style docs and narrows to single <article> inside <main>', () => {
+  const nodeDocHtml = `<html><head><title>File system | Node.js</title></head>
+  <body class="alt apidoc">
+    <a href=#apicontent class=skip-to-content>Skip to content</a>
+    <div id=content>
+      <div role=navigation id=column2><a href=fs.html>FS</a></div>
+      <div id=column1>
+        <div class=toc><ul><li>Huge Table of Contents Entry 1</li><li>Huge Table of Contents Entry 2</li></ul></div>
+        <div id=apicontent>
+          <h2>File system</h2>
+          <p>The <code>node:fs</code> module enables interacting with the file system in a way modeled on standard POSIX functions.</p>
+          <p>${'Detailed API documentation for promises, callbacks, and synchronous file operations. '.repeat(4)}</p>
+          <pre><code class="language-js">import * as fs from 'node:fs/promises';</code></pre>
+        </div>
+      </div>
+    </div>
+  </body></html>`;
+
+  const nodeRes = htmlToCleanMarkdown(nodeDocHtml, 'https://nodejs.org/api/fs.html');
+  assert.match(nodeRes.markdown, /## File system/);
+  assert.match(nodeRes.markdown, /`node:fs`/);
+  assert.match(nodeRes.markdown, /\n\n```js\nimport \* as fs from 'node:fs\/promises';\n```/);
+  assert.doesNotMatch(nodeRes.markdown, /Huge Table of Contents/);
+  assert.doesNotMatch(nodeRes.markdown, /Skip to content/);
+
+  const newsArticleHtml = `<html><head><title>Breaking Story</title></head>
+  <body>
+    <main>
+      <div class="breadcrumbs"><a href="/">Home</a> &gt; <a href="/tech">Tech</a></div>
+      <img src="https://static.example.com/grey-placeholder.png" alt="placeholder" />
+      <article>
+        <h1>Major Breakthrough Announced</h1>
+        <p>${'Detailed reporting paragraph explaining the scientific and engineering milestones achieved by the team. '.repeat(6)}</p>
+      </article>
+      <div class="related-rail">Related sidebar promos</div>
+    </main>
+  </body></html>`;
+
+  const articleRes = htmlToCleanMarkdown(newsArticleHtml, 'https://news.example.com/articles/1');
+  assert.match(articleRes.markdown, /# Major Breakthrough Announced/);
+  assert.doesNotMatch(articleRes.markdown, /Related sidebar promos/);
+  assert.doesNotMatch(articleRes.markdown, /grey-placeholder/);
+});
+
+test('GitHub repo README extraction, raw blob resolution, and Stack Exchange / npm 403 API fallbacks work cleanly', async () => {
+  const lookupFn = async () => [{ address: '140.82.121.4' }];
+
+  // 1. URL parsers & Wikimedia host helper
+  assert.equal(isWikimediaHost('en.wikibooks.org'), true);
+  assert.equal(isWikimediaHost('en.wiktionary.org'), true);
+  assert.equal(isWikimediaHost('example.com'), false);
+
+  const blobParsed = resolveGitHubBlobRawUrl(new URL('https://github.com/mtb-coding/foundry-ai/blob/main/package.json'));
+  assert.equal(blobParsed?.rawUrl, 'https://raw.githubusercontent.com/mtb-coding/foundry-ai/main/package.json');
+
+  const seParsed = parseStackExchangeQuestionUrl(new URL('https://stackoverflow.com/questions/11227809/branch-prediction'));
+  assert.deepEqual(seParsed, { site: 'stackoverflow', questionId: '11227809' });
+  const seSub = parseStackExchangeQuestionUrl(new URL('https://unix.stackexchange.com/q/42'));
+  assert.deepEqual(seSub, { site: 'unix', questionId: '42' });
+
+  assert.deepEqual(parseNpmPackageUrl(new URL('https://www.npmjs.com/package/@types/node')), {
+    packageName: '@types/node',
+    encodedName: '%40types%2Fnode',
+  });
+
+  // 2. GitHub embedded README extraction from HTML
+  const ghRepoHtml = `<html><head>
+    <title>GitHub - mtb-coding/foundry-ai</title>
+    <meta name="description" content="AI harness for Ollama models.">
+  </head><body>
+    <main><h2>Repository navigation</h2><a href="/login">Sign in</a></main>
+    <script type="application/json">${JSON.stringify({
+      payload: {
+        codeViewRepoRoute: {
+          overview: {
+            overviewFiles: [
+              {
+                richText: '<article class="markdown-body"><h1>Foundry Studio</h1><p>Local-first AI workbench for Ollama.</p></article>',
+              },
+            ],
+          },
+        },
+      },
+    })}</script>
+  </body></html>`;
+  const ghConverted = htmlToCleanMarkdown(ghRepoHtml, 'https://github.com/mtb-coding/foundry-ai');
+  assert.match(ghConverted.markdown, /AI harness for Ollama models\./);
+  assert.match(ghConverted.markdown, /# Foundry Studio/);
+  assert.doesNotMatch(ghConverted.markdown, /Repository navigation/);
+
+  // 3. GitHub blob fetches raw.githubusercontent.com
+  const blobRes = await fetchPublicUrlAsMarkdown('https://github.com/mtb-coding/foundry-ai/blob/main/package.json', {
+    lookupFn,
+    fetchFn: (async (input: string | URL) => {
+      const url = String(input);
+      if (url === 'https://raw.githubusercontent.com/mtb-coding/foundry-ai/main/package.json') {
+        return new Response('{"name":"foundry-ai","version":"1.21.0"}', {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      return new Response('not expected', { status: 500 });
+    }) as typeof fetch,
+  });
+  assert.equal(blobRes.ok, true);
+  assert.match(blobRes.markdown || '', /```json\n\{"name":"foundry-ai","version":"1\.21\.0"\}\n```/);
+
+  // 4. Stack Overflow 403 falls back to Stack Exchange API
+  const soRes = await fetchPublicUrlAsMarkdown('https://stackoverflow.com/questions/11227809/sorted-array', {
+    lookupFn,
+    fetchFn: (async (input: string | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://stackoverflow.com/')) {
+        return new Response('Blocked', { status: 403 });
+      }
+      if (url.includes('api.stackexchange.com/2.3/questions/11227809?')) {
+        return new Response(JSON.stringify({
+          items: [{
+            title: 'Why is processing a sorted array faster?',
+            body: '<p>Branch prediction makes sorted loops faster.</p>',
+            score: 27550,
+            answer_count: 25,
+            tags: ['c++', 'branch-prediction'],
+            owner: { display_name: 'Alice' },
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('api.stackexchange.com/2.3/questions/11227809/answers')) {
+        return new Response(JSON.stringify({
+          items: [{
+            body: '<p>Because of CPU branch predictors.</p>',
+            score: 35000,
+            is_accepted: true,
+            owner: { display_name: 'Bob' },
+          }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch,
+  });
+  assert.equal(soRes.ok, true);
+  assert.match(soRes.markdown || '', /# Why is processing a sorted array faster\?/);
+  assert.match(soRes.markdown || '', /## Accepted Answer · Score: 35000 · by Bob/);
+  assert.match(soRes.markdown || '', /CPU branch predictors/);
+
+  // 5. npm 403 falls back to npm registry + jsDelivr README
+  const npmRes = await fetchPublicUrlAsMarkdown('https://www.npmjs.com/package/react', {
+    lookupFn,
+    fetchFn: (async (input: string | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://www.npmjs.com/')) {
+        return new Response('Cloudflare', { status: 403 });
+      }
+      if (url === 'https://registry.npmjs.org/react/latest') {
+        return new Response(JSON.stringify({
+          name: 'react',
+          version: '19.3.1',
+          description: 'React is a JavaScript library for building user interfaces.',
+          license: 'MIT',
+          homepage: 'https://react.dev/',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url === 'https://cdn.jsdelivr.net/npm/react/README.md') {
+        return new Response('# react\n\nOfficial React README.', {
+          status: 200,
+          headers: { 'content-type': 'text/markdown; charset=utf-8' },
+        });
+      }
+      return new Response('', { status: 404 });
+    }) as typeof fetch,
+  });
+  assert.equal(npmRes.ok, true);
+  assert.match(npmRes.markdown || '', /# react@19\.3\.1/);
+  assert.match(npmRes.markdown || '', /Official React README\./);
+});
+
 
 
 

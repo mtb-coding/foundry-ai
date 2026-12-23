@@ -4,11 +4,15 @@ import {
   createNetworkAccess,
   describeNetworkAccess,
   renderAccessPage,
+  resolveTrustedPreviewHost,
   type AccessRequest,
 } from './networkAccess';
 
 const LAN = '192.168.1.5';
 const KEY = 'a-long-enough-test-key';
+const AIS_DEV_SERVICE = 'ais-dev-abc123def456';
+const AIS_DEV_HOST = `${AIS_DEV_SERVICE}-359062133908.us-central1.run.app`;
+const AIS_DEV_ORIGIN = `https://${AIS_DEV_HOST}`;
 
 function setup(env: NodeJS.ProcessEnv = {}, extra: { isProduction?: boolean; host?: string } = {}) {
   let time = 0;
@@ -127,6 +131,228 @@ test('the startup message links a generated key and never prints a configured on
   assert.equal(describeNetworkAccess(setup().access, '0.0.0.0', 3000, [LAN]).includes(KEY), false);
 });
 
-test('the access page escapes its message', () => {
-  assert.equal(renderAccessPage('<script>').includes('<script>'), false);
+test('the access page escapes its message and hint', () => {
+  assert.equal(renderAccessPage('<script>', '<img onerror=1>').includes('<script>'), false);
+  assert.equal(renderAccessPage('ok', '<img onerror=1>').includes('<img'), false);
+});
+
+test('resolveTrustedPreviewHost only trusts matching AI Studio dev preview containers when no key is set', () => {
+  assert.deepEqual(
+    resolveTrustedPreviewHost({ K_SERVICE: AIS_DEV_SERVICE, APP_URL: AIS_DEV_ORIGIN }),
+    { hostname: AIS_DEV_HOST, origin: AIS_DEV_ORIGIN }
+  );
+  // Explicit FOUNDRY_ACCESS_KEY always overrides trusted preview mode
+  assert.equal(
+    resolveTrustedPreviewHost({
+      K_SERVICE: AIS_DEV_SERVICE,
+      APP_URL: AIS_DEV_ORIGIN,
+      FOUNDRY_ACCESS_KEY: KEY,
+    }),
+    null
+  );
+  // Shared preview (ais-pre-*) and non-AI-Studio Cloud Run services must NOT bypass the access key
+  assert.equal(
+    resolveTrustedPreviewHost({
+      K_SERVICE: 'ais-pre-abc123def456',
+      APP_URL: 'https://ais-pre-abc123def456-359062133908.us-central1.run.app',
+    }),
+    null
+  );
+  assert.equal(
+    resolveTrustedPreviewHost({
+      K_SERVICE: 'my-public-service',
+      APP_URL: 'https://my-public-service-123.us-central1.run.app',
+    }),
+    null
+  );
+  // Mismatched APP_URL or non-HTTPS APP_URL is rejected
+  assert.equal(
+    resolveTrustedPreviewHost({
+      K_SERVICE: AIS_DEV_SERVICE,
+      APP_URL: 'https://ais-dev-other-359062133908.us-central1.run.app',
+    }),
+    null
+  );
+  assert.equal(
+    resolveTrustedPreviewHost({
+      K_SERVICE: AIS_DEV_SERVICE,
+      APP_URL: `http://${AIS_DEV_HOST}`,
+    }),
+    null
+  );
+});
+
+test('AI Studio dev preview loads through the platform proxy while enforcing host and origin security', () => {
+  const access = createNetworkAccess({
+    host: '0.0.0.0',
+    env: { K_SERVICE: AIS_DEV_SERVICE, APP_URL: AIS_DEV_ORIGIN },
+    isProduction: false,
+    listAddresses: () => [LAN],
+  });
+  assert.ok(access);
+  assert.equal(access.trustedPreviewOrigin, AIS_DEV_ORIGIN);
+  assert.match(describeNetworkAccess(access, '0.0.0.0', 3000), /AI Studio preview access/);
+
+  const proxyHeaders = {
+    host: 'localhost:3000',
+    'x-forwarded-host': AIS_DEV_HOST,
+    'x-forwarded-for': '203.0.113.10',
+    'x-forwarded-proto': 'https',
+  };
+
+  // Document load and same-origin API calls through AI Studio's nginx proxy succeed
+  assert.equal(
+    access.check({
+      method: 'GET',
+      path: '/',
+      remoteAddress: '::ffff:127.0.0.1',
+      localPort: 3000,
+      headers: proxyHeaders,
+    }).kind,
+    'granted'
+  );
+  assert.equal(
+    access.check({
+      method: 'POST',
+      path: '/api/storage/sessions',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: { ...proxyHeaders, origin: AIS_DEV_ORIGIN },
+    }).kind,
+    'granted'
+  );
+
+  // Studio sandbox iframe (Origin: null) can load preview.html and dev static modules, but never HTML or /api/*
+  assert.equal(
+    access.check({
+      method: 'GET',
+      path: '/preview.html',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: proxyHeaders,
+    }).kind,
+    'public'
+  );
+  assert.equal(
+    access.check({
+      method: 'GET',
+      path: '/src/preview-runner.tsx',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: { ...proxyHeaders, origin: 'null' },
+    }).kind,
+    'public'
+  );
+  assert.equal(
+    access.check({
+      method: 'POST',
+      path: '/api/workspace/exec',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: { ...proxyHeaders, origin: 'null' },
+    }).kind,
+    'denied'
+  );
+  assert.equal(
+    access.check({
+      method: 'GET',
+      path: '/',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: { ...proxyHeaders, origin: 'null' },
+    }).kind,
+    'denied'
+  );
+
+  // Cross-site origins, HTTP downgrade, wrong forwarded hosts, and non-loopback spoofed proxies are denied
+  assert.equal(
+    access.check({
+      method: 'POST',
+      path: '/api/workspace/exec',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: { ...proxyHeaders, origin: 'https://evil.example' },
+    }).kind,
+    'denied'
+  );
+  assert.equal(
+    access.check({
+      method: 'POST',
+      path: '/api/workspace/exec',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: { ...proxyHeaders, origin: `http://${AIS_DEV_HOST}` },
+    }).kind,
+    'denied'
+  );
+  const badHost = access.check({
+    method: 'GET',
+    path: '/',
+    remoteAddress: '127.0.0.1',
+    localPort: 3000,
+    headers: { ...proxyHeaders, 'x-forwarded-host': 'evil.example' },
+  });
+  assert.equal(badHost.kind === 'denied' && badHost.status, 403);
+  assert.equal(
+    access.check({
+      method: 'GET',
+      path: '/',
+      remoteAddress: '192.168.1.99',
+      localPort: 3000,
+      headers: proxyHeaders,
+    }).kind,
+    'denied'
+  );
+});
+
+test('explicit FOUNDRY_ACCESS_KEY works behind HTTPS reverse proxy and iframe cookies use SameSite=None Partitioned', () => {
+  const access = createNetworkAccess({
+    host: '0.0.0.0',
+    env: {
+      K_SERVICE: AIS_DEV_SERVICE,
+      APP_URL: AIS_DEV_ORIGIN,
+      FOUNDRY_ACCESS_KEY: KEY,
+    },
+    isProduction: false,
+    listAddresses: () => [LAN],
+  });
+  assert.ok(access);
+  assert.equal(access.trustedPreviewOrigin, undefined);
+
+  const proxyHeaders = {
+    host: 'localhost:3000',
+    'x-forwarded-host': AIS_DEV_HOST,
+    'x-forwarded-for': '203.0.113.10',
+    'x-forwarded-proto': 'https',
+    origin: AIS_DEV_ORIGIN,
+  };
+
+  // Unauthenticated request is still denied when FOUNDRY_ACCESS_KEY is configured
+  assert.equal(
+    access.check({
+      method: 'GET',
+      path: '/',
+      remoteAddress: '127.0.0.1',
+      localPort: 3000,
+      headers: proxyHeaders,
+    }).kind,
+    'denied'
+  );
+
+  // Submitting the key through nginx succeeds and sets an iframe-compatible partitioned cookie
+  const signedIn = access.check({
+    method: 'POST',
+    path: '/__foundry/access',
+    remoteAddress: '127.0.0.1',
+    localPort: 3000,
+    headers: proxyHeaders,
+    submittedKey: KEY,
+  });
+  assert.equal(signedIn.kind, 'signed-in');
+  if (signedIn.kind === 'signed-in') {
+    assert.match(signedIn.cookie, /HttpOnly/);
+    assert.match(signedIn.cookie, /SameSite=None/);
+    assert.match(signedIn.cookie, /Secure/);
+    assert.match(signedIn.cookie, /Partitioned/);
+  }
 });
