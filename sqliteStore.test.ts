@@ -40,3 +40,43 @@ test('FoundrySqliteStore handles undefined KV values safely and indexes same-tim
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('saveSessions keeps sessions missing from the list and deletes only the ones named', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-sqlite-test-'));
+  const store = new FoundrySqliteStore(path.join(tmpDir, 'test.sqlite'));
+  const ids = () => store.getSessions().map((s) => s.id).sort();
+  try {
+    store.saveSessions([
+      { id: 'old', title: 'Old', updatedAt: 1, messages: [{ role: 'user', content: 'needle' }] },
+      { id: 'from-tab-a', title: 'New in tab A', updatedAt: 2, messages: [] },
+    ]);
+
+    // A stale tab that only knows about "old" must not remove tab A's chat.
+    store.saveSessions([{ id: 'old', title: 'Edited in tab B', updatedAt: 3, messages: [] }]);
+    assert.deepEqual(ids(), ['from-tab-a', 'old']);
+
+    const result = store.saveSessions([], { deletedIds: ['old', 'never-existed'] });
+    assert.equal(result.deleted, 1);
+    assert.deepEqual(ids(), ['from-tab-a']);
+    assert.equal(store.searchHistory('needle', 10).length, 0);
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('saveSessions keeps a newer stored copy only for sessions listed in ifNewer', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-sqlite-test-'));
+  const store = new FoundrySqliteStore(path.join(tmpDir, 'test.sqlite'));
+  try {
+    store.saveSessions([{ id: 's', title: 'stored', updatedAt: 10, messages: [] }]);
+    const older = { id: 's', title: 'older', updatedAt: 5, messages: [] };
+    assert.equal(store.saveSessions([older], { ifNewer: ['s'] }).skipped, 1);
+    assert.equal(store.getSessions()[0].title, 'stored');
+    assert.equal(store.saveSessions([older]).updated, 1);
+    assert.equal(store.getSessions()[0].title, 'older');
+  } finally {
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

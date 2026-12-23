@@ -261,7 +261,18 @@ export class FoundrySqliteStore {
     return out;
   }
 
-  saveSessions(sessions: StoredSessionLike[]): { updated: number; skipped: number; deleted: number } {
+  /**
+   * Inserts or updates the given sessions. Sessions missing from the list are kept: another
+   * tab may have created them, so only `deletedIds` are removed.
+   */
+  saveSessions(
+    sessions: StoredSessionLike[],
+    options: {
+      deletedIds?: readonly string[];
+      /** IDs to skip when the stored copy has a later `updatedAt`. */
+      ifNewer?: readonly string[];
+    } = {}
+  ): { updated: number; skipped: number; deleted: number } {
     const upsertSession = this.db.prepare(
       `INSERT INTO sessions (id, title, updated_at, project_id, data_json)
        VALUES (?, ?, ?, ?, ?)
@@ -303,21 +314,23 @@ export class FoundrySqliteStore {
 
     this.db.exec('BEGIN');
     try {
-      const existingRows = this.db
-        .prepare('SELECT id, data_json FROM sessions')
-        .all() as Array<{ id: string; data_json: string }>;
-      const existingById = new Map<string, string>();
-      for (const row of existingRows) {
-        existingById.set(row.id, row.data_json);
-      }
+      const selectExisting = this.db.prepare(
+        'SELECT updated_at, data_json FROM sessions WHERE id = ?'
+      );
+      const ifNewer = new Set(options.ifNewer || []);
 
-      const incomingIds = new Set<string>();
       for (const s of sessions) {
         if (!s || typeof s.id !== 'string' || !s.id) continue;
-        incomingIds.add(s.id);
         const serialized = JSON.stringify(s);
+        const existing = selectExisting.get(s.id) as
+          | { updated_at: number; data_json: string }
+          | undefined;
         // Incremental skip: avoid rewriting unchanged sessions, files, checkpoints, and FTS5 rows
-        if (existingById.get(s.id) === serialized) {
+        if (existing?.data_json === serialized) {
+          skipped += 1;
+          continue;
+        }
+        if (existing && ifNewer.has(s.id) && existing.updated_at > Number(s.updatedAt || 0)) {
           skipped += 1;
           continue;
         }
@@ -374,16 +387,13 @@ export class FoundrySqliteStore {
         }
       }
 
-      // Remove sessions deleted by user
-      for (const row of existingRows) {
-        if (!incomingIds.has(row.id)) {
-          deleted += 1;
-          deleteSessionStmt.run(row.id);
-          deleteFilesForSession.run(row.id);
-          deleteCheckpointsForSession.run(row.id);
-          deleteMsgIdxForSession.run(row.id);
-          deleteFtsForSession?.run(row.id);
-        }
+      for (const id of options.deletedIds || []) {
+        if (typeof id !== 'string' || !id) continue;
+        if (Number(deleteSessionStmt.run(id).changes) > 0) deleted += 1;
+        deleteFilesForSession.run(id);
+        deleteCheckpointsForSession.run(id);
+        deleteMsgIdxForSession.run(id);
+        deleteFtsForSession?.run(id);
       }
 
       this.db.exec('COMMIT');
