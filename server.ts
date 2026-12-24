@@ -117,7 +117,7 @@ function readFoundryAppVersion(): string {
   } catch {
     // Fallback below
   }
-  return '1.26.0';
+  return '1.26.1';
 }
 
 const FOUNDRY_APP_VERSION = readFoundryAppVersion();
