@@ -172,6 +172,31 @@ test('detectThinkingFromLlamaProps detects multi-level effort and binary toggle 
     supportsThinking: true,
   });
 
+  // Real llama.cpp common/jinja/caps.cpp flags for unknown models (e.g. ornith-1.5)
+  const preserveReasoningCaps = parseLlamaPropsResponse({
+    chat_template_caps: { supports_preserve_reasoning: true },
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(preserveReasoningCaps), {
+    supportsThinking: true,
+  });
+
+  const effortCaps = parseLlamaPropsResponse({
+    chat_template_caps: { supports_reasoning_effort: true },
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(effortCaps), {
+    supportsThinking: true,
+    hasMultiLevelTemplate: true,
+    effortLevels: ['low', 'medium', 'high'],
+  });
+
+  const reasoningContentTpl = parseLlamaPropsResponse({
+    chat_template:
+      "{% for m in messages %}{% if m.reasoning_content %}<think>{{ m.reasoning_content }}</think>{% endif %}{{ m.content }}{% endfor %}",
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(reasoningContentTpl), {
+    supportsThinking: true,
+  });
+
   const plainProps = parseLlamaPropsResponse({
     chat_template: '{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}',
   });

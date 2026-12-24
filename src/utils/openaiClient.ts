@@ -15,11 +15,46 @@ import type {
 import { isReasoningModelName, isVisionModelName } from './ollamaClient';
 import type { ModelThinkingCapability } from '../types/harness';
 import {
+  TOGGLE_THINKING_CAPABILITY,
   resolveModelThinkingCapability,
   resolveOpenAiReasoningEffort,
 } from './thinkingLevels';
 
+const LEARNED_OPENAI_THINKING_KEY = 'foundry_learned_thinking_models_v1';
 const openAiThinkingCapCache = new Map<string, ModelThinkingCapability>();
+let openAiLearnedCacheHydrated = false;
+
+function hydrateLearnedThinkingCache(): void {
+  if (openAiLearnedCacheHydrated) return;
+  openAiLearnedCacheHydrated = true;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(LEARNED_OPENAI_THINKING_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, ModelThinkingCapability>;
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [key, cap] of Object.entries(parsed)) {
+      if (cap && (cap.mode === 'toggle' || cap.mode === 'levels' || cap.mode === 'none')) {
+        openAiThinkingCapCache.set(key, cap);
+      }
+    }
+  } catch {
+    // Ignore corrupt localStorage entries
+  }
+}
+
+function persistLearnedThinkingCache(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const obj: Record<string, ModelThinkingCapability> = {};
+    for (const [k, v] of openAiThinkingCapCache.entries()) {
+      obj[k] = v;
+    }
+    localStorage.setItem(LEARNED_OPENAI_THINKING_KEY, JSON.stringify(obj));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 function openAiCapCacheKey(endpoint: string | undefined, model: string): string {
   return `${normalizeOpenAiEndpoint(endpoint)}::${model.trim()}`;
@@ -31,13 +66,16 @@ export function cacheOpenAiThinkingCapability(
   capability: ModelThinkingCapability
 ): void {
   if (!model.trim()) return;
+  hydrateLearnedThinkingCache();
   openAiThinkingCapCache.set(openAiCapCacheKey(endpoint, model), capability);
+  persistLearnedThinkingCache();
 }
 
 export function getCachedOpenAiThinkingCapability(
   endpoint: string | undefined,
   model: string
 ): ModelThinkingCapability | undefined {
+  hydrateLearnedThinkingCache();
   return openAiThinkingCapCache.get(openAiCapCacheKey(endpoint, model));
 }
 
@@ -408,14 +446,16 @@ export async function streamOpenAiWireTurn(params: {
     settings.thinkEnabled !== false,
     settings.thinkingLevel
   );
+  const llamaPort = settings.llamaCpp?.port;
+  const endpointStr = settings.openaiEndpoint || '';
+  const isLlamaOrVllm =
+    settings.openaiPreset === 'llamacpp' ||
+    settings.openaiPreset === 'vllm' ||
+    endpointStr.includes(':8080') ||
+    (typeof llamaPort === 'number' && llamaPort > 0 && endpointStr.includes(`:${llamaPort}`));
   if (reasoningEffort) {
     body.reasoning_effort = reasoningEffort;
-  } else if (
-    thinkingCapability.mode === 'toggle' &&
-    (settings.openaiPreset === 'llamacpp' ||
-      settings.openaiPreset === 'vllm' ||
-      (settings.openaiEndpoint || '').includes(':8080'))
-  ) {
+  } else if (thinkingCapability.mode === 'toggle' && isLlamaOrVllm) {
     body.chat_template_kwargs = {
       enable_thinking: settings.thinkEnabled !== false,
     };
@@ -446,7 +486,15 @@ export async function streamOpenAiWireTurn(params: {
   let buffer = '';
   let receivedDone = false;
 
+  let learnedThinkingThisTurn = false;
   const emitChunk = (isDone: boolean) => {
+    if (!learnedThinkingThisTurn && state.thinking.length > 0) {
+      learnedThinkingThisTurn = true;
+      const existing = getCachedOpenAiThinkingCapability(settings.openaiEndpoint, model);
+      if (!existing || existing.mode === 'none') {
+        cacheOpenAiThinkingCapability(settings.openaiEndpoint, model, TOGGLE_THINKING_CAPABILITY);
+      }
+    }
     const durationMs = Math.round(performance.now() - startedAt);
     const evalCount = state.completionTokens;
     const tokPerSec =

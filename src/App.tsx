@@ -111,7 +111,10 @@ import {
   detectThinkingFromLlamaProps,
   normalizeLlamaCppConfig,
 } from './utils/llamaCppManager';
-import { cacheOpenAiThinkingCapability } from './utils/openaiClient';
+import {
+  cacheOpenAiThinkingCapability,
+  getCachedOpenAiThinkingCapability,
+} from './utils/openaiClient';
 import {
   buildDemoRoutineOutput,
   DEMO_LOCAL_MODELS,
@@ -1774,19 +1777,21 @@ export default function App() {
     [liveModels, activeModel]
   );
 
-  // Auto-sync real loaded n_ctx & vision capability from llama-server /props when connected
+  // Always inspect llama-server /props for thinking capabilities (toggle vs multi-level effort)
+  // & vision support when connected; only overwrite Foundry's Context Window when auto-sync is enabled.
   const llamaAutoSyncEnabled = settings.llamaCpp?.autoSyncContext !== false;
+  const llamaConfiguredPort = settings.llamaCpp?.port;
   useEffect(() => {
-    if (
-      settings.demoMode ||
-      settings.provider !== 'openai' ||
-      !connectionStatus.ok ||
-      !llamaAutoSyncEnabled
-    ) {
+    if (settings.demoMode || settings.provider !== 'openai' || !connectionStatus.ok) {
       return;
     }
+    const endpointStr = settings.openaiEndpoint || '';
     const looksLikeLlamaCpp =
-      settings.openaiPreset === 'llamacpp' || (settings.openaiEndpoint || '').includes(':8080');
+      settings.openaiPreset === 'llamacpp' ||
+      endpointStr.includes(':8080') ||
+      (typeof llamaConfiguredPort === 'number' &&
+        llamaConfiguredPort > 0 &&
+        endpointStr.includes(`:${llamaConfiguredPort}`));
     if (!looksLikeLlamaCpp) return;
 
     let cancelled = false;
@@ -1796,7 +1801,7 @@ export default function App() {
     ).then((res) => {
       if (cancelled || !res.ok) return;
       const syncedCtx = res.props.nCtx;
-      if (syncedCtx && syncedCtx >= 512) {
+      if (llamaAutoSyncEnabled && syncedCtx && syncedCtx >= 512) {
         setSettings((prev) => {
           if (prev.numCtx === syncedCtx) return prev;
           return {
@@ -1878,6 +1883,7 @@ export default function App() {
     settings.openaiEndpoint,
     settings.transport,
     llamaAutoSyncEnabled,
+    llamaConfiguredPort,
     connectionStatus.ok,
     activeModel,
   ]);
@@ -1919,8 +1925,16 @@ export default function App() {
       // Avoid calling /api/ollama/show with DEMO_LOCAL_MODELS before liveModels loads
       return;
     }
-    if (settings.provider === 'openai' && currentInfo?.thinkingCapability) {
-      return;
+    if (settings.provider === 'openai') {
+      if (currentInfo?.thinkingCapability) {
+        return;
+      }
+      const learned = getCachedOpenAiThinkingCapability(settings.openaiEndpoint, activeModel);
+      if (learned && learned.mode !== 'none') {
+        setThinkingCapability(learned);
+        setThinkingSupported(true);
+        return;
+      }
     }
     resolveModelCapabilities({
       model: activeModel,
@@ -4939,6 +4953,27 @@ export default function App() {
             compactedMessageCount: effectiveCompactedCount,
             signal: controller.signal,
             onChunk: (accumulated, stats, thinkingMeta) => {
+              if (
+                settings.provider === 'openai' &&
+                thinkingMeta?.thinking &&
+                thinkingMeta.thinking.length > 0
+              ) {
+                const existing = getCachedOpenAiThinkingCapability(
+                  settings.openaiEndpoint,
+                  activeModel
+                );
+                if (!existing || existing.mode === 'none') {
+                  const learnedCap: ModelThinkingCapability = {
+                    mode: 'toggle',
+                    levels: [],
+                    defaultLevel: 'medium',
+                    canDisable: true,
+                  };
+                  cacheOpenAiThinkingCapability(settings.openaiEndpoint, activeModel, learnedCap);
+                  setThinkingCapability(learnedCap);
+                  setThinkingSupported(true);
+                }
+              }
               updateActiveSession((sess) => ({
                 ...sess,
                 messages: sess.messages.map((m) =>

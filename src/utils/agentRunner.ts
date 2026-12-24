@@ -61,6 +61,7 @@ import {
 } from './harnessAdvancedApi';
 import {
   formatSystemPromptDateTime,
+  inferArtifactTypeFromContent,
   inferLanguageFromPath,
   isPythonLanguage,
   looksLikePythonCode,
@@ -272,7 +273,7 @@ export const AGENT_TOOL_DEFINITIONS = [
           type: {
             type: 'string',
             enum: ['react', 'html', 'svg', 'mermaid', 'latex', 'document', 'markdown', 'code'],
-            description: 'Artifact type',
+            description: 'Type (markdown, react, html...)',
           },
           content: { type: 'string', description: 'Full content' },
           id: { type: 'string', description: 'Optional id' },
@@ -1752,25 +1753,24 @@ export function resolveWriteArtifactSpec(
 
   const inferredPython =
     !rawLang && (!rawType || rawType.toLowerCase() === 'code') && looksLikePythonCode(content);
-  const inferredMarkupType =
+  const inferred =
     !rawType && !rawLang && !inferredPython
-      ? /^\s*(?:<!doctype\s+html|<html\b)/i.test(content)
-        ? 'html'
-        : /^\s*<svg\b/i.test(content)
-        ? 'svg'
-        : /^\s*\\documentclass\b/i.test(content)
-        ? 'latex'
-        : ''
-      : '';
+      ? inferArtifactTypeFromContent(content, {
+          id: rawId,
+          title: rawTitle,
+          isStreaming,
+        })
+      : null;
   const effectiveRawType =
-    rawType || (inferredPython ? 'code' : inferredMarkupType || existing?.latest.artifact.type || '');
+    rawType ||
+    (inferredPython
+      ? 'code'
+      : inferred?.type || (!rawLang ? existing?.latest.artifact.type || '' : ''));
   const effectiveRawLang =
     rawLang ||
     (inferredPython
       ? 'python'
-      : !rawType && existing
-      ? existing.latest.artifact.language
-      : '');
+      : inferred?.language || (!rawType && existing ? existing.latest.artifact.language : ''));
   const type = normalizeArtifactType(effectiveRawType, effectiveRawLang);
   const language =
     type === 'react' && !effectiveRawLang

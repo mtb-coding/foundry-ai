@@ -6,9 +6,11 @@ import {
   extractStreamingToolSteps,
   filterActiveAgentTools,
   parseXmlToolCalls,
+  resolveWriteArtifactSpec,
   runLiveOllamaAgentLoop,
   stripStreamingToolCallMarkup,
 } from './agentRunner';
+import { inferArtifactTypeFromContent, parseAssistantResponse } from './harnessParser';
 import type { AgentRound, ChatMessage, InferenceSettings, WorkspaceFile } from '../types/harness';
 import { buildOllamaMessagesPayload, type NativeToolCall, type OllamaWireMessage } from './ollamaClient';
 
@@ -2685,4 +2687,194 @@ test('runLiveOllamaAgentLoop auto-stages uploaded CSV attachments into run_pytho
   assert.equal(receivedFiles['expenses.csv'], 'category,amount\nFood,45\nRent,1200\n');
   assert.match(result.steps[0]?.output || '', /Staged input files: expenses\.csv/);
 });
+
+test('write_artifact infers markdown instead of defaulting to react/tsx and fixes stale react/tsx artifact updates', async () => {
+  const mdContent =
+    '# Essays on Apples\n\n## Introduction\n\nApples are one of the most beloved fruits in human history, with a documented history dating back to ancient Kazakhstan.\n\n- Crisp texture\n- Rich heritage';
+
+  // 1) Creating with omitted type resolves directly to markdown/markdown with zero TSX diagnostics
+  const artifactVersions: Record<string, import('../types/harness').ArtifactVersion[]> = {};
+  const created = await executeWorkspaceTool(
+    'write_artifact',
+    {
+      id: 'essays-on-apples-md',
+      title: 'Essays on Apples',
+      content: mdContent,
+    },
+    {
+      files: {},
+      artifactVersions,
+      onUpsertFile: () => {},
+      now: () => new Date(2026, 11, 24, 10, 0, 0),
+    }
+  );
+  assert.equal(created.status, 'completed');
+  assert.match(created.output, /type: markdown, language: markdown, v1/);
+  assert.doesNotMatch(created.output, /Immediate Diagnostics|Syntax error/i);
+  assert.equal(artifactVersions['essays-on-apples-md']?.[0]?.artifact.type, 'markdown');
+
+  // 2) Updating a previously mis-typed react/tsx artifact with omitted type + Markdown content switches cleanly to markdown
+  const staleVersions: Record<string, import('../types/harness').ArtifactVersion[]> = {
+    'essays-on-apples-md': [
+      {
+        version: 1,
+        timestamp: 1,
+        messageId: 'm1',
+        label: 'Created via write_artifact',
+        source: 'model',
+        artifact: {
+          id: 'essays-on-apples-md',
+          title: 'Essays on Apples',
+          type: 'react',
+          language: 'tsx',
+          content: mdContent,
+          isStreaming: false,
+        },
+      },
+    ],
+  };
+  const updatedOmitted = await executeWorkspaceTool(
+    'write_artifact',
+    {
+      id: 'essays-on-apples-md',
+      title: 'Essays on Apples',
+      content: mdContent,
+    },
+    {
+      files: {},
+      artifactVersions: staleVersions,
+      onUpsertFile: () => {},
+    }
+  );
+  assert.equal(updatedOmitted.status, 'completed');
+  assert.match(updatedOmitted.output, /Updated artifact "Essays on Apples" \(id: essays-on-apples-md, type: markdown, language: markdown, v2/);
+  assert.doesNotMatch(updatedOmitted.output, /Immediate Diagnostics|Syntax error/i);
+
+  // 3) Updating a stale react/tsx artifact with explicit language='markdown' (no type) also switches cleanly
+  const langOnly = resolveWriteArtifactSpec(
+    {
+      id: 'essays-on-apples-md',
+      title: 'Essays on Apples',
+      language: 'markdown',
+      content: 'Short note',
+    },
+    {
+      'essays-on-apples-md': staleVersions['essays-on-apples-md'].slice(0, 1),
+    },
+    false
+  );
+  assert.equal(langOnly?.artifact.type, 'markdown');
+  assert.equal(langOnly?.artifact.language, 'markdown');
+
+  // 4) Updating a stale react/tsx artifact with explicit type='markdown' switches cleanly
+  const explicitMd = resolveWriteArtifactSpec(
+    {
+      id: 'essays-on-apples-md',
+      title: 'Essays on Apples',
+      type: 'markdown',
+      content: 'Short note',
+    },
+    {
+      'essays-on-apples-md': staleVersions['essays-on-apples-md'].slice(0, 1),
+    },
+    false
+  );
+  assert.equal(explicitMd?.artifact.type, 'markdown');
+  assert.equal(explicitMd?.artifact.language, 'markdown');
+
+  // 5) Real React/TSX component keeps react/tsx even when updating an existing react artifact or when id ends with -md
+  const reactComponent =
+    'import React from "react";\nexport default function AppleCard() {\n  return <div className="p-4">Apple</div>;\n}';
+  const reactSpec = resolveWriteArtifactSpec(
+    {
+      id: 'apple-card-md',
+      title: 'Apple Card',
+      content: reactComponent,
+    },
+    {
+      'apple-card-md': [
+        {
+          version: 1,
+          timestamp: 1,
+          messageId: 'm1',
+          label: 'Created',
+          source: 'model',
+          artifact: {
+            id: 'apple-card-md',
+            title: 'Apple Card',
+            type: 'react',
+            language: 'tsx',
+            content: reactComponent,
+            isStreaming: false,
+          },
+        },
+      ],
+    },
+    false
+  );
+  assert.equal(reactSpec?.artifact.type, 'react');
+  assert.equal(reactSpec?.artifact.language, 'tsx');
+
+  // 6) Markdown containing an unclosed fenced TSX block while streaming still infers markdown
+  const streamingMdWithFence =
+    '# Component Guide\n\n## Example\n\nHere is how you render an apple card.\n\n```tsx\nimport React from "react";\nexport default function Demo() { return <div/>; ';
+  const streamingSpec = resolveWriteArtifactSpec(
+    {
+      title: 'Component Guide',
+      content: streamingMdWithFence,
+    },
+    {},
+    true
+  );
+  assert.equal(streamingSpec?.artifact.type, 'markdown');
+  assert.equal(streamingSpec?.artifact.language, 'markdown');
+
+  // 7) Inline <artifact> tag with omitted type/language infers markdown too
+  const parsed = parseAssistantResponse(
+    `<artifact id="essays-on-apples-md" title="Essays on Apples">\n${mdContent}\n</artifact>`,
+    { isFinal: true }
+  );
+  assert.equal(parsed.artifacts[0]?.type, 'markdown');
+  assert.equal(parsed.artifacts[0]?.language, 'markdown');
+});
+
+test('inferArtifactTypeFromContent distinguishes markdown from code, mermaid, and config formats', () => {
+  assert.deepEqual(
+    inferArtifactTypeFromContent('# Title\n\n## Section\n\nApples are crisp and sweet.'),
+    { type: 'markdown', language: 'markdown' }
+  );
+  assert.deepEqual(
+    inferArtifactTypeFromContent('| Fruit | Color |\n| --- | --- |\n| Apple | Red |'),
+    { type: 'markdown', language: 'markdown' }
+  );
+  assert.deepEqual(
+    inferArtifactTypeFromContent('---\ntitle: Notes\n---\n\nQuick summary.'),
+    { type: 'markdown', language: 'markdown' }
+  );
+  assert.deepEqual(
+    inferArtifactTypeFromContent('flowchart TD\n  A[Start] --> B[End]'),
+    { type: 'mermaid', language: 'mermaid' }
+  );
+  assert.deepEqual(
+    inferArtifactTypeFromContent('# Prime sieve\ndef sieve(n):\n    return [x for x in range(2, n)]'),
+    { type: 'code', language: 'python' }
+  );
+  assert.equal(
+    inferArtifactTypeFromContent('#include <stdio.h>\nint main() { return 0; }'),
+    null
+  );
+  assert.equal(
+    inferArtifactTypeFromContent('# Config\nname: foundry\nport: 8080\nhost: 127.0.0.1'),
+    null
+  );
+  assert.equal(
+    inferArtifactTypeFromContent('# hello\nprint("hi")'),
+    null
+  );
+  assert.deepEqual(
+    inferArtifactTypeFromContent('# Essays on Apples', { isStreaming: true }),
+    { type: 'markdown', language: 'markdown' }
+  );
+});
+
 

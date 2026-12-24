@@ -65,6 +65,136 @@ export function looksLikePythonCode(content: string): boolean {
   return score >= 2;
 }
 
+function stripMarkdownCodeFences(content: string): string {
+  return content
+    .replace(/```[\s\S]*?(?:```|$)/g, '\n')
+    .replace(/~~~[\s\S]*?(?:~~~|$)/g, '\n');
+}
+
+function hasStrongCodeIndicators(stripped: string): boolean {
+  const trimmed = stripped.trim();
+  if (!trimmed) return false;
+  if (/^#!/.test(trimmed)) return true;
+  if (/^[{[]/.test(trimmed)) return true;
+  if (/^#\s*(?:include|define|pragma|if|ifdef|ifndef|endif|else|elif|undef|error|warning)\b/m.test(trimmed)) {
+    return true;
+  }
+  if (looksLikePythonCode(trimmed)) return true;
+  if (
+    /^\s*export\s+(?:default|function|const|let|var|class|interface|type|enum)\b/m.test(trimmed) ||
+    /^\s*import\s+(?:type\s+)?(?:\{[^}]+\}|\*\s+as\s+\w+|\w+(?:\s*,\s*\{[^}]+\})?)\s+from\s+['"]/m.test(trimmed) ||
+    /^\s*import\s+['"][^'"]+['"]/m.test(trimmed) ||
+    /^\s*(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=\n]+)?=/m.test(trimmed) ||
+    /^\s*(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(/m.test(trimmed) ||
+    /^\s*return\s*(?:\(\s*<|<[A-Za-z])/m.test(trimmed) ||
+    /\bclassName\s*=/.test(trimmed) ||
+    /^\s*<(?:div|span|main|section|header|footer|button|form|input|svg|canvas|table|ul|ol|p|h[1-6])\b/m.test(trimmed) ||
+    /^[.#@]?[\w-]+\s*\{[^}]*:[^}]*;/m.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function looksLikeMarkdownContent(
+  content: string,
+  options?: { isStreaming?: boolean }
+): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+  const stripped = stripMarkdownCodeFences(trimmed);
+  if (hasStrongCodeIndicators(stripped)) return false;
+
+  const lines = stripped.split(/\r?\n/);
+  const headingLines = lines.filter((line) => /^#{1,6}\s+\S/.test(line));
+  const startsWithHeading = /^#{1,6}\s+[A-Za-z0-9*_`"'(\[]/.test(trimmed);
+  const hasFrontmatter = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.test(trimmed);
+  const hasTable = /^\|.+\|\s*\r?\n\|[\s:|-]+\|/m.test(stripped);
+  const listItemCount = lines.filter((line) => /^\s*(?:[-*+]|\d+\.)\s+\S/.test(line)).length;
+  const hasLinkOrBold = /\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*\n]+\*\*/.test(stripped);
+  const hasBlockquote = /^>\s+\S/m.test(stripped);
+  const hasProseSentence = lines.some((rawLine) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('|') || line.startsWith('```')) return false;
+    if (/[;{}]$/.test(line)) return false;
+    const words = line.split(/\s+/).filter(Boolean);
+    return words.length >= 4 && /[.?!:]$/.test(line);
+  });
+  const hasPlainParagraphAfterHeading =
+    startsWithHeading &&
+    lines.some((rawLine, idx) => {
+      if (idx === 0) return false;
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) return false;
+      if (/[;{}]$|=>|\b(?:print|echo|set)\s*\(/.test(line)) return false;
+      if (/^[a-zA-Z0-9_-]+:\s+/.test(line)) return false;
+      return line.split(/\s+/).length >= 3;
+    });
+
+  let score = 0;
+  if (hasFrontmatter) score += 2;
+  if (headingLines.length >= 2) score += 3;
+  else if (headingLines.length === 1) score += 1;
+  if (hasTable) score += 2;
+  if (listItemCount >= 2) score += 1;
+  if (hasLinkOrBold) score += 1;
+  if (hasBlockquote) score += 1;
+  if (hasProseSentence || hasPlainParagraphAfterHeading) score += 1;
+
+  if (score >= 2) return true;
+  if (options?.isStreaming && startsWithHeading && lines.length <= 2) return true;
+  return false;
+}
+
+export function inferArtifactTypeFromContent(
+  content: string,
+  hints?: { id?: string; title?: string; isStreaming?: boolean }
+): { type: ArtifactType; language: string } | null {
+  const trimmed = content.trim();
+  if (!trimmed) return null;
+
+  if (/^(?:<!doctype\s+html|<html\b)/i.test(trimmed)) {
+    return { type: 'html', language: 'html' };
+  }
+  if (/^<svg\b/i.test(trimmed)) {
+    return { type: 'svg', language: 'svg' };
+  }
+  if (/^(?:\\documentclass\b|\\begin\{document\})/i.test(trimmed)) {
+    return { type: 'latex', language: 'latex' };
+  }
+  if (
+    /^(?:%%\{[\s\S]*?\}%%\s*)?(?:flowchart|graph\s+(?:TD|TB|BT|RL|LR)|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie(?:\s+showData|\s+title)?|mindmap|timeline|gitGraph|journey|quadrantChart|requirementDiagram|C4Context)\b/i.test(
+      trimmed
+    )
+  ) {
+    return { type: 'mermaid', language: 'mermaid' };
+  }
+  if (looksLikePythonCode(trimmed)) {
+    return { type: 'code', language: 'python' };
+  }
+
+  const stripped = stripMarkdownCodeFences(trimmed);
+  if (hasStrongCodeIndicators(stripped)) {
+    return null;
+  }
+
+  if (looksLikeMarkdownContent(trimmed, { isStreaming: hints?.isStreaming })) {
+    return { type: 'markdown', language: 'markdown' };
+  }
+
+  const hintText = [hints?.id || '', hints?.title || ''].map((s) => s.trim().toLowerCase());
+  for (const h of hintText) {
+    if (!h) continue;
+    if (/(?:^|[._-])(?:md|markdown)$/.test(h)) return { type: 'markdown', language: 'markdown' };
+    if (/(?:^|[._-])(?:html?|htm)$/.test(h)) return { type: 'html', language: 'html' };
+    if (/(?:^|[._-])svg$/.test(h)) return { type: 'svg', language: 'svg' };
+    if (/(?:^|[._-])(?:mmd|mermaid)$/.test(h)) return { type: 'mermaid', language: 'mermaid' };
+    if (/(?:^|[._-])(?:tex|latex)$/.test(h)) return { type: 'latex', language: 'latex' };
+  }
+
+  return null;
+}
+
 export function inferLanguageFromPath(filePath: string): string {
   const ext = filePath.split('.').pop()?.toLowerCase() || '';
   const map: Record<string, string> = {
@@ -334,19 +464,24 @@ export function parseAssistantResponse(
         !rawLangAttr &&
         (!rawTypeAttr || rawTypeAttr.toLowerCase() === 'code') &&
         looksLikePythonCode(content);
+      const inferred =
+        !rawTypeAttr && !rawLangAttr && !inferredPython
+          ? inferArtifactTypeFromContent(content, {
+              id: attrs.id || attrs.identifier,
+              title: attrs.title,
+              isStreaming,
+            })
+          : null;
+      const effectiveTypeAttr = rawTypeAttr || (inferredPython ? 'code' : inferred?.type || '');
+      const effectiveLangAttr = rawLangAttr || (inferredPython ? 'python' : inferred?.language || '');
       const language =
         normalizeLanguage(
-          rawLangAttr ||
-            (inferredPython
-              ? 'python'
-              : rawTypeAttr.toLowerCase() === 'react'
+          effectiveLangAttr ||
+            (effectiveTypeAttr.toLowerCase() === 'react'
               ? 'tsx'
-              : rawTypeAttr || 'tsx')
+              : effectiveTypeAttr || 'tsx')
         ) || 'tsx';
-      const type = normalizeArtifactType(
-        rawTypeAttr || (inferredPython ? 'code' : ''),
-        language
-      );
+      const type = normalizeArtifactType(effectiveTypeAttr, language);
       const artifact: ParsedArtifact = {
         id: attrs.id || attrs.identifier || `artifact-${autoArtifactCount}`,
         title: attrs.title || `Artifact ${autoArtifactCount}`,

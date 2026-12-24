@@ -372,56 +372,65 @@ export function parseLlamaPropsResponse(raw: unknown): LlamaCppPropsInfo {
  */
 export function detectThinkingFromLlamaProps(props: LlamaCppPropsInfo): LlamaCppThinkingDetection {
   const caps = props.chatTemplateCaps;
+  const capsEffort = Boolean(caps && caps.supports_reasoning_effort === true);
   const explicitCap =
-    caps && typeof caps.supports_thinking === 'boolean'
+    caps && typeof caps.supports_preserve_reasoning === 'boolean' && caps.supports_preserve_reasoning
+      ? true
+      : caps && typeof caps.supports_reasoning_effort === 'boolean' && caps.supports_reasoning_effort
+      ? true
+      : caps && typeof caps.supports_thinking === 'boolean'
       ? caps.supports_thinking
-      : caps && typeof caps.thinking === 'boolean'
-      ? caps.thinking
       : caps && typeof caps.supports_reasoning === 'boolean'
       ? caps.supports_reasoning
+      : caps && typeof caps.thinking === 'boolean'
+      ? caps.thinking
       : undefined;
 
   const tpl = typeof props.chatTemplate === 'string' ? props.chatTemplate : '';
   if (!tpl) {
+    if (capsEffort) {
+      return {
+        supportsThinking: true,
+        hasMultiLevelTemplate: true,
+        effortLevels: ['low', 'medium', 'high'],
+      };
+    }
     return explicitCap !== undefined ? { supportsThinking: explicitCap } : {};
   }
 
-  // 1) Multi-level reasoning effort templates (e.g. gpt-oss / custom reasoning_effort Jinja templates)
-  const hasEffortVar = /\b(?:reasoning_effort|thinking_effort)\b/i.test(tpl);
+  // 1) Multi-level reasoning effort templates (model-name agnostic: matches gpt-oss & any custom effort template)
+  const hasEffortVar =
+    capsEffort ||
+    /\b(?:reasoning_effort|thinking_effort|reasoning_level|thinking_level|effort_level)\b/i.test(tpl);
   if (hasEffortVar) {
     const levels: DetectedLlamaThinkingEffort[] = [];
     if (/['"](?:none|off)['"]/i.test(tpl)) levels.push('off');
     if (/['"]minimal['"]/i.test(tpl)) levels.push('minimal');
     if (/['"]low['"]/i.test(tpl)) levels.push('low');
     if (/['"]medium['"]/i.test(tpl)) levels.push('medium');
-    if (/['"]high['"]/i.test(tpl)) levels.push('high');
-    if (levels.length >= 2) {
-      return {
-        supportsThinking: true,
-        hasMultiLevelTemplate: true,
-        effortLevels: levels,
-      };
-    }
+    if (/['"](?:high|xhigh|max)['"]/i.test(tpl)) levels.push('high');
     return {
       supportsThinking: true,
       hasMultiLevelTemplate: true,
-      effortLevels: ['low', 'medium', 'high'],
+      effortLevels: levels.length >= 2 ? levels : ['low', 'medium', 'high'],
     };
   }
 
-  // 2) Binary thinking toggle templates (Qwen3/3.5, DeepSeek, Gemma 4, GLM, Magistral)
-  const hasEnableToggle =
-    /\b(?:enable_thinking|thinking_enabled|add_thinking|supports_thinking)\b/i.test(tpl) ||
-    /\|\s*thinking\b/i.test(tpl);
-  if (hasEnableToggle) {
+  // 2) Explicit llama.cpp template capability or reasoning/thinking variables (works for unknown models like ornith-1.5)
+  const hasThinkingVar =
+    /\b(?:enable_thinking|thinking_enabled|add_thinking|supports_thinking|reasoning_content|reasoning_budget|preserve_reasoning|include_thoughts|thinking_mode|is_thinking)\b/i.test(
+      tpl
+    ) || /\|\s*thinking\b/i.test(tpl);
+  if (hasThinkingVar) {
     return { supportsThinking: true };
   }
 
-  // 3) Templates that explicitly emit <think> or <|channel|>thought inside generation prompt
-  const hasGenPromptThink =
-    /add_generation_prompt[\s\S]{0,400}(?:<think>|<\|channel\|>thought)/i.test(tpl) ||
-    /<\|channel\|>thought/i.test(tpl);
-  if (hasGenPromptThink) {
+  // 3) Standard reasoning delimiter tags inside the Jinja chat template
+  const hasThinkingDelimiter =
+    /<\/?(?:think|thinking|thought)>|<\|(?:channel\|>thought|thought\|>|begin_of_thought\|>|start_thought\|>)|\[THINK\]/i.test(
+      tpl
+    );
+  if (hasThinkingDelimiter) {
     return { supportsThinking: true };
   }
 
