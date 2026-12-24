@@ -77,8 +77,11 @@ import {
 } from './utils/thinkingLevels';
 import {
   parseLeadingModeSlashCommand,
+  parseLeadingWorkspaceTierSlashCommand,
   type ExecutionMode,
+  type WorkspaceToolTier,
 } from './utils/modeSlashCommands';
+import { getEmptyStateContent } from './utils/emptyStateContent';
 import { removeApprovalRule, upsertApprovalRule } from './utils/approvalRules';
 import {
   buildHarnessSystemPrompt,
@@ -102,6 +105,8 @@ import {
   summarizeCompactionWithOllama,
   type OllamaCachePrefix,
 } from './utils/ollamaClient';
+import { fetchLlamaCppProps } from './utils/llamaCppApi';
+import { DEFAULT_LLAMACPP_CONFIG, normalizeLlamaCppConfig } from './utils/llamaCppManager';
 import {
   buildDemoRoutineOutput,
   DEMO_LOCAL_MODELS,
@@ -169,6 +174,9 @@ import {
   syncDiskWorkspace,
   writeDiskFile,
 } from './utils/workspaceApi';
+import { resolveSessionWorkspaceToolsEnabled } from './utils/everydayMode';
+import { collectPythonStagedFiles } from './utils/pythonDataHelpers';
+import { groupSessionsByLastUsed } from './utils/chatDateGroups';
 import {
   applyDiskChanges,
   hasDiskChanges,
@@ -420,6 +428,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   memoryEnabled: true,
   webToolsEnabled: true,
   pythonToolEnabled: true,
+  autoLeanEverydayMode: true,
   thinkEnabled: true,
   thinkingLevel: 'medium',
   maxThinkingTokens: 1024,
@@ -459,120 +468,9 @@ function getStarterCardsForMode(opts: {
   agentMode: boolean;
   planMode: boolean;
   deepResearchMode: boolean;
-}): {
-  eyebrow: string;
-  headline: string;
-  description: string;
-  cards: StarterCardItem[];
-} {
-  if (opts.deepResearchMode) {
-    return {
-      eyebrow: 'Deep Research Mode',
-      headline: 'What should we investigate?',
-      description:
-        'Runs parallel web searches, reads primary sources, and synthesizes a structured report with inline citations.',
-      cards: [
-        {
-          title: 'Hybrid OLTP + OLAP Engines',
-          subtitle: 'Compare DuckDB, SQLite, and Postgres analytics patterns with benchmarks',
-          prompt:
-            'Research hybrid OLTP + OLAP local architectures comparing SQLite, DuckDB, and Postgres for desktop apps with tradeoffs and citations.',
-        },
-        {
-          title: 'Local LLM Runtimes 2026',
-          subtitle: 'Ollama vs llama.cpp vs WebGPU memory, quantization, and throughput',
-          prompt:
-            'Compare Ollama, llama.cpp, and WebGPU local inference engines across quantization quality, memory overhead, and tool-calling reliability.',
-        },
-        {
-          title: 'MCP Server Sandboxing',
-          subtitle: 'Security boundaries, least-privilege tool policies, and audit trails',
-          prompt:
-            'Research best practices for sandboxing Model Context Protocol (MCP) servers, command approvals, and prompt-injection defense.',
-        },
-      ],
-    };
-  }
-  if (opts.planMode) {
-    return {
-      eyebrow: 'Plan Mode · Read-Only',
-      headline: 'What shall we design first?',
-      description:
-        'Explores your workspace safely without modifying files, then delivers an editable plan for your approval before execution.',
-      cards: [
-        {
-          title: 'Auth & RBAC Architecture',
-          subtitle: 'Map roles, session storage, and route guards before writing code',
-          prompt:
-            'Explore the current workspace and draft an implementation plan for role-based access control and audit logging.',
-        },
-        {
-          title: 'Zero-Downtime Migration',
-          subtitle: 'Sequence schema changes, dual-writes, and safe rollback steps',
-          prompt:
-            'Create a step-by-step migration plan for moving client state to a versioned SQLite schema with rollback checkpoints.',
-        },
-        {
-          title: 'Performance Refactor Plan',
-          subtitle: 'Identify render bottlenecks and stage incremental optimizations',
-          prompt:
-            'Inspect the project structure and propose a prioritized refactoring plan to reduce bundle size and re-renders.',
-        },
-      ],
-    };
-  }
-  if (opts.agentMode) {
-    return {
-      eyebrow: 'Agent Mode',
-      headline: 'What are we building today?',
-      description:
-        'Autonomous local harness for workspace inspection, surgical code edits, verification commands, and live React artifacts.',
-      cards: [
-        {
-          title: 'Audit Workspace & Fix Issues',
-          subtitle: 'Inspect files, run tests, diagnose regressions, and patch cleanly',
-          prompt: 'find something useful to do and do it',
-        },
-        {
-          title: 'Clarify Scope First',
-          subtitle: 'Ask quick structured questions before scaffolding a feature',
-          prompt: 'Use your ask user tool to ask me a few questions before we start building.',
-        },
-        {
-          title: 'Sprint Kanban Board',
-          subtitle: 'Multi-file React + TypeScript board with live workspace preview',
-          prompt:
-            'Build an interactive Sprint Kanban Board app in React with columns, task creation, and search.',
-        },
-      ],
-    };
-  }
-  return {
-    eyebrow: 'Studio Chat',
-    headline: 'What are we creating today?',
-    description:
-      'Local Ollama studio for live React artifacts, interactive audio/SVG tools, diagrams, and grounded conversations.',
-    cards: [
-      {
-        title: 'Sprint Kanban Board',
-        subtitle: 'Multi-file React + TypeScript board with live workspace imports',
-        prompt:
-          'Build an interactive Sprint Kanban Board app in React with columns, task creation, and search.',
-      },
-      {
-        title: '16-Step Audio Sequencer',
-        subtitle: 'Web Audio drum & bass matrix with live BPM tempo control',
-        prompt:
-          'Create a 16-step Web Audio synthesizer and drum sequencer with live BPM control.',
-      },
-      {
-        title: 'Architecture Diagram',
-        subtitle: 'Live Mermaid flowchart rendered straight to SVG in Studio',
-        prompt:
-          'Create a Mermaid architecture diagram showing the local Ollama harness and surgical patch loop.',
-      },
-    ],
-  };
+  workspaceToolsEnabled: boolean;
+}) {
+  return getEmptyStateContent(opts);
 }
 
 function createEmptySession(model: string): StudioSession {
@@ -789,6 +687,13 @@ export default function App() {
       setDeepResearchMode(false);
       setPlanMode(true);
       setSettings((curr) => (curr.agentMode ? curr : { ...curr, agentMode: true }));
+      setSessions((prevList) =>
+        prevList.map((s) =>
+          s.id === activeSession.id && s.workspaceToolsOverride === 'everyday'
+            ? { ...s, workspaceToolsOverride: undefined }
+            : s
+        )
+      );
     } else if (mode === 'research') {
       setPlanMode(false);
       setDeepResearchMode(true);
@@ -802,7 +707,7 @@ export default function App() {
       setDeepResearchMode(false);
       setSettings((curr) => (curr.agentMode ? { ...curr, agentMode: false } : curr));
     }
-  }, []);
+  }, [activeSession.id]);
 
   const handleTogglePlanMode = useCallback(() => {
     setPlanMode((prev) => {
@@ -934,6 +839,11 @@ export default function App() {
     return sortAndFilterSessions(scoped, sessionSearchQuery);
   }, [sessions, activeProjectId, sessionSearchQuery]);
 
+  const groupedSessions = useMemo(
+    () => groupSessionsByLastUsed(filteredSessions),
+    [filteredSessions]
+  );
+
   const [customProfiles, setCustomProfiles] = useState<ModelProfile[]>(() => loadCustomProfiles());
   const allProfiles = useMemo(() => getAllProfiles(customProfiles), [customProfiles]);
   const activeProfile = useMemo(
@@ -988,6 +898,57 @@ export default function App() {
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
   const ttsNoticeTimerRef = useRef<number | null>(null);
   const lastAutoSpokenIdRef = useRef<string | null>(null);
+
+  const [memoryToast, setMemoryToast] = useState<{
+    id: string;
+    title: string;
+    scope: 'global' | 'session';
+    previousEntry: MemoryEntry | null;
+  } | null>(null);
+  const memoryToastTimerRef = useRef<number | null>(null);
+
+  const dismissMemoryToast = useCallback(() => {
+    if (memoryToastTimerRef.current !== null) {
+      window.clearTimeout(memoryToastTimerRef.current);
+      memoryToastTimerRef.current = null;
+    }
+    setMemoryToast(null);
+  }, []);
+
+  const showMemorySavedToast = useCallback(
+    (entry: {
+      id: string;
+      title: string;
+      scope: 'global' | 'session';
+      previousEntry: MemoryEntry | null;
+    }) => {
+      if (memoryToastTimerRef.current !== null) {
+        window.clearTimeout(memoryToastTimerRef.current);
+        memoryToastTimerRef.current = null;
+      }
+      setMemoryToast(entry);
+      memoryToastTimerRef.current = window.setTimeout(() => {
+        setMemoryToast(null);
+        memoryToastTimerRef.current = null;
+      }, 7500);
+    },
+    []
+  );
+
+  const handleUndoMemoryToast = useCallback(() => {
+    if (!memoryToast) return;
+    if (memoryToastTimerRef.current !== null) {
+      window.clearTimeout(memoryToastTimerRef.current);
+      memoryToastTimerRef.current = null;
+    }
+    const { id, previousEntry } = memoryToast;
+    const next = previousEntry
+      ? memoriesRef.current.map((m) => (m.id === id ? previousEntry : m))
+      : memoriesRef.current.filter((m) => m.id !== id);
+    memoriesRef.current = next;
+    setMemories(next);
+    setMemoryToast(null);
+  }, [memoryToast]);
 
   const showTtsNotice = useCallback((message: string) => {
     if (ttsNoticeTimerRef.current !== null) {
@@ -1354,6 +1315,10 @@ export default function App() {
       if (deletedSessionUndoTimerRef.current !== null) {
         window.clearTimeout(deletedSessionUndoTimerRef.current);
         deletedSessionUndoTimerRef.current = null;
+      }
+      if (memoryToastTimerRef.current !== null) {
+        window.clearTimeout(memoryToastTimerRef.current);
+        memoryToastTimerRef.current = null;
       }
     };
   }, []);
@@ -1741,6 +1706,24 @@ export default function App() {
     [activeSession.id]
   );
 
+  const handleSelectWorkspaceTier = useCallback(
+    (tier: WorkspaceToolTier) => {
+      updateActiveSession((sess) => ({
+        ...sess,
+        workspaceToolsOverride: tier,
+        workspaceToolsForced: tier === 'developer',
+      }));
+      if (tier === 'everyday') {
+        setPlanMode(false);
+        setDeepResearchMode(false);
+      } else {
+        setDeepResearchMode(false);
+      }
+      setSettings((curr) => (curr.agentMode ? curr : { ...curr, agentMode: true }));
+    },
+    [updateActiveSession]
+  );
+
   // Derive all artifacts from session artifactVersions
   const allArtifacts = useMemo(() => {
     const map = new Map<string, ParsedArtifact>();
@@ -1785,6 +1768,79 @@ export default function App() {
     () => liveModels.some((m) => m.name === activeModel),
     [liveModels, activeModel]
   );
+
+  // Auto-sync real loaded n_ctx & vision capability from llama-server /props when connected
+  const llamaAutoSyncEnabled = settings.llamaCpp?.autoSyncContext !== false;
+  useEffect(() => {
+    if (
+      settings.demoMode ||
+      settings.provider !== 'openai' ||
+      !connectionStatus.ok ||
+      !llamaAutoSyncEnabled
+    ) {
+      return;
+    }
+    const looksLikeLlamaCpp =
+      settings.openaiPreset === 'llamacpp' || (settings.openaiEndpoint || '').includes(':8080');
+    if (!looksLikeLlamaCpp) return;
+
+    let cancelled = false;
+    void fetchLlamaCppProps(
+      { transport: settings.transport, openaiEndpoint: settings.openaiEndpoint },
+      activeModel
+    ).then((res) => {
+      if (cancelled || !res.ok) return;
+      const syncedCtx = res.props.nCtx;
+      if (syncedCtx && syncedCtx >= 512) {
+        setSettings((prev) => {
+          if (prev.numCtx === syncedCtx) return prev;
+          return {
+            ...prev,
+            numCtx: syncedCtx,
+            ...(prev.llamaCpp
+              ? {
+                  llamaCpp: normalizeLlamaCppConfig(
+                    { ...DEFAULT_LLAMACPP_CONFIG, ...prev.llamaCpp, ctxSize: syncedCtx },
+                    syncedCtx
+                  ),
+                }
+              : {}),
+          };
+        });
+      }
+      if (activeModel && (syncedCtx || res.props.isVision !== undefined)) {
+        setLiveModels((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.name !== activeModel) return m;
+            const nextCtx = syncedCtx ?? m.contextLength;
+            const nextVision = res.props.isVision !== undefined ? res.props.isVision : m.isVision;
+            if (nextCtx === m.contextLength && nextVision === m.isVision) return m;
+            changed = true;
+            return {
+              ...m,
+              contextLength: nextCtx,
+              isVision: nextVision,
+              ...(nextCtx ? { parameterSize: `${Math.round(nextCtx / 1024)}K ctx` } : {}),
+            };
+          });
+          return changed ? next : prev;
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    settings.demoMode,
+    settings.provider,
+    settings.openaiPreset,
+    settings.openaiEndpoint,
+    settings.transport,
+    llamaAutoSyncEnabled,
+    connectionStatus.ok,
+    activeModel,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2137,15 +2193,32 @@ export default function App() {
           embed: activeEmbeddingModel ? (texts, signal) => embedTexts(texts, signal) : undefined,
         }),
       write: (title: string, content: string, scope: 'global' | 'session') => {
+        const activeSid = activeSessionRef.current.id;
+        const cleanTitleLower = (title.trim() || 'Untitled Note').toLowerCase();
+        const existingBefore =
+          memoriesRef.current.find(
+            (m) =>
+              m.scope === scope &&
+              (scope === 'global' || m.sessionId === activeSid) &&
+              m.title.trim().toLowerCase() === cleanTitleLower
+          ) ?? null;
         const res = upsertMemoryEntry(memoriesRef.current, {
           title,
           content,
           scope,
-          sessionId: scope === 'session' ? activeSessionRef.current.id : undefined,
+          sessionId: scope === 'session' ? activeSid : undefined,
           source: 'model',
         });
         memoriesRef.current = res.memories;
         setMemories(res.memories);
+        if (res.saved) {
+          showMemorySavedToast({
+            id: res.saved.id,
+            title: res.saved.title,
+            scope: res.saved.scope,
+            previousEntry: existingBefore,
+          });
+        }
         return res.saved;
       },
       remove: (target: string) => {
@@ -2163,7 +2236,7 @@ export default function App() {
         return true;
       },
     }),
-    [activeEmbeddingModel, embedTexts]
+    [activeEmbeddingModel, embedTexts, showMemorySavedToast]
   );
 
   const skillActions = useMemo(
@@ -3008,8 +3081,8 @@ export default function App() {
     setQuoteFocusNonce((n) => n + 1);
   }, []);
 
-  const handleCompactContext = useCallback(async () => {
-    if (isStreaming || compacting) return;
+  const handleCompactContext = useCallback(async (): Promise<boolean> => {
+    if (isStreaming || compacting) return false;
     const plan = planContextCompaction({
       messages: activeSessionRef.current.messages,
       compactedMessageCount: activeSessionRef.current.compactedMessageCount,
@@ -3019,7 +3092,7 @@ export default function App() {
       keepRecentCount: 2,
       overheadTokens: activeContextOverheadRef.current,
     });
-    if (plan.messagesToCompact.length === 0) return;
+    if (plan.messagesToCompact.length === 0) return true;
 
     setCompacting(true);
     try {
@@ -3031,12 +3104,24 @@ export default function App() {
       });
       const nextCompactedCount =
         (activeSessionRef.current.compactedMessageCount || 0) + plan.messagesToCompact.length;
+      const compactedAt = Date.now();
+      activeSessionRef.current = {
+        ...activeSessionRef.current,
+        compactedSummary: summary,
+        compactedMessageCount: nextCompactedCount,
+        compactedAt,
+      };
       updateActiveSession((sess) => ({
         ...sess,
         compactedSummary: summary,
         compactedMessageCount: nextCompactedCount,
-        compactedAt: Date.now(),
+        compactedAt,
       }));
+      return true;
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Unable to compact conversation.';
+      setWorkspaceNotice(`Could not compact conversation: ${detail}`);
+      return false;
     } finally {
       setCompacting(false);
     }
@@ -4099,7 +4184,8 @@ export default function App() {
       deepResearchModeOverride?: boolean,
       agentModeOverride?: boolean,
       extraTurnDirective?: string,
-      onStreamText?: (accumulatedText: string) => void
+      onStreamText?: (accumulatedText: string) => void,
+      workspaceToolsOverrideArg?: WorkspaceToolTier
     ): Promise<string> => {
       const effectivePlanMode = planModeOverride !== undefined ? planModeOverride : planModeRef.current;
       const effectiveDeepResearchMode =
@@ -4394,6 +4480,18 @@ export default function App() {
 
       const memoryRanking = await memoryRankingPromise;
       const invokedSkills = extractInvokedSkills(memoryQuery, skillsRef.current);
+      const turnWorkspaceToolsEnabled = resolveSessionWorkspaceToolsEnabled({
+        autoLeanEverydayMode: settings.autoLeanEverydayMode,
+        diskRoot: activeSessionRef.current.diskRoot,
+        sessionFiles: effectiveWorkspaceFiles,
+        projectFiles: turnProject?.files,
+        workspaceToolsForced: activeSessionRef.current.workspaceToolsForced,
+        workspaceToolsOverride:
+          workspaceToolsOverrideArg ?? activeSessionRef.current.workspaceToolsOverride,
+        systemPreset: settings.systemPreset,
+        planMode: effectivePlanMode,
+      });
+
       const promptOptions = {
         activeEmbeddingModel: activeEmbeddingModel || undefined,
         memories: effectiveMemoryEnabled ? memoriesRef.current : [],
@@ -4417,11 +4515,13 @@ export default function App() {
           [regenerateDirective, extraTurnDirective].filter(Boolean).join('\n\n') || undefined,
         planMode: effectivePlanMode,
         deepResearchMode: effectiveDeepResearchMode,
+        workspaceToolsEnabled: turnWorkspaceToolsEnabled,
         workspaceReadOnly: effectivePlanMode,
-        runCommandEnabled: !effectivePlanMode,
+        runCommandEnabled: !effectivePlanMode && turnWorkspaceToolsEnabled,
         pythonToolEnabled: settings.pythonToolEnabled !== false,
         pythonPackages: pythonPackagesRef.current,
-        autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
+        autoVerifyEnabled:
+          settings.autoVerifyEnabled && !effectivePlanMode && turnWorkspaceToolsEnabled,
         repoRules: activeRepoRulesRef.current,
       };
 
@@ -4571,12 +4671,13 @@ export default function App() {
             artifactVersions: activeSessionRef.current.artifactVersions,
             diskRoot,
             disk: diskAccess,
+            workspaceToolsEnabled: turnWorkspaceToolsEnabled,
             workspaceReadOnly: effectivePlanMode,
-            disableRunCommand: effectivePlanMode,
-            enableFindFiles: true,
+            disableRunCommand: effectivePlanMode || !turnWorkspaceToolsEnabled,
+            enableFindFiles: turnWorkspaceToolsEnabled,
             planMode: effectivePlanMode,
             deepResearchMode: effectiveDeepResearchMode,
-            allowSubAgents: true,
+            allowSubAgents: turnWorkspaceToolsEnabled,
             ragContextBlock,
             promptOptions,
             compactedMessageCount: effectiveCompactedCount,
@@ -5147,6 +5248,9 @@ export default function App() {
       }
 
       const leadingModeCommand = parseLeadingModeSlashCommand(rawText);
+      const leadingTierCommand = !leadingModeCommand
+        ? parseLeadingWorkspaceTierSlashCommand(rawText)
+        : null;
       let text = rawText;
       let effectivePlanMode =
         queuedPayload?.planModeOverride !== undefined
@@ -5158,6 +5262,7 @@ export default function App() {
           ? queuedPayload.deepResearchModeOverride
           : deepResearchModeRef.current);
       let effectiveAgentModeOverride: boolean | undefined;
+      let effectiveWorkspaceTierOverride: WorkspaceToolTier | undefined;
 
       if (leadingModeCommand) {
         handleSelectExecutionMode(leadingModeCommand.mode);
@@ -5165,6 +5270,23 @@ export default function App() {
         effectivePlanMode = leadingModeCommand.mode === 'plan';
         effectiveDeepResearchMode = leadingModeCommand.mode === 'research';
         effectiveAgentModeOverride = leadingModeCommand.mode !== 'chat';
+
+        if (!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) {
+          if (isFromComposer) {
+            setPrompt('');
+            clearDraftForSession(activeSessionRef.current.id);
+          }
+          return;
+        }
+      } else if (leadingTierCommand) {
+        handleSelectWorkspaceTier(leadingTierCommand.tier);
+        text = leadingTierCommand.remainder;
+        effectiveWorkspaceTierOverride = leadingTierCommand.tier;
+        effectiveAgentModeOverride = true;
+        effectiveDeepResearchMode = false;
+        if (leadingTierCommand.tier === 'everyday') {
+          effectivePlanMode = false;
+        }
 
         if (!text && pendingAttachments.length === 0 && pendingQuotes.length === 0) {
           if (isFromComposer) {
@@ -5233,7 +5355,10 @@ export default function App() {
         undefined,
         effectivePlanMode,
         effectiveDeepResearchMode,
-        effectiveAgentModeOverride
+        effectiveAgentModeOverride,
+        undefined,
+        undefined,
+        effectiveWorkspaceTierOverride
       );
     },
     [
@@ -5242,6 +5367,8 @@ export default function App() {
       quotes,
       isStreaming,
       activeModel,
+      handleSelectExecutionMode,
+      handleSelectWorkspaceTier,
       updateActiveSession,
       executeAssistantTurn,
     ]
@@ -5412,6 +5539,30 @@ export default function App() {
     setQuoteFocusNonce((n) => n + 1);
   }, []);
 
+  const activeSessionWorkspaceToolsEnabled = useMemo(
+    () =>
+      resolveSessionWorkspaceToolsEnabled({
+        autoLeanEverydayMode: settings.autoLeanEverydayMode,
+        diskRoot: activeSession.diskRoot,
+        sessionFiles: activeSession.files,
+        projectFiles: activeSessionProject?.files,
+        workspaceToolsForced: activeSession.workspaceToolsForced,
+        workspaceToolsOverride: activeSession.workspaceToolsOverride,
+        systemPreset: settings.systemPreset,
+        planMode,
+      }),
+    [
+      settings.autoLeanEverydayMode,
+      activeSession.diskRoot,
+      activeSession.files,
+      activeSessionProject?.files,
+      activeSession.workspaceToolsForced,
+      activeSession.workspaceToolsOverride,
+      settings.systemPreset,
+      planMode,
+    ]
+  );
+
   const activeContextBudget = useMemo(() => {
     const effectiveMemory = settings.memoryEnabled && !activeSession.incognito;
     const hasEnabledSkills = skills.some((s) => s.enabled);
@@ -5429,11 +5580,13 @@ export default function App() {
         webToolsEnabled: settings.webToolsEnabled,
         compactionToolEnabled: true,
         routinesToolEnabled: true,
+        workspaceToolsEnabled: activeSessionWorkspaceToolsEnabled,
         workspaceReadOnly: planMode,
-        runCommandEnabled: !planMode,
-        autoVerifyEnabled: settings.autoVerifyEnabled && !planMode,
-        findFilesToolEnabled: true,
-        subAgentsEnabled: settings.agentMode,
+        runCommandEnabled: !planMode && activeSessionWorkspaceToolsEnabled,
+        autoVerifyEnabled:
+          settings.autoVerifyEnabled && !planMode && activeSessionWorkspaceToolsEnabled,
+        findFilesToolEnabled: activeSessionWorkspaceToolsEnabled,
+        subAgentsEnabled: settings.agentMode && activeSessionWorkspaceToolsEnabled,
         askUserEnabled: settings.agentMode,
         visionSupported: Boolean(
           visionSupported || (settings.modelRouting?.enabled && settings.modelRouting?.visionModel)
@@ -5450,13 +5603,15 @@ export default function App() {
     );
     const activeTools = settings.agentMode
       ? filterActiveAgentTools({
-          allowSubAgents: true,
+          allowSubAgents: activeSessionWorkspaceToolsEnabled,
           allowAskUser: true,
+          workspaceToolsEnabled: activeSessionWorkspaceToolsEnabled,
           workspaceReadOnly: planMode,
-          disableRunCommand: planMode,
+          disableRunCommand: planMode || !activeSessionWorkspaceToolsEnabled,
           pythonToolEnabled: settings.pythonToolEnabled !== false,
-          enableFindFiles: true,
-          semanticSearchEnabled: Boolean(activeEmbeddingModel),
+          enableFindFiles: activeSessionWorkspaceToolsEnabled,
+          semanticSearchEnabled:
+            Boolean(activeEmbeddingModel) && activeSessionWorkspaceToolsEnabled,
           webToolsEnabled: settings.webToolsEnabled,
           searchImagesEnabled: settings.webToolsEnabled,
           readImageEnabled: Boolean(
@@ -5490,6 +5645,7 @@ export default function App() {
     settings.numCtx,
     settings.modelRouting?.enabled,
     settings.modelRouting?.visionModel,
+    activeSessionWorkspaceToolsEnabled,
     visionSupported,
     planMode,
     activeSession.files,
@@ -6480,6 +6636,27 @@ export default function App() {
   // Streaming copies both objects on every chunk, even when nothing in them changed.
   const messageFiles = useShallowStable(activeSession.files);
   const messageArtifacts = useShallowStable(activeSession.artifactVersions);
+  const handleRunPythonCodeBlock = useCallback(async (code: string) => {
+    const sess = activeSessionRef.current;
+    const staged = collectPythonStagedFiles({
+      messages: sess.messages,
+      workspaceFiles: sess.files,
+    });
+    return runPythonCode(code, {
+      timeoutSec: 15,
+      ...(staged.stagedNames.length > 0 ? { files: staged.files } : {}),
+    });
+  }, []);
+
+  const handleCompactAndRetry = useCallback(
+    async (messageId: string) => {
+      const compacted = await handleCompactContext();
+      if (!compacted) return;
+      void handleRegenerateAssistant(messageId);
+    },
+    [handleCompactContext, handleRegenerateAssistant]
+  );
+
   const messageCallbacks = useStableCallbacks({
     onOpenArtifact: handleOpenArtifact,
     onOpenArtifactById: handleOpenArtifactById,
@@ -6507,6 +6684,9 @@ export default function App() {
     onSwitchVersion: handleSwitchMessageVersion,
     onSelectFollowUp: (question: string) => void handleSubmit(question),
     onToggleSpeakMessage: ttsSupported ? handleToggleSpeakMessage : undefined,
+    onRunPythonCode: handleRunPythonCodeBlock,
+    onOpenSettings: () => setSettingsOpen(true),
+    onCompactAndRetry: handleCompactAndRetry,
   });
 
   const workspaceFileCount = Object.keys(activeSession.files).length;
@@ -6706,18 +6886,18 @@ export default function App() {
               )}
             </div>
 
-            {/* Chats List */}
-            <div className="space-y-0.5">
-              <div className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-                <span className="truncate">
-                  {sessionSearchQuery.trim()
-                    ? 'Matching Chats'
-                    : activeProjectId
-                    ? projects.find((p) => p.id === activeProjectId)?.name || 'Project Chats'
-                    : 'Recent'}
-                </span>
-                <span className="font-mono tabular-nums">{filteredSessions.length}</span>
-              </div>
+            {/* Chats List grouped by last-used date */}
+            <div className="space-y-3" data-testid="sidebar-chats-list">
+              {(sessionSearchQuery.trim() || activeProjectId) && (
+                <div className="px-2 pt-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                  <span className="truncate">
+                    {sessionSearchQuery.trim()
+                      ? 'Matching Chats'
+                      : projects.find((p) => p.id === activeProjectId)?.name || 'Project Chats'}
+                  </span>
+                  <span className="font-mono tabular-nums">{filteredSessions.length}</span>
+                </div>
+              )}
               {filteredSessions.length === 0 ? (
                 <div className="px-2.5 py-6 text-center text-xs text-zinc-400 dark:text-zinc-500">
                   {sessionSearchQuery.trim()
@@ -6725,172 +6905,186 @@ export default function App() {
                     : 'No chats in this project yet.'}
                 </div>
               ) : (
-                filteredSessions.map(({ session: sess, matchLabel }) => {
-                  const isSelected =
-                    (activeView === 'chat' || activeView === 'voice') &&
-                    sess.id === activeSession.id;
-                  const fCount = Object.keys(sess.files).length;
-                  const queuedCount = getSessionQueue(promptQueues, sess.id).length;
-                  const isEditingSidebar =
-                    editingTitleSessionId === sess.id && editingTitleTarget === 'sidebar';
-                  const hasMetaSubtitle = Boolean(matchLabel || fCount > 0 || queuedCount > 0);
-                  return (
+                groupedSessions.map((group) => (
+                  <div
+                    key={group.key}
+                    data-testid={`sidebar-date-group-${group.key}`}
+                    className="space-y-0.5"
+                  >
                     <div
-                      key={sess.id}
-                      data-testid={`sidebar-session-${sess.id}`}
-                      className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
-                        isSelected
-                          ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-100'
-                          : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
+                      data-testid="sidebar-date-group-label"
+                      className="px-2 py-1 flex items-center justify-between text-[11px] font-medium text-zinc-400 dark:text-zinc-500"
                     >
-                      {isEditingSidebar ? (
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            handleCommitRenameSession();
-                          }}
-                          className="flex-1 min-w-0 flex items-center gap-1"
+                      <span className="truncate">{group.label}</span>
+                    </div>
+                    {group.items.map(({ session: sess, matchLabel }) => {
+                      const isSelected =
+                        (activeView === 'chat' || activeView === 'voice') &&
+                        sess.id === activeSession.id;
+                      const fCount = Object.keys(sess.files).length;
+                      const queuedCount = getSessionQueue(promptQueues, sess.id).length;
+                      const isEditingSidebar =
+                        editingTitleSessionId === sess.id && editingTitleTarget === 'sidebar';
+                      const hasMetaSubtitle = Boolean(matchLabel || fCount > 0 || queuedCount > 0);
+                      return (
+                        <div
+                          key={sess.id}
+                          data-testid={`sidebar-session-${sess.id}`}
+                          className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
+                            isSelected
+                              ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-100'
+                              : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04] hover:text-zinc-900 dark:hover:text-zinc-200'
+                          }`}
                         >
-                          <input
-                            type="text"
-                            autoFocus
-                            value={titleDraft}
-                            onChange={(e) => setTitleDraft(e.target.value)}
-                            onBlur={handleCommitRenameSession}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') {
+                          {isEditingSidebar ? (
+                            <form
+                              onSubmit={(e) => {
                                 e.preventDefault();
-                                handleCancelRenameSession();
-                              }
-                            }}
-                            aria-label="Rename session"
-                            data-testid="sidebar-rename-input"
-                            className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-white dark:bg-[#141418] text-xs font-medium text-zinc-900 dark:text-white focus:outline-none"
-                          />
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (activeSessionRef.current.incognito) {
-                              setSessions((prev) => prev.filter((s) => !s.incognito));
-                              preIncognitoSessionIdRef.current = null;
-                            }
-                            setActiveSessionId(sess.id);
-                            setActiveArtifactId(null);
-                            setSelectedFilePath(null);
-                            setQuotes([]);
-                            setActiveView(
-                              activeViewRef.current === 'voice' && sess.origin === 'voice'
-                                ? 'voice'
-                                : 'chat'
-                            );
-                            if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                              setSidebarOpen(false);
-                            }
-                          }}
-                          onDoubleClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
-                          className="flex-1 min-w-0 text-left"
-                        >
-                          <div className="text-[13px] font-medium truncate flex items-center gap-1.5">
-                            {sess.incognito && (
-                              <EyeOff
-                                data-testid="session-incognito-icon"
-                                className="w-3.5 h-3.5 text-violet-400 shrink-0"
+                                handleCommitRenameSession();
+                              }}
+                              className="flex-1 min-w-0 flex items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                value={titleDraft}
+                                onChange={(e) => setTitleDraft(e.target.value)}
+                                onBlur={handleCommitRenameSession}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    handleCancelRenameSession();
+                                  }
+                                }}
+                                aria-label="Rename session"
+                                data-testid="sidebar-rename-input"
+                                className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-white dark:bg-[#141418] text-xs font-medium text-zinc-900 dark:text-white focus:outline-none"
                               />
-                            )}
-                            {!sess.incognito && !activeProjectId && sess.projectId && (() => {
-                              const proj = projects.find((p) => p.id === sess.projectId);
-                              return proj ? (
-                                <span
-                                  title={`Project: ${proj.name}`}
-                                  className={`w-2 h-2 rounded-full shrink-0 ${
-                                    PROJECT_COLOR_DOT_CLASSES[proj.color]
-                                  }`}
-                                />
-                              ) : null;
-                            })()}
-                            {sess.pinned && (
-                              <Pin
-                                data-testid="session-pinned-icon"
-                                className="w-3 h-3 text-blue-400 shrink-0"
-                              />
-                            )}
-                            {sess.parentSessionId && (
-                              <GitBranch className="w-3 h-3 text-zinc-400 shrink-0" />
-                            )}
-                            {sess.origin === 'voice' && (
-                              <AudioLines
-                                data-testid="session-voice-icon"
-                                aria-label="Voice chat"
-                                className="w-3 h-3 text-sky-500/80 dark:text-sky-400/80 shrink-0"
-                              />
-                            )}
-                            <span className="truncate">{sess.title}</span>
-                          </div>
-                          {hasMetaSubtitle && (
-                            <div className="text-[11px] text-zinc-400 dark:text-zinc-500 font-mono tabular-nums mt-0.5 truncate flex items-center gap-1.5">
-                              {matchLabel ? (
-                                <span className="truncate">{matchLabel}</span>
-                              ) : fCount > 0 ? (
-                                <span className="truncate">{fCount} {fCount === 1 ? 'file' : 'files'}</span>
-                              ) : null}
-                              {queuedCount > 0 && (
-                                <span
-                                  data-testid="sidebar-session-queued-badge"
-                                  className="px-1 py-0 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-medium shrink-0"
-                                >
-                                  {queuedCount} queued
-                                </span>
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (activeSessionRef.current.incognito) {
+                                  setSessions((prev) => prev.filter((s) => !s.incognito));
+                                  preIncognitoSessionIdRef.current = null;
+                                }
+                                setActiveSessionId(sess.id);
+                                setActiveArtifactId(null);
+                                setSelectedFilePath(null);
+                                setQuotes([]);
+                                setActiveView(
+                                  activeViewRef.current === 'voice' && sess.origin === 'voice'
+                                    ? 'voice'
+                                    : 'chat'
+                                );
+                                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                                  setSidebarOpen(false);
+                                }
+                              }}
+                              onDoubleClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
+                              className="flex-1 min-w-0 text-left"
+                            >
+                              <div className="text-[13px] font-medium truncate flex items-center gap-1.5">
+                                {sess.incognito && (
+                                  <EyeOff
+                                    data-testid="session-incognito-icon"
+                                    className="w-3.5 h-3.5 text-violet-400 shrink-0"
+                                  />
+                                )}
+                                {!sess.incognito && !activeProjectId && sess.projectId && (() => {
+                                  const proj = projects.find((p) => p.id === sess.projectId);
+                                  return proj ? (
+                                    <span
+                                      title={`Project: ${proj.name}`}
+                                      className={`w-2 h-2 rounded-full shrink-0 ${
+                                        PROJECT_COLOR_DOT_CLASSES[proj.color]
+                                      }`}
+                                    />
+                                  ) : null;
+                                })()}
+                                {sess.pinned && (
+                                  <Pin
+                                    data-testid="session-pinned-icon"
+                                    className="w-3 h-3 text-blue-400 shrink-0"
+                                  />
+                                )}
+                                {sess.parentSessionId && (
+                                  <GitBranch className="w-3 h-3 text-zinc-400 shrink-0" />
+                                )}
+                                {sess.origin === 'voice' && (
+                                  <AudioLines
+                                    data-testid="session-voice-icon"
+                                    aria-label="Voice chat"
+                                    className="w-3 h-3 text-sky-500/80 dark:text-sky-400/80 shrink-0"
+                                  />
+                                )}
+                                <span className="truncate">{sess.title}</span>
+                              </div>
+                              {hasMetaSubtitle && (
+                                <div className="text-[11px] text-zinc-400 dark:text-zinc-500 font-mono tabular-nums mt-0.5 truncate flex items-center gap-1.5">
+                                  {matchLabel ? (
+                                    <span className="truncate">{matchLabel}</span>
+                                  ) : fCount > 0 ? (
+                                    <span className="truncate">{fCount} {fCount === 1 ? 'file' : 'files'}</span>
+                                  ) : null}
+                                  {queuedCount > 0 && (
+                                    <span
+                                      data-testid="sidebar-session-queued-badge"
+                                      className="px-1 py-0 rounded bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[10px] font-medium shrink-0"
+                                    >
+                                      {queuedCount} queued
+                                    </span>
+                                  )}
+                                </div>
                               )}
+                            </button>
+                          )}
+                          {!isEditingSidebar && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                data-testid="session-rename-btn"
+                                onClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
+                                aria-label={`Rename ${sess.title}`}
+                                title="Rename session"
+                                className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 rounded transition-opacity"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="session-pin-btn"
+                                onClick={() => handleTogglePinSession(sess.id)}
+                                aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
+                                title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
+                                className={`p-1 rounded transition-opacity ${
+                                  sess.pinned
+                                    ? 'text-blue-400 hover:text-zinc-500 opacity-100'
+                                    : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-blue-400'
+                                }`}
+                              >
+                                {sess.pinned ? (
+                                  <PinOff className="w-3 h-3" />
+                                ) : (
+                                  <Pin className="w-3 h-3" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSession(sess.id)}
+                                aria-label={`Delete ${sess.title}`}
+                                className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-red-400 rounded transition-opacity"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
                             </div>
                           )}
-                        </button>
-                      )}
-                      {!isEditingSidebar && (
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            data-testid="session-rename-btn"
-                            onClick={() => handleStartRenameSession(sess.id, sess.title, 'sidebar')}
-                            aria-label={`Rename ${sess.title}`}
-                            title="Rename session"
-                            className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 rounded transition-opacity"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="session-pin-btn"
-                            onClick={() => handleTogglePinSession(sess.id)}
-                            aria-label={sess.pinned ? `Unpin ${sess.title}` : `Pin ${sess.title}`}
-                            title={sess.pinned ? 'Unpin session' : 'Pin session to top'}
-                            className={`p-1 rounded transition-opacity ${
-                              sess.pinned
-                                ? 'text-blue-400 hover:text-zinc-500 opacity-100'
-                                : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-blue-400'
-                            }`}
-                          >
-                            {sess.pinned ? (
-                              <PinOff className="w-3 h-3" />
-                            ) : (
-                              <Pin className="w-3 h-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSession(sess.id)}
-                            aria-label={`Delete ${sess.title}`}
-                            className="[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus:opacity-100 p-1 text-zinc-400 hover:text-red-400 rounded transition-opacity"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
                         </div>
-                      )}
-                    </div>
-                  );
-                })
+                      );
+                    })}
+                  </div>
+                ))
               )}
             </div>
 
@@ -7833,11 +8027,14 @@ export default function App() {
                     agentMode: settings.agentMode,
                     planMode,
                     deepResearchMode,
+                    workspaceToolsEnabled: activeSessionWorkspaceToolsEnabled,
                   });
+                  const isEverydayEmpty =
+                    !deepResearchMode && !planMode && !activeSessionWorkspaceToolsEnabled;
                   return (
                     <div
                       data-testid="empty-state-hero"
-                      className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-8 py-8"
+                      className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-7 py-8"
                     >
                       <div className="space-y-2.5 text-center sm:text-left">
                         {activeSession.incognito ? (
@@ -7864,7 +8061,7 @@ export default function App() {
                                   />
                                   <span>{activeSessionProject.name}</span>
                                   {Object.keys(activeSessionProject.files).length > 0 && (
-                                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                                       · {Object.keys(activeSessionProject.files).length} shared files
                                     </span>
                                   )}
@@ -7877,6 +8074,8 @@ export default function App() {
                                     ? 'text-cyan-600 dark:text-cyan-400'
                                     : planMode
                                     ? 'text-indigo-600 dark:text-indigo-400'
+                                    : isEverydayEmpty
+                                    ? 'text-zinc-500 dark:text-zinc-400'
                                     : settings.agentMode
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : 'text-zinc-500 dark:text-zinc-400'
@@ -7886,6 +8085,8 @@ export default function App() {
                                   <Compass className="w-3.5 h-3.5" />
                                 ) : planMode ? (
                                   <ClipboardList className="w-3.5 h-3.5" />
+                                ) : isEverydayEmpty ? (
+                                  <Sparkles className="w-3.5 h-3.5" />
                                 ) : settings.agentMode ? (
                                   <Bot className="w-3.5 h-3.5" />
                                 ) : (
@@ -7904,14 +8105,18 @@ export default function App() {
                         )}
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div
+                        className={`grid grid-cols-1 gap-3 ${
+                          modeEmpty.gridCols === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+                        }`}
+                      >
                         {modeEmpty.cards.map((card) => (
                           <button
                             key={card.title}
                             type="button"
                             data-testid="empty-starter-card"
                             onClick={() => handleSubmit(card.prompt)}
-                            className="group text-left p-4 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.025] hover:bg-zinc-50 dark:hover:bg-white/[0.055] hover:border-zinc-300 dark:hover:border-white/[0.15] transition-all space-y-1.5"
+                            className="group text-left p-4 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.025] hover:bg-zinc-50 dark:hover:bg-white/[0.055] hover:border-zinc-300 dark:hover:border-white/[0.15] transition-all space-y-1.5 cursor-pointer"
                           >
                             <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-zinc-950 dark:group-hover:text-white">
                               {card.title}
@@ -8021,6 +8226,7 @@ export default function App() {
                         isLatestAssistant={isLatestAssistant}
                         highlighted={highlightedMessageId === msg.id}
                         speakingMessageId={speakingMessageId}
+                        canCompactContext={contextPlan.messagesToCompact.length > 0}
                       />
                     );
                   })}
@@ -8102,6 +8308,8 @@ export default function App() {
                   deepResearchMode={deepResearchMode}
                   onToggleDeepResearchMode={handleToggleDeepResearchMode}
                   onSelectMode={handleSelectExecutionMode}
+                  workspaceToolsEnabled={activeSessionWorkspaceToolsEnabled}
+                  onSelectWorkspaceTier={handleSelectWorkspaceTier}
                   contextBudget={activeContextBudget}
                   thinkingSupported={thinkingSupported}
                   thinkingCapability={thinkingCapability}
@@ -8480,6 +8688,14 @@ export default function App() {
                   onSemanticSearch={(query, topK) =>
                     runSemanticQuery(query, activeSession.files, activeSession.id, topK)
                   }
+                  workspaceToolsEnabled={activeSessionWorkspaceToolsEnabled}
+                  onEnableWorkspaceTools={() =>
+                    updateActiveSession((sess) => ({
+                      ...sess,
+                      workspaceToolsOverride: 'developer',
+                      workspaceToolsForced: true,
+                    }))
+                  }
                 />
               ) : studioTab === 'terminal' ? (
                 <TerminalPanel
@@ -8552,6 +8768,13 @@ export default function App() {
           onClearSessionApprovalRules={() => {
             sessionApprovalRulesRef.current = [];
             setSessionApprovalRules([]);
+          }}
+          workspaceToolsEnabled={activeSessionWorkspaceToolsEnabled}
+          pythonPackages={pythonPackages}
+          onPythonStatusUpdated={(py) => {
+            if (py.ok) {
+              setPythonPackages(py.available ? py.packages : []);
+            }
           }}
         />
       </LazyPanel>
@@ -8772,6 +8995,50 @@ export default function App() {
               }
               setDeletedSessionUndo(null);
             }}
+            className="p-0.5 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {memoryToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="memory-saved-toast"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-[var(--surface-panel)] shadow-2xl shadow-black/20 dark:shadow-black/60 text-xs text-zinc-800 dark:text-zinc-100 max-w-md"
+        >
+          <Brain className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+          <div className="min-w-0 flex-1 truncate">
+            <span className="font-medium">Saved to memory</span>
+            <span aria-hidden="true" className="mx-1.5 text-zinc-400">·</span>
+            <span className="text-zinc-600 dark:text-zinc-300">{memoryToast.title}</span>
+          </div>
+          <button
+            type="button"
+            data-testid="memory-toast-undo-btn"
+            onClick={handleUndoMemoryToast}
+            className="px-2 py-0.5 rounded-md font-semibold bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            data-testid="memory-toast-manage-btn"
+            onClick={() => {
+              dismissMemoryToast();
+              setMemoryInitialTab('saved');
+              setMemoryOpen(true);
+            }}
+            className="px-2 py-0.5 rounded-md font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            Manage
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss memory notice"
+            onClick={dismissMemoryToast}
             className="p-0.5 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 shrink-0 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />

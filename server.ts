@@ -51,6 +51,7 @@ import {
 } from './networkAccess';
 import { createVoiceRouter } from './serverVoiceRoutes';
 import { createReleasesRouter } from './serverReleasesRoute';
+import { createLlamaCppRouter } from './serverLlamaCppRoutes';
 import {
   deleteWorkspaceFile,
   isSensitiveSystemDirectory,
@@ -1171,8 +1172,10 @@ async function startServer() {
     });
   });
 
-  app.get('/api/python/status', requireFoundryToken, (_req, res) => {
-    const info = detectPythonRuntime();
+  app.get('/api/python/status', requireFoundryToken, (req, res) => {
+    const refreshParam = String(req.query?.refresh ?? '').toLowerCase();
+    const forceRefresh = refreshParam === '1' || refreshParam === 'true';
+    const info = detectPythonRuntime(forceRefresh);
     res.json({
       ok: true,
       available: info.available,
@@ -1708,6 +1711,9 @@ async function startServer() {
     const result = await extractPdfFromBase64(base64);
     res.status(result.ok ? 200 : 400).json(result);
   });
+
+  // llama.cpp Router API Proxy (/props, /models, /models/load, /models/unload) & Managed Server Launcher
+  app.use('/api/llamacpp', requireFoundryToken, createLlamaCppRouter());
 
   // OpenAI-Compatible Local Server Proxy (LM Studio, llama.cpp, vLLM, MLX, custom local)
   app.get('/api/openai/models', requireFoundryToken, async (req, res) => {

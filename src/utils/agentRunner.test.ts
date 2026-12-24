@@ -2616,3 +2616,73 @@ test('runLiveOllamaAgentLoop executes run_python automatically even when require
   assert.equal(attached[0].name, 'parabola.svg');
 });
 
+test('runLiveOllamaAgentLoop auto-stages uploaded CSV attachments into run_python cwd', async () => {
+  let receivedFiles: Record<string, string> | undefined;
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [
+      {
+        id: 'u-csv',
+        role: 'user',
+        content: 'Summarize expenses.csv',
+        createdAt: 1,
+        attachments: [
+          {
+            id: 'att-csv',
+            name: 'expenses.csv',
+            size: 32,
+            mimeType: 'text/csv',
+            kind: 'text',
+            textContent: 'category,amount\nFood,45\nRent,1200\n',
+          },
+        ],
+      },
+    ],
+    settings: { ...BASE_SETTINGS, pythonToolEnabled: true },
+    workspaceFiles: {},
+    workspaceToolsEnabled: false,
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    execPython: async (_code, opts) => {
+      receivedFiles = opts?.files;
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: 'Total: 1245\n',
+        stderr: '',
+        timedOut: false,
+        durationMs: 18,
+        stagedFiles: Object.keys(opts?.files || {}),
+        files: [],
+      };
+    },
+    streamTurn: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'run_python',
+                arguments: { code: 'print(open("expenses.csv").read())' },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Total spending is $1,245.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.ok(receivedFiles, 'Expected staged files map passed to execPython');
+  assert.equal(receivedFiles['expenses.csv'], 'category,amount\nFood,45\nRent,1200\n');
+  assert.match(result.steps[0]?.output || '', /Staged input files: expenses\.csv/);
+});
+

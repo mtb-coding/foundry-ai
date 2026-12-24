@@ -43,6 +43,8 @@ import {
   type WorkspaceDiskAccess,
 } from './workspaceDisk';
 import { evaluateApprovalRules, extractApprovalTarget } from './approvalRules';
+import { coerceToolArguments, parseToolJsonTolerantly } from './toolJsonRepair';
+import { collectPythonStagedFiles } from './pythonDataHelpers';
 import { resolveEffectiveAgentMaxSteps } from './deepResearch';
 import {
   closeTerminalApi,
@@ -365,13 +367,18 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'run_python',
-      description: 'Call first before mental math for equations, calculus, stats, or charts (.png/.svg); auto-runs.',
+      description: 'Run Python for math, data, or charts (.png/.svg); chat files auto-stage.',
       parameters: {
         type: 'object',
         properties: {
           code: { type: 'string', description: 'Code' },
           title: { type: 'string', description: 'Label' },
-          timeout_sec: { type: 'number', description: 'Timeout 1-30s' },
+          timeout_sec: { type: 'number', description: '1-30s' },
+          input_files: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Extra paths',
+          },
         },
         required: ['code'],
       },
@@ -879,6 +886,8 @@ export interface ActiveAgentToolsFilterOptions {
   allowSubAgents?: boolean;
   allowAskUser?: boolean;
   workspaceAccessDisabled?: boolean;
+  /** When false (Lean Everyday Mode), hides workspace file & shell tools while keeping artifacts and everyday tools. Defaults to true. */
+  workspaceToolsEnabled?: boolean;
   workspaceReadOnly?: boolean;
   disableRunCommand?: boolean;
   pythonToolEnabled?: boolean;
@@ -906,6 +915,7 @@ export function filterActiveAgentTools(
     allowSubAgents = false,
     allowAskUser = false,
     workspaceAccessDisabled = false,
+    workspaceToolsEnabled = true,
     workspaceReadOnly = false,
     disableRunCommand = false,
     pythonToolEnabled = true,
@@ -944,6 +954,32 @@ export function filterActiveAgentTools(
         fnName === 'write_artifact' ||
         fnName === 'patch_file' ||
         fnName === 'patch_artifact' ||
+        fnName === 'delete_file' ||
+        fnName === 'run_command' ||
+        fnName === 'terminal' ||
+        fnName === 'start_terminal' ||
+        fnName === 'list_terminals' ||
+        fnName === 'read_terminal' ||
+        fnName === 'write_terminal' ||
+        fnName === 'stop_terminal' ||
+        fnName === 'inspect_browser')
+    ) {
+      return false;
+    }
+    if (
+      !workspaceToolsEnabled &&
+      (fnName === 'list_files' ||
+        fnName === 'find_files' ||
+        fnName === 'read_file' ||
+        fnName === 'search_code' ||
+        fnName === 'semantic_search' ||
+        fnName === 'code_intel' ||
+        fnName === 'repo_map' ||
+        fnName === 'get_diagnostics' ||
+        fnName === 'find_definition' ||
+        fnName === 'find_references' ||
+        fnName === 'write_file' ||
+        fnName === 'patch_file' ||
         fnName === 'delete_file' ||
         fnName === 'run_command' ||
         fnName === 'terminal' ||
@@ -1047,47 +1083,43 @@ export function parseXmlToolCalls(text: string): ParsedToolCall[] {
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
     const body = m[1];
-    let jsonErr: string | undefined;
-    try {
-      const parsed = JSON.parse(body);
-      if (parsed && typeof parsed.name === 'string') {
-        if (
-          parsed.arguments !== undefined &&
-          (typeof parsed.arguments !== 'object' ||
-            parsed.arguments === null ||
-            Array.isArray(parsed.arguments))
-        ) {
-          calls.push({
-            name: parsed.name,
-            arguments: {},
-            parseError: '"arguments" must be a JSON object',
-          });
-        } else {
-          calls.push({
-            name: parsed.name,
-            arguments:
-              typeof parsed.arguments === 'object' && parsed.arguments !== null
-                ? parsed.arguments
-                : {},
-          });
-        }
-        continue;
+    const parsedJson = parseToolJsonTolerantly(body);
+    if (
+      parsedJson.ok &&
+      parsedJson.value &&
+      typeof parsedJson.value === 'object' &&
+      !Array.isArray(parsedJson.value) &&
+      typeof (parsedJson.value as { name?: unknown }).name === 'string'
+    ) {
+      const record = parsedJson.value as { name: string; arguments?: unknown };
+      const coerced = coerceToolArguments(record.arguments);
+      if (coerced.ok) {
+        calls.push({
+          name: record.name,
+          arguments: coerced.arguments,
+        });
+      } else {
+        calls.push({
+          name: record.name,
+          arguments: {},
+          parseError: coerced.error,
+        });
       }
-    } catch (err) {
-      jsonErr = err instanceof Error ? err.message : 'Malformed JSON';
-      // Fall through to XML <function=...> / <parameter=...> format (Qwen3.5 / Qwen3-Coder)
+      continue;
     }
+
+    // Fall through to XML <function=...> / <parameter=...> format (Qwen3.5 / Qwen3-Coder)
     const xmlFn = parseXmlFunctionParameters(body);
     if (xmlFn) {
       calls.push(xmlFn);
       continue;
     }
-    if (jsonErr && body.trim()) {
-      const hintedName = body.match(/"name"\s*:\s*"([^"]+)"/)?.[1]?.trim() || 'tool_call';
+    if (!parsedJson.ok && body.trim()) {
+      const hintedName = body.match(/["']name["']\s*:\s*["']([^"']+)["']/)?.[1]?.trim() || 'tool_call';
       calls.push({
         name: hintedName,
         arguments: {},
-        parseError: jsonErr,
+        parseError: parsedJson.error,
       });
     }
   }
@@ -1095,30 +1127,12 @@ export function parseXmlToolCalls(text: string): ParsedToolCall[] {
 }
 
 export function normalizeNativeToolCall(raw: NativeToolCall): ParsedToolCall {
-  let args: Record<string, unknown> = {};
-  let parseError: string | undefined;
-  if (typeof raw.function.arguments === 'string') {
-    const trimmed = raw.function.arguments.trim();
-    if (trimmed) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          args = parsed as Record<string, unknown>;
-        } else {
-          parseError = `Expected JSON object for tool arguments, got ${Array.isArray(parsed) ? 'array' : typeof parsed}`;
-        }
-      } catch (err) {
-        parseError = err instanceof Error ? err.message : 'Malformed JSON arguments';
-      }
-    }
-  } else if (raw.function.arguments && typeof raw.function.arguments === 'object') {
-    args = raw.function.arguments;
-  }
+  const coerced = coerceToolArguments(raw.function.arguments);
   return {
     ...(raw.id ? { id: raw.id } : {}),
     name: raw.function.name,
-    arguments: args,
-    ...(parseError ? { parseError } : {}),
+    arguments: coerced.ok ? coerced.arguments : {},
+    ...(!coerced.ok ? { parseError: coerced.error } : {}),
   };
 }
 
@@ -1547,18 +1561,21 @@ export function extractStreamingToolSteps(
         streamingOutput?: string;
       } | null = null;
       if (isClosed) {
-        try {
-          const parsed = JSON.parse(body);
-          if (parsed && typeof parsed.name === 'string') {
-            parsedCall = {
-              name: parsed.name,
-              arguments:
-                typeof parsed.arguments === 'object' && parsed.arguments !== null
-                  ? { ...parsed.arguments }
-                  : {},
-            };
-          }
-        } catch {
+        const parsedJson = parseToolJsonTolerantly(body);
+        if (
+          parsedJson.ok &&
+          parsedJson.value &&
+          typeof parsedJson.value === 'object' &&
+          !Array.isArray(parsedJson.value) &&
+          typeof (parsedJson.value as { name?: unknown }).name === 'string'
+        ) {
+          const record = parsedJson.value as { name: string; arguments?: unknown };
+          const coerced = coerceToolArguments(record.arguments);
+          parsedCall = {
+            name: record.name,
+            arguments: coerced.ok ? { ...coerced.arguments } : {},
+          };
+        } else {
           parsedCall = parseXmlFunctionParameters(body);
         }
       }
@@ -1975,6 +1992,10 @@ export interface ToolExecutionContext {
       signal?: AbortSignal;
     }
   ) => Promise<PythonRunResponse>;
+  /** Conversation messages whose uploaded data/text attachments can be auto-staged into run_python. */
+  conversationMessages?: readonly ChatMessage[];
+  /** Additional attachments produced earlier in the current turn for multi-step run_python reuse. */
+  conversationAttachments?: readonly UploadedAttachment[];
   onCommandChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   signal?: AbortSignal;
   requestPatchApproval?: (targetLabel: string, kind: 'file' | 'artifact') => Promise<boolean>;
@@ -2805,9 +2826,19 @@ export async function executeWorkspaceTool(
         rawTimeout !== undefined && Number.isFinite(rawTimeout)
           ? Math.max(1, Math.min(30, Math.round(rawTimeout)))
           : 15;
+      const requestedInputFiles = Array.isArray(args.input_files)
+        ? args.input_files.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        : [];
+      const staged = collectPythonStagedFiles({
+        messages: ctx.conversationMessages,
+        attachments: ctx.conversationAttachments,
+        workspaceFiles: ctx.workspaceAccessDisabled ? undefined : ctx.files,
+        requestedWorkspacePaths: requestedInputFiles,
+      });
       const runner = ctx.execPython || runPythonCode;
       const res = await runner(code, {
         timeoutSec,
+        ...(staged.stagedNames.length > 0 ? { files: staged.files } : {}),
         signal: ctx.signal,
       });
 
@@ -2843,9 +2874,16 @@ export async function executeWorkspaceTool(
         !res.ok && /No module named ['"](?:matplotlib|seaborn|plotly)['"]/i.test(cleanStderr)
           ? 'Hint: matplotlib is not installed in this Python environment. You can generate a clean chart with Python standard library only by writing an SVG file (e.g. open("chart.svg", "w").write(svg_markup)), which renders inline in chat automatically.'
           : '';
+      const stagedNamesForDisplay =
+        Array.isArray(res.stagedFiles) && res.stagedFiles.length > 0
+          ? res.stagedFiles
+          : staged.stagedNames;
 
       const combined = [
         `Exit code: ${res.exitCode}${typeof res.durationMs === 'number' ? ` (${res.durationMs}ms)` : ''}${res.pythonVersion ? ` · Python ${res.pythonVersion}` : ''}`,
+        stagedNamesForDisplay.length > 0
+          ? `Staged input files: ${stagedNamesForDisplay.join(', ')}`
+          : '',
         cleanStdout ? `STDOUT:\n${cleanStdout}` : '',
         cleanStderr ? `STDERR:\n${cleanStderr}` : '',
         attachedNames.length > 0
@@ -3688,6 +3726,7 @@ export async function runLiveOllamaAgentLoop(params: {
   disk?: WorkspaceDiskAccess;
   workspaceReadOnly?: boolean;
   workspaceAccessDisabled?: boolean;
+  workspaceToolsEnabled?: boolean;
   enableFindFiles?: boolean;
   disableRunCommand?: boolean;
   planMode?: boolean;
@@ -3755,6 +3794,7 @@ export async function runLiveOllamaAgentLoop(params: {
     disk,
     workspaceReadOnly = false,
     workspaceAccessDisabled = false,
+    workspaceToolsEnabled = true,
     enableFindFiles = false,
     disableRunCommand = false,
     planMode = false,
@@ -3850,6 +3890,7 @@ export async function runLiveOllamaAgentLoop(params: {
     askUserEnabled: Boolean(requestUserClarification),
     mcpToolNames: mcpTools.map((t) => t.namespacedName),
     workspaceAccessDisabled,
+    workspaceToolsEnabled,
     workspaceReadOnly: effectiveReadOnly,
     findFilesToolEnabled: enableFindFiles,
     runCommandEnabled: !effectiveDisableRunCommand,
@@ -3984,6 +4025,7 @@ export async function runLiveOllamaAgentLoop(params: {
           allowSubAgents: allowSubAgents && !deepResearchMode,
           allowAskUser: Boolean(requestUserClarification),
           workspaceAccessDisabled,
+          workspaceToolsEnabled,
           workspaceReadOnly: effectiveReadOnly,
           disableRunCommand: effectiveDisableRunCommand,
           pythonToolEnabled: settings.pythonToolEnabled !== false,
@@ -5235,6 +5277,8 @@ export async function runLiveOllamaAgentLoop(params: {
           readDiskFile: readDiskFile || readWorkspaceDiskFile,
           execCommand,
           execPython,
+          conversationMessages: messages,
+          conversationAttachments: attachedFiles,
           signal,
           onCommandChunk:
             call.name === 'run_command'

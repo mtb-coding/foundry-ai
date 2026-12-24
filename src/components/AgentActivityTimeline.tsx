@@ -46,6 +46,8 @@ import {
   type AgentActivityEntry,
 } from '../utils/agentActivityTimeline';
 import { extractApprovalTarget } from '../utils/approvalRules';
+import { parsePythonStepOutput } from '../utils/pythonDataHelpers';
+import { highlightCodeLines, SYNTAX_TOKEN_CLASS } from '../utils/syntaxHighlight';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { SubAgentModal } from './SubAgentModal';
 
@@ -248,6 +250,132 @@ const SubAgentRunCard: React.FC<{
   );
 };
 
+const PythonStepDrawer: React.FC<{
+  step: AgentToolStep;
+  copied: boolean;
+  onCopyCode: (code: string) => void;
+}> = ({ step, copied, onCopyCode }) => {
+  const code = typeof step.arguments?.code === 'string' ? step.arguments.code : '';
+  const highlightedLines = useMemo(
+    () => (code ? highlightCodeLines(code, 'python') : []),
+    [code]
+  );
+  const parsed = useMemo(() => parsePythonStepOutput(step.output), [step.output]);
+
+  return (
+    <div data-testid="python-step-drawer" className="space-y-2.5">
+      {parsed.isTimedOut && (
+        <div
+          data-testid="python-step-timeout-notice"
+          className="flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-300"
+        >
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <span>Execution timed out before completion</span>
+        </div>
+      )}
+
+      {parsed.isBlocked && (
+        <div
+          data-testid="python-step-blocked-notice"
+          className="flex items-center gap-1.5 text-[11.5px] font-medium text-red-600 dark:text-red-400"
+        >
+          <ShieldBan className="w-3.5 h-3.5 shrink-0" />
+          <span>Blocked by Python scratchpad safety policy</span>
+        </div>
+      )}
+
+      {code && (
+        <div className="rounded-md border border-zinc-200/70 dark:border-white/[0.06] bg-white/90 dark:bg-[#0D0D11] overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-zinc-200/60 dark:border-white/[0.06] text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300 shrink-0">Python</span>
+              {parsed.stagedFilesLine && (
+                <span className="truncate">· Staged: {parsed.stagedFilesLine}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="python-copy-code-btn"
+              onClick={() => onCopyCode(code)}
+              aria-label="Copy Python code"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-sans font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3 shrink-0" />
+                  <span>Copy code</span>
+                </>
+              )}
+            </button>
+          </div>
+          <pre
+            data-testid="python-step-code"
+            className="p-2.5 text-[11.5px] font-mono leading-relaxed overflow-auto max-h-60 text-zinc-800 dark:text-zinc-200"
+          >
+            <code>
+              {highlightedLines.map((tokens, lineIdx) => (
+                <div key={lineIdx} className="min-h-[1.25em]">
+                  {tokens.length === 0 ? (
+                    '\n'
+                  ) : (
+                    tokens.map((tok, tokIdx) =>
+                      tok.kind === 'plain' ? (
+                        <React.Fragment key={tokIdx}>{tok.text}</React.Fragment>
+                      ) : (
+                        <span key={tokIdx} className={SYNTAX_TOKEN_CLASS[tok.kind]}>
+                          {tok.text}
+                        </span>
+                      )
+                    )
+                  )}
+                </div>
+              ))}
+            </code>
+          </pre>
+        </div>
+      )}
+
+      {parsed.stdout && (
+        <div data-testid="python-step-stdout" className="space-y-1">
+          <div className="text-[10.5px] font-mono font-medium text-zinc-500 dark:text-zinc-400">
+            Output
+          </div>
+          <pre className="rounded-md bg-white/80 dark:bg-[#0D0D11] border border-zinc-200/60 dark:border-white/[0.06] px-2.5 py-2 text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 max-h-48 overflow-auto whitespace-pre-wrap break-words">
+            {parsed.stdout}
+          </pre>
+        </div>
+      )}
+
+      {parsed.stderr && (
+        <div data-testid="python-step-stderr" className="space-y-1">
+          <div className="flex items-center gap-1 text-[10.5px] font-mono font-medium text-red-600 dark:text-red-400">
+            <AlertCircle className="w-3 h-3 shrink-0" />
+            <span>Errors</span>
+          </div>
+          <pre className="rounded-md bg-red-500/[0.05] border border-red-500/20 px-2.5 py-2 text-[11.5px] font-mono leading-relaxed text-red-700 dark:text-red-300 max-h-48 overflow-auto whitespace-pre-wrap break-words">
+            {parsed.stderr}
+          </pre>
+        </div>
+      )}
+
+      {(parsed.attachedLine || parsed.hintLine || parsed.metaLine) && (
+        <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 space-y-0.5 tabular-nums">
+          {parsed.attachedLine && <div>Attached: {parsed.attachedLine}</div>}
+          {parsed.hintLine && (
+            <div className="text-amber-700 dark:text-amber-300 font-sans">{parsed.hintLine}</div>
+          )}
+          {parsed.metaLine && <div className="text-zinc-400 dark:text-zinc-500">{parsed.metaLine}</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
 function getStepDisplayArgs(step: AgentToolStep): string | null {
   const args = step.arguments;
   if (!args) return null;
@@ -343,13 +471,19 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
     [entries, isStreaming, isThinkingNow, providedEntries, hasLiveThinkingEntry]
   );
 
-  // Always force open when an inline command/patch/delete approval awaits user input
+  // Always force open when an inline command/patch/delete approval awaits user input;
+  // auto-collapse calmly once streaming finishes cleanly with final prose unless user toggled manually.
+  const hasErrorStep = useMemo(
+    () => entries.some((e) => e.kind === 'step' && e.step.status === 'error'),
+    [entries]
+  );
   const hasInlinePendingApproval = header.hasPendingApproval && !header.hasPendingClarification;
+  const autoOpen = header.isActive || hasInlinePendingApproval || hasErrorStep || !hasFinalContent;
   const isOpen = hasInlinePendingApproval
     ? true
     : manualOpen !== null
     ? manualOpen
-    : true;
+    : autoOpen;
 
   const streamSignature = useMemo(() => {
     const lastEntry = entries[entries.length - 1];
@@ -498,10 +632,12 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
       step.output!.trim() === entry.detail &&
       !step.output!.includes('\n');
 
-    const argsText = isAskUser ? null : getStepDisplayArgs(step);
+    const isPythonStep = step.name === 'run_python';
+    const argsText = isAskUser || isPythonStep ? null : getStepDisplayArgs(step);
     const hasExpandableDetail =
       !hasSubAgents &&
       (isAskUser ||
+        isPythonStep ||
         (Boolean(step.output) && !isDuplicateSingleLineSteering) ||
         Boolean(argsText));
 
@@ -912,7 +1048,7 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
               data-testid="activity-step-detail"
               className="group/drawer relative mt-1.5 rounded-lg bg-zinc-100/80 dark:bg-black/30 border border-zinc-200/50 dark:border-white/[0.05] px-3 py-2 space-y-2"
             >
-              {copyPayload && (
+              {!isPythonStep && copyPayload && (
                 <button
                   type="button"
                   onClick={() => handleCopyStepDetail(step.id, copyPayload)}
@@ -933,7 +1069,13 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
                   )}
                 </button>
               )}
-              {isAskUser && step.askUserQuestions ? (
+              {isPythonStep ? (
+                <PythonStepDrawer
+                  step={step}
+                  copied={copiedStepId === step.id}
+                  onCopyCode={(pyCode) => handleCopyStepDetail(step.id, pyCode)}
+                />
+              ) : isAskUser && step.askUserQuestions ? (
                 <div data-testid="ask-user-trace-summary" className="space-y-2 pr-12">
                   {step.askUserQuestions.map((q) => {
                     const resolved = step.askUserAnswers?.[q.id]?.trim();
@@ -985,16 +1127,6 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
 
   const canExpandHeight = isOpen && entries.length >= 5;
 
-  const statusDotClass = header.hasPendingApproval
-    ? 'bg-amber-500'
-    : header.isActive
-    ? 'bg-sky-500 animate-pulse'
-    : header.verifyStatus === 'passed'
-    ? 'bg-emerald-500'
-    : header.verifyStatus === 'failed'
-    ? 'bg-red-500'
-    : 'bg-zinc-400/75 dark:bg-zinc-500/80';
-
   const durationText =
     !header.isActive && header.totalDurationMs > 0
       ? formatDurationMs(header.totalDurationMs)
@@ -1009,32 +1141,47 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
           data-testid="agent-activity-toggle"
           onClick={() => setManualOpen((prev) => !(prev !== null ? prev : isOpen))}
           aria-expanded={isOpen}
-          className="group inline-flex items-center gap-2 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 rounded-md py-0.5"
+          className="group inline-flex items-center gap-1.5 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 rounded-md py-0.5"
         >
-          <span
-            aria-hidden="true"
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`}
-          />
+          {header.hasPendingApproval ? (
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+          ) : header.isActive ? (
+            <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
+          ) : hasErrorStep || header.verifyStatus === 'failed' ? (
+            <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+          ) : (
+            <Check className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+          )}
           <span className="text-[13px] font-medium text-zinc-600 dark:text-zinc-300 group-hover:text-zinc-950 dark:group-hover:text-white truncate transition-colors">
             {header.title}
           </span>
           {durationText && (
-            <span className="text-[11.5px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
-              {durationText}
-            </span>
+            <>
+              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600 shrink-0">
+                ·
+              </span>
+              <span className="text-[11.5px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+                {durationText}
+              </span>
+            </>
           )}
           {header.verifyStatus && !header.isActive && (
-            <span
-              data-testid="tool-steps-verify-badge"
-              className={`inline-flex items-center gap-1 text-[11.5px] font-medium shrink-0 ${
-                header.verifyStatus === 'passed'
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-red-500 dark:text-red-400'
-              }`}
-            >
-              <ShieldCheck className="w-3 h-3 shrink-0" />
-              {header.verifyStatus === 'passed' ? 'Verified' : 'Verify failed'}
-            </span>
+            <>
+              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600 shrink-0">
+                ·
+              </span>
+              <span
+                data-testid="tool-steps-verify-badge"
+                className={`inline-flex items-center gap-1 text-[11.5px] font-medium shrink-0 ${
+                  header.verifyStatus === 'passed'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-red-500 dark:text-red-400'
+                }`}
+              >
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+                {header.verifyStatus === 'passed' ? 'Verified' : 'Verify failed'}
+              </span>
+            </>
           )}
           {isOpen ? (
             <ChevronDown className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 group-hover:text-zinc-700 dark:group-hover:text-zinc-300 shrink-0 transition-colors" />

@@ -144,3 +144,37 @@ test('runPythonScript enforces timeout and blocks unsafe scripts without spawnin
   assert.equal(timedOut.timedOut, true);
   assert.match(timedOut.stderr, /timed out/i);
 });
+
+test('runPythonScript stages read-only input files into cwd, excludes them from output files, and supports runtime refresh', async () => {
+  const refreshed = detectPythonRuntime(true);
+  assert.equal(refreshed.available, true);
+
+  const res = await runPythonScript(
+    `
+import csv
+total = 0
+with open("sales.csv", "r", encoding="utf-8") as f:
+    for row in csv.DictReader(f):
+        total += int(row["amount"])
+with open("summary.csv", "w", encoding="utf-8", newline="") as out:
+    w = csv.writer(out)
+    w.writerow(["metric", "value"])
+    w.writerow(["total", total])
+print("TOTAL:", total)
+`,
+    {
+      files: {
+        'sales.csv': 'item,amount\nWidget,120\nGadget,380\n',
+      },
+    }
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(res.stdout.trim(), 'TOTAL: 500');
+  assert.deepEqual(res.stagedFiles, ['sales.csv']);
+  assert.deepEqual(
+    res.files.map((f) => f.name),
+    ['summary.csv']
+  );
+  assert.match(res.files[0]?.textContent || '', /total,500/);
+});

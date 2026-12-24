@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -36,6 +36,7 @@ export interface PythonExecutionResult {
   timedOut: boolean;
   durationMs: number;
   files: PythonOutputFile[];
+  stagedFiles?: string[];
   pythonVersion?: string;
   sandboxBackend?: string;
   blockedReason?: string;
@@ -693,15 +694,12 @@ export async function runPythonScript(
         env: spec.env,
         shell: false,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
       const killChild = () => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
+        terminateChildProcessTree(child);
       };
 
       const timer = setTimeout(() => {
@@ -749,6 +747,7 @@ export async function runPythonScript(
       .replaceAll(scriptPath, 'script.py')
       .replaceAll(runnerPath, 'foundry_runner.py');
 
+    const stagedFiles = Array.from(inputRelPaths);
     return {
       ok: execOutcome.exitCode === 0 && !execOutcome.timedOut,
       exitCode: execOutcome.exitCode,
@@ -759,6 +758,7 @@ export async function runPythonScript(
       timedOut: execOutcome.timedOut,
       durationMs: Date.now() - started,
       files,
+      ...(stagedFiles.length > 0 ? { stagedFiles } : {}),
       pythonVersion: runtime.version,
       sandboxBackend: spec.sandboxBackend,
     };
@@ -768,5 +768,42 @@ export async function runPythonScript(
     } catch {
       // ignore cleanup failure
     }
+  }
+}
+
+/**
+ * Terminates a spawned Python process and any descendant processes cleanly on Windows
+ * (via `taskkill /PID <pid> /T /F`) and POSIX (via negative process-group `SIGKILL`).
+ */
+function terminateChildProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+    if (process.platform === 'win32') {
+      try {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+          // Fallback in case taskkill failed
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        });
+        return;
+      } catch {
+        // fall through to direct kill
+      }
+    } else {
+      try {
+        process.kill(-pid, 'SIGKILL');
+        return;
+      } catch {
+        // fall through to direct kill
+      }
+    }
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // ignore
   }
 }

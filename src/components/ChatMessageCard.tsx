@@ -31,6 +31,8 @@ import {
   Quote,
   RefreshCw,
   RotateCcw,
+  Settings,
+  Shrink,
   Sparkles,
   StopCircle,
   Volume2,
@@ -79,6 +81,12 @@ import { DeepResearchPanel } from './DeepResearchPanel';
 import { AssistantAttachmentList } from './AssistantAttachmentList';
 import { AgentActivityTimeline } from './AgentActivityTimeline';
 import { buildAgentTurnBlocks } from '../utils/agentActivityTimeline';
+import {
+  classifyModelError,
+  classifyStreamInterruptionRecovery,
+  type ClassifiedModelError,
+} from '../utils/modelErrorRecovery';
+import type { PythonRunResponse } from '../utils/workspaceApi';
 
 interface ChatMessageCardProps {
   message: ChatMessage;
@@ -126,6 +134,10 @@ interface ChatMessageCardProps {
   highlighted?: boolean;
   speakingMessageId?: string | null;
   onToggleSpeakMessage?: (messageId: string, text: string) => void;
+  onRunPythonCode?: (code: string) => Promise<PythonRunResponse>;
+  onOpenSettings?: () => void;
+  onCompactAndRetry?: (messageId: string) => void;
+  canCompactContext?: boolean;
 }
 
 function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): boolean {
@@ -159,6 +171,147 @@ const LiveStreamStatus: React.FC<{ label: string }> = ({ label }) => {
       <span>{label}</span>
       {elapsedSec > 0 && (
         <span className="text-[11px] text-zinc-400 tabular-nums">{elapsedSec}s</span>
+      )}
+    </div>
+  );
+};
+
+const ModelErrorRecoveryCard: React.FC<{
+  errorText?: string;
+  classified?: ClassifiedModelError;
+  messageId: string;
+  testId?: string;
+  roleOverride?: 'alert' | 'status';
+  isWarningOverride?: boolean;
+  canCompactContext?: boolean;
+  onCompactAndRetry?: (messageId: string) => void;
+  onRegenerateMessage?: (messageId: string) => void;
+  onOpenSettings?: () => void;
+}> = ({
+  errorText = '',
+  classified: classifiedProp,
+  messageId,
+  testId = 'model-error-recovery-card',
+  roleOverride,
+  isWarningOverride,
+  canCompactContext = false,
+  onCompactAndRetry,
+  onRegenerateMessage,
+  onOpenSettings,
+}) => {
+  const [showDetails, setShowDetails] = useState(false);
+  const classified = useMemo(
+    () => classifiedProp ?? classifyModelError(errorText),
+    [classifiedProp, errorText]
+  );
+  const isRecoverableWarning =
+    isWarningOverride ??
+    (classified.kind === 'context_limit' ||
+      classified.kind === 'stall' ||
+      classified.kind === 'offline' ||
+      classified.kind === 'stopped');
+  const showCompactAction = Boolean(
+    classified.recommendCompact && canCompactContext && onCompactAndRetry
+  );
+  const showRetryAction = Boolean(classified.recommendRetry && onRegenerateMessage);
+  const showSettingsAction = Boolean(classified.recommendSettings && onOpenSettings);
+  const hasActionsOrDetails = Boolean(
+    showCompactAction || showRetryAction || showSettingsAction || classified.rawError
+  );
+
+  return (
+    <div
+      role={roleOverride ?? 'alert'}
+      data-testid={testId}
+      data-error-kind={classified.kind}
+      className={`rounded-2xl border px-4 py-3.5 space-y-2.5 text-xs ${
+        isRecoverableWarning
+          ? 'border-amber-500/25 bg-amber-500/[0.06] dark:bg-amber-500/[0.07] text-amber-950 dark:text-amber-100'
+          : 'border-red-500/25 bg-red-500/[0.06] dark:bg-red-500/[0.07] text-red-950 dark:text-red-100'
+      }`}
+    >
+      <div className="flex items-start gap-2.5">
+        {classified.kind === 'stopped' ? (
+          <StopCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        ) : isRecoverableWarning ? (
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        ) : (
+          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+        )}
+        <div className="space-y-1 min-w-0 flex-1">
+          <div className="text-[13px] font-semibold leading-snug">{classified.title}</div>
+          <p className="text-xs leading-relaxed opacity-85">{classified.guidance}</p>
+        </div>
+      </div>
+
+      {hasActionsOrDetails && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {showCompactAction && onCompactAndRetry && (
+            <button
+              type="button"
+              data-testid="error-compact-retry-btn"
+              onClick={() => onCompactAndRetry(messageId)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <Shrink className="w-3.5 h-3.5 shrink-0" />
+              <span>Compact &amp; Retry</span>
+            </button>
+          )}
+          {showRetryAction && onRegenerateMessage && (
+            <button
+              type="button"
+              data-testid="error-retry-btn"
+              onClick={() => onRegenerateMessage(messageId)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                showCompactAction
+                  ? 'border border-zinc-300/80 dark:border-white/[0.12] bg-white/80 dark:bg-white/[0.06] text-zinc-800 dark:text-zinc-100 hover:bg-white dark:hover:bg-white/[0.12]'
+                  : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
+              }`}
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>Retry</span>
+            </button>
+          )}
+          {showSettingsAction && onOpenSettings && (
+            <button
+              type="button"
+              data-testid="error-open-settings-btn"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-300/80 dark:border-white/[0.12] bg-white/80 dark:bg-white/[0.06] text-zinc-800 dark:text-zinc-100 hover:bg-white dark:hover:bg-white/[0.12] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <span>Open Settings</span>
+            </button>
+          )}
+        </div>
+
+          {classified.rawError && (
+            <button
+              type="button"
+              data-testid="error-details-toggle"
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium opacity-75 hover:opacity-100 whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
+            >
+              {showDetails ? (
+                <ChevronDown className="w-3 h-3 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3 h-3 shrink-0" />
+              )}
+              <span>{showDetails ? 'Hide technical details' : 'Technical details'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {showDetails && classified.rawError && (
+        <pre
+          data-testid="error-raw-details"
+          className="ml-6 rounded-xl border border-current/15 bg-black/[0.04] dark:bg-black/30 px-3 py-2 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words overflow-auto max-h-40"
+        >
+          {classified.rawError}
+        </pre>
       )}
     </div>
   );
@@ -317,6 +470,10 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   highlighted = false,
   speakingMessageId = null,
   onToggleSpeakMessage,
+  onRunPythonCode,
+  onOpenSettings,
+  onCompactAndRetry,
+  canCompactContext = false,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
@@ -325,6 +482,8 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   const [copiedReply, setCopiedReply] = useState(false);
   const [regenMenuOpen, setRegenMenuOpen] = useState(false);
   const regenMenuRef = useRef<HTMLDivElement | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
   const isLightboxOpen = lightboxImage !== null;
   useEffect(() => {
@@ -343,14 +502,20 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   const assistantBodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!regenMenuOpen) return;
+    if (!regenMenuOpen && !exportMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
-      if (regenMenuRef.current && !regenMenuRef.current.contains(e.target as Node)) {
+      if (regenMenuOpen && regenMenuRef.current && !regenMenuRef.current.contains(e.target as Node)) {
         setRegenMenuOpen(false);
+      }
+      if (exportMenuOpen && exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRegenMenuOpen(false);
+      if (e.key === 'Escape') {
+        setRegenMenuOpen(false);
+        setExportMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
@@ -358,7 +523,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [regenMenuOpen]);
+  }, [regenMenuOpen, exportMenuOpen]);
 
   const inspectAssistantSelection = useCallback(() => {
     if (message.role !== 'assistant' || !onQuoteSelection) {
@@ -523,12 +688,16 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                           : 'text-zinc-500'
                       }`}
                     />
-                    {att.documentType && (
-                      <span className="text-[10px] font-mono font-semibold uppercase px-1 py-0.5 rounded bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-700 dark:text-zinc-200">
-                        {att.documentType}
-                      </span>
-                    )}
                     <span className="font-mono truncate max-w-[180px]">{att.name}</span>
+                    {att.documentType && (
+                      <>
+                        <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
+                        <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                          {att.documentType.toUpperCase()}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
                     <span className="text-zinc-400 tabular-nums">
                       {att.pageCount
                         ? `${att.pageCount}p`
@@ -942,13 +1111,14 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
         )}
 
       {message.error && !message.interruption && (
-        <div className="flex items-start gap-2.5 p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <div className="font-medium">Generation failed</div>
-            <div className="font-mono">{message.error}</div>
-          </div>
-        </div>
+        <ModelErrorRecoveryCard
+          errorText={message.error}
+          messageId={message.id}
+          canCompactContext={canCompactContext}
+          onCompactAndRetry={onCompactAndRetry}
+          onRegenerateMessage={onRegenerateMessage ? (id) => onRegenerateMessage(id) : undefined}
+          onOpenSettings={onOpenSettings}
+        />
       )}
 
       <div className="space-y-3">
@@ -965,6 +1135,8 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                 text={seg.text}
                 theme={theme}
                 sources={messageSources}
+                onRunPythonCode={onRunPythonCode}
+                onPreviewImage={(img) => setLightboxImage(img)}
               />
             );
           }
@@ -1509,33 +1681,24 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
         const info = message.interruption;
         const isWarning =
           info.kind === 'stopped' || info.kind === 'length' || info.kind === 'max_steps';
-        const Icon =
-          info.kind === 'stopped'
-            ? StopCircle
-            : isWarning
-            ? AlertTriangle
-            : AlertCircle;
+        const classified = classifyStreamInterruptionRecovery(info);
         return (
-          <div
-            role={isWarning ? 'status' : 'alert'}
-            data-testid="stream-interruption-notice"
-            className={`flex items-start gap-2.5 px-3.5 py-2.5 rounded-2xl border text-xs ${
-              isWarning
-                ? 'border-amber-500/25 bg-amber-500/8 text-amber-800 dark:text-amber-200'
-                : 'border-red-500/25 bg-red-500/8 text-red-700 dark:text-red-300'
-            }`}
-          >
-            <Icon className="w-4 h-4 shrink-0 mt-0.5" />
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-medium">{info.title}</div>
-              <div className="opacity-90 leading-relaxed">{info.reason}</div>
-              {info.detail && info.detail !== info.reason && (
-                <div className="font-mono text-[11px] opacity-80 break-words pt-0.5">
-                  {info.detail}
-                </div>
-              )}
-            </div>
-          </div>
+          <ModelErrorRecoveryCard
+            classified={classified}
+            messageId={message.id}
+            testId="stream-interruption-notice"
+            roleOverride={isWarning ? 'status' : 'alert'}
+            isWarningOverride={
+              isWarning ||
+              classified.kind === 'context_limit' ||
+              classified.kind === 'stall' ||
+              classified.kind === 'offline'
+            }
+            canCompactContext={canCompactContext}
+            onCompactAndRetry={onCompactAndRetry}
+            onRegenerateMessage={onRegenerateMessage ? (id) => onRegenerateMessage(id) : undefined}
+            onOpenSettings={onOpenSettings}
+          />
         );
       })()}
       {message.attachments && message.attachments.length > 0 && (
@@ -1717,11 +1880,27 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             )}
             <div
               className={`relative flex flex-wrap items-center gap-3 transition-opacity ${
-                regenMenuOpen
+                regenMenuOpen || exportMenuOpen
                   ? 'opacity-100'
                   : '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-within:opacity-100'
               }`}
             >
+              {plainProse && (
+                <button
+                  type="button"
+                  data-testid="assistant-copy-btn"
+                  onClick={() => {
+                    navigator.clipboard.writeText(plainProse).catch(() => {});
+                    setCopiedReply(true);
+                    setTimeout(() => setCopiedReply(false), 1500);
+                  }}
+                  aria-label="Copy response"
+                  className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  {copiedReply ? 'Copied' : 'Copy'}
+                </button>
+              )}
               {onRegenerateMessage && (
                 <div ref={regenMenuRef} className="relative inline-flex items-center">
                   <button
@@ -1732,7 +1911,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                       onRegenerateMessage(message.id);
                     }}
                     aria-label="Regenerate response"
-                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
                     Regenerate
@@ -1743,8 +1922,11 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                     aria-label="Regenerate options"
                     title="Modify response or try another model"
                     aria-expanded={regenMenuOpen}
-                    onClick={() => setRegenMenuOpen((v) => !v)}
-                    className={`ml-0.5 p-0.5 rounded transition-colors ${
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      setRegenMenuOpen((v) => !v);
+                    }}
+                    className={`ml-0.5 p-0.5 rounded transition-colors cursor-pointer ${
                       regenMenuOpen
                         ? 'text-zinc-800 dark:text-zinc-100 bg-zinc-200/70 dark:bg-white/[0.08]'
                         : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -1776,7 +1958,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                               setRegenMenuOpen(false);
                               onRegenerateMessage(message.id, undefined, mod.id);
                             }}
-                            className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                            className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors cursor-pointer"
                           >
                             <ModIcon className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                             <span className="min-w-0">
@@ -1805,7 +1987,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                                   setRegenMenuOpen(false);
                                   onRegenerateMessage(message.id, m.name);
                                 }}
-                                className="w-full px-3 py-1.5 text-left text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] truncate"
+                                className="w-full px-3 py-1.5 text-left text-xs font-mono text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] truncate cursor-pointer"
                               >
                                 {m.name}
                               </button>
@@ -1823,7 +2005,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   data-testid="assistant-branch-btn"
                   onClick={() => onForkFromMessage(message.id)}
                   aria-label="Branch conversation from this response"
-                  className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                  className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <GitBranch className="w-3 h-3" />
                   Branch
@@ -1842,7 +2024,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                           ? 'Stop reading response'
                           : 'Read response aloud'
                       }
-                      className={`inline-flex items-center gap-1 text-[11.5px] transition-colors ${
+                      className={`inline-flex items-center gap-1 text-[11.5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         speakingMessageId === message.id
                           ? 'text-sky-600 dark:text-sky-400 font-medium'
                           : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -1856,46 +2038,82 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                       {speakingMessageId === message.id ? 'Stop' : 'Listen'}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(plainProse).catch(() => {});
-                      setCopiedReply(true);
-                      setTimeout(() => setCopiedReply(false), 1500);
-                    }}
-                    aria-label="Copy response"
-                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                  >
-                    {copiedReply ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                    {copiedReply ? 'Copied' : 'Copy'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => printDocument(replyDoc)}
-                    aria-label="Print response"
-                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                  >
-                    <Printer className="w-3 h-3" />
-                    Print
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void downloadPdfDocument(replyDoc)}
-                    aria-label="Download response as PDF"
-                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                  >
-                    <FileDown className="w-3 h-3" />
-                    PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadDocxDocument(replyDoc)}
-                    aria-label="Download response as Word document"
-                    className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                  >
-                    <FileText className="w-3 h-3" />
-                    DOCX
-                  </button>
+
+                  <div ref={exportMenuRef} className="relative inline-flex items-center">
+                    <button
+                      type="button"
+                      data-testid="message-export-menu-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={exportMenuOpen}
+                      aria-label="Export response"
+                      onClick={() => {
+                        setRegenMenuOpen(false);
+                        setExportMenuOpen((v) => !v);
+                      }}
+                      className={`inline-flex items-center gap-1 text-[11.5px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        exportMenuOpen
+                          ? 'text-zinc-800 dark:text-zinc-100'
+                          : 'text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <FileDown className="w-3 h-3" />
+                      Export
+                      <ChevronDown
+                        className={`w-3 h-3 transition-transform duration-150 ${
+                          exportMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {exportMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Export response"
+                        data-testid="message-export-menu"
+                        className="absolute left-0 bottom-full mb-1.5 z-30 w-44 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="message-export-pdf-btn"
+                          onClick={() => {
+                            setExportMenuOpen(false);
+                            void downloadPdfDocument(replyDoc);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <FileDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          Download PDF
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="message-export-docx-btn"
+                          onClick={() => {
+                            setExportMenuOpen(false);
+                            downloadDocxDocument(replyDoc);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          Word (.docx)
+                        </button>
+                        <div className="my-1 border-t border-zinc-200/80 dark:border-white/[0.07]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="message-export-print-btn"
+                          onClick={() => {
+                            setExportMenuOpen(false);
+                            printDocument(replyDoc);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          Print
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
             </div>

@@ -111,6 +111,82 @@ export function parseLeadingModeSlashCommand(input: string): {
   };
 }
 
+export type WorkspaceToolTier = 'everyday' | 'developer';
+
+export interface WorkspaceTierSlashCommand {
+  tier: WorkspaceToolTier;
+  command: string;
+  aliases: string[];
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const WORKSPACE_TIER_SLASH_COMMANDS: WorkspaceTierSlashCommand[] = [
+  {
+    tier: 'everyday',
+    command: 'everyday',
+    aliases: ['lean', 'general', 'simple'],
+    label: 'Everyday Mode',
+    shortLabel: 'Everyday',
+    description: 'Lean prompt with Python, web, artifacts & memory',
+  },
+  {
+    tier: 'developer',
+    command: 'developer',
+    aliases: ['dev', 'coding', 'workspace'],
+    label: 'Developer Mode',
+    shortLabel: 'Developer',
+    description: 'Full coding workspace, file editing & shell tools',
+  },
+];
+
+const TIER_COMMAND_LOOKUP = new Map<string, WorkspaceTierSlashCommand>();
+for (const entry of WORKSPACE_TIER_SLASH_COMMANDS) {
+  TIER_COMMAND_LOOKUP.set(entry.command.toLowerCase(), entry);
+  for (const alias of entry.aliases) {
+    TIER_COMMAND_LOOKUP.set(alias.toLowerCase(), entry);
+  }
+}
+
+/**
+ * Filters built-in everyday/developer tool-tier slash commands for the composer `/` menu.
+ */
+export function matchWorkspaceTierSlashCommands(query: string): WorkspaceTierSlashCommand[] {
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return WORKSPACE_TIER_SLASH_COMMANDS;
+  return WORKSPACE_TIER_SLASH_COMMANDS.filter(
+    (entry) =>
+      entry.command.includes(q) ||
+      entry.label.toLowerCase().includes(q) ||
+      entry.aliases.some((alias) => alias.includes(q))
+  );
+}
+
+/**
+ * Parses a leading `/everyday` or `/developer` (or alias like `/dev`, `/lean`, `/workspace`)
+ * slash command from a submitted prompt, returning the target tier and any trailing prompt text.
+ */
+export function parseLeadingWorkspaceTierSlashCommand(input: string): {
+  tier: WorkspaceToolTier;
+  command: string;
+  remainder: string;
+} | null {
+  const trimmed = (input || '').trimStart();
+  const match = trimmed.match(/^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/i);
+  if (!match) return null;
+
+  const token = match[1].toLowerCase();
+  const entry = TIER_COMMAND_LOOKUP.get(token);
+  if (!entry) return null;
+
+  return {
+    tier: entry.tier,
+    command: token,
+    remainder: (match[2] || '').trim(),
+  };
+}
+
 /**
  * Removes a trailing `/...` slash query token from the composer draft after the user
  * picks a mode command from the `/` autocomplete popup.
@@ -129,6 +205,7 @@ export interface SlashSkillLike {
 
 export type SlashSuggestion<TSkill extends SlashSkillLike = SlashSkillLike> =
   | { kind: 'mode'; command: ModeSlashCommand; score: number }
+  | { kind: 'tier'; command: WorkspaceTierSlashCommand; score: number }
   | { kind: 'skill'; skill: TSkill; score: number };
 
 export interface RankedSlashResult<TSkill extends SlashSkillLike = SlashSkillLike> {
@@ -137,7 +214,10 @@ export interface RankedSlashResult<TSkill extends SlashSkillLike = SlashSkillLik
   remainingCount: number;
 }
 
-function scoreModeMatch(entry: ModeSlashCommand, q: string): number {
+function scoreCommandMatch(
+  entry: Pick<ModeSlashCommand, 'command' | 'aliases' | 'label' | 'description'>,
+  q: string
+): number {
   const cmd = entry.command.toLowerCase();
   const label = entry.label.toLowerCase();
   const desc = entry.description.toLowerCase();
@@ -168,15 +248,22 @@ function scoreSkillMatch(skill: SlashSkillLike, q: string): number {
   return 0;
 }
 
+const SUGGESTION_KIND_PRIORITY: Record<SlashSuggestion['kind'], number> = {
+  mode: 0,
+  tier: 1,
+  skill: 2,
+};
+
 /**
- * Ranks matching mode slash commands and enabled skills into a single compact list
- * capped to the top `limit` (default 3) suggestions.
+ * Ranks matching mode slash commands, workspace tool-tier commands, and enabled skills
+ * into a single compact list capped to the top `limit` (default 3) suggestions.
  */
 export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
   query: string,
   modes: ModeSlashCommand[],
   skills: TSkill[],
-  limit = 3
+  limit = 3,
+  tierCommands: WorkspaceTierSlashCommand[] = []
 ): RankedSlashResult<TSkill> {
   const q = (query || '').trim().toLowerCase();
   const enabledSkills = skills.filter((s) => s.enabled !== false);
@@ -187,6 +274,11 @@ export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
         kind: 'mode' as const,
         command,
         score: 100 - idx,
+      })),
+      ...tierCommands.map((command, idx) => ({
+        kind: 'tier' as const,
+        command,
+        score: 75 - idx,
       })),
       ...enabledSkills.map((skill, idx) => ({
         kind: 'skill' as const,
@@ -206,9 +298,16 @@ export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
   let order = 0;
 
   for (const command of modes) {
-    const score = scoreModeMatch(command, q);
+    const score = scoreCommandMatch(command, q);
     if (score > 0) {
       scored.push({ suggestion: { kind: 'mode', command, score }, order: order++ });
+    }
+  }
+
+  for (const command of tierCommands) {
+    const score = scoreCommandMatch(command, q);
+    if (score > 0) {
+      scored.push({ suggestion: { kind: 'tier', command, score }, order: order++ });
     }
   }
 
@@ -224,7 +323,7 @@ export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
       return b.suggestion.score - a.suggestion.score;
     }
     if (a.suggestion.kind !== b.suggestion.kind) {
-      return a.suggestion.kind === 'mode' ? -1 : 1;
+      return SUGGESTION_KIND_PRIORITY[a.suggestion.kind] - SUGGESTION_KIND_PRIORITY[b.suggestion.kind];
     }
     return a.order - b.order;
   });

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   Cpu,
   Database,
   Download,
@@ -17,6 +18,7 @@ import {
   Plus,
   PowerOff,
   RefreshCw,
+  Search,
   Server,
   Shield,
   Square,
@@ -60,6 +62,8 @@ import {
   getPythonRuntimeStatus,
   type PythonRuntimeStatus,
 } from '../utils/workspaceApi';
+import { buildPythonInstallCommand } from '../utils/pythonDataHelpers';
+import { filterSettingsSections } from '../utils/settingsSearch';
 import {
   deleteOllamaModel,
   fetchRunningModels,
@@ -67,6 +71,8 @@ import {
   unloadOllamaModel,
 } from '../utils/ollamaClient';
 import { fetchCloudProviders } from '../utils/cloudClient';
+import { LlamaCppControlPanel } from './LlamaCppControlPanel';
+import { DEFAULT_LLAMACPP_CONFIG, normalizeLlamaCppConfig } from '../utils/llamaCppManager';
 import {
   isLikelyEmbeddingModel,
   RECOMMENDED_EMBEDDING_MODELS,
@@ -149,6 +155,9 @@ interface SettingsModalProps {
   sessionApprovalRules?: ToolApprovalRule[];
   onRemoveSessionApprovalRule?: (id: string) => void;
   onClearSessionApprovalRules?: () => void;
+  workspaceToolsEnabled?: boolean;
+  pythonPackages?: string[];
+  onPythonStatusUpdated?: (status: PythonRuntimeStatus) => void;
   initialSection?: string;
 }
 
@@ -175,6 +184,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   sessionApprovalRules = [],
   onRemoveSessionApprovalRule,
   onClearSessionApprovalRules,
+  workspaceToolsEnabled = true,
+  pythonPackages,
+  onPythonStatusUpdated,
   initialSection,
 }) => {
   const [pullName, setPullName] = useState('');
@@ -203,10 +215,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [loadingCloudProviders, setLoadingCloudProviders] = useState(false);
   const [sandboxCaps, setSandboxCaps] = useState<SandboxCapabilitiesDto | null>(null);
   const [pythonStatus, setPythonStatus] = useState<PythonRuntimeStatus | null>(null);
+  const [recheckingPython, setRecheckingPython] = useState(false);
+  const [copiedPipCmd, setCopiedPipCmd] = useState(false);
   const [ruleToolDraft, setRuleToolDraft] = useState<ApprovalRuleTool>('command');
   const [ruleActionDraft, setRuleActionDraft] = useState<ApprovalRuleAction>('allow');
   const [rulePatternDraft, setRulePatternDraft] = useState('');
   const [activeNavSection, setActiveNavSection] = useState<string>('settings-sec-provider');
+  const [settingsQuery, setSettingsQuery] = useState('');
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const settingsScrollRef = useRef<HTMLDivElement | null>(null);
   const [ttsHealth, setTtsHealth] = useState<LocalVoiceHealthResult | null>(null);
@@ -345,6 +360,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
       getPythonRuntimeStatus().then((py) => {
         setPythonStatus(py);
+        if (py.ok) onPythonStatusUpdated?.(py);
       });
       if (cloudEnabled || selectedDecisionKind === 'gemini') {
         fetchRoutingStatus().then((status) => {
@@ -411,6 +427,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open || !initialSection) return;
+    setSettingsQuery('');
     setActiveNavSection(initialSection);
     const raf = window.requestAnimationFrame(() => {
       const container = settingsScrollRef.current;
@@ -702,9 +719,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       webToolsEnabled: settings.webToolsEnabled,
       compactionToolEnabled: true,
       findFilesToolEnabled: true,
-      subAgentsEnabled: settings.agentMode,
+      workspaceToolsEnabled,
+      subAgentsEnabled: settings.agentMode && workspaceToolsEnabled,
       askUserEnabled: settings.agentMode,
       mcpToolNames: mcpTools.map((t) => t.namespacedName),
+      pythonToolEnabled: settings.pythonToolEnabled !== false,
+      pythonPackages:
+        pythonPackages ??
+        (pythonStatus?.ok && pythonStatus.available ? pythonStatus.packages : undefined),
       visionSupported: Boolean(
         settings.modelRouting?.enabled && settings.modelRouting?.visionModel
       ),
@@ -771,17 +793,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const navSections = [
-    { id: 'settings-sec-provider', label: 'Provider' },
-    { id: 'settings-sec-routing', label: 'Routing' },
-    { id: 'settings-sec-rag', label: 'Embeddings' },
-    { id: 'settings-sec-memory', label: 'Memory' },
-    { id: 'settings-sec-agent', label: 'Agent & Safety' },
-    { id: 'settings-sec-voice', label: 'Voice' },
-    { id: 'settings-sec-inference', label: 'Inference' },
-    { id: 'settings-sec-profiles', label: 'Profiles' },
-    { id: 'settings-sec-workspace', label: 'Workspace' },
-  ];
+  const filteredSettings = filterSettingsSections(settingsQuery);
+  const visibleNavSections = [...filteredSettings.everyday, ...filteredSettings.advanced];
+  const isSectionVisible = (sectionId: string) => filteredSettings.matchedIds.has(sectionId);
 
   const scrollToSettingsSection = (sectionId: string) => {
     setActiveNavSection(sectionId);
@@ -809,23 +823,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Ollama & Harness Settings"
-        className="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
+        className="w-full max-w-4xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
-          <div className="flex items-center gap-2.5">
-            <Server className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
-            <h2 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-              Engine &amp; Harness Settings
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Server className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0" />
+            <h2 className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 truncate">
+              Settings
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close settings"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="relative w-48 sm:w-60">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={settingsQuery}
+                onChange={(e) => setSettingsQuery(e.target.value)}
+                data-testid="settings-search-input"
+                aria-label="Search settings"
+                placeholder="Search settings..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-zinc-100/90 dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.22] transition-colors"
+              />
+              {settingsQuery && (
+                <button
+                  type="button"
+                  data-testid="settings-search-clear-btn"
+                  onClick={() => setSettingsQuery('')}
+                  aria-label="Clear settings search"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Mobile horizontal section jumper */}
@@ -834,7 +873,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           data-testid="settings-mobile-nav"
           className="flex sm:hidden items-center gap-1 overflow-x-auto px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] shrink-0"
         >
-          {navSections.map((sec) => {
+          {visibleNavSections.map((sec) => {
             const active = activeNavSection === sec.id;
             return (
               <button
@@ -857,30 +896,112 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <nav
             aria-label="Settings sections"
             data-testid="settings-section-nav"
-            className="hidden sm:flex flex-col w-40 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] p-2.5 space-y-0.5 overflow-y-auto"
+            className="hidden sm:flex flex-col w-48 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] p-3 space-y-4 overflow-y-auto"
           >
-            {navSections.map((sec) => {
-              const active = activeNavSection === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  onClick={() => scrollToSettingsSection(sec.id)}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                    active
-                      ? 'bg-white dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
-                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
-                  }`}
-                >
-                  {sec.label}
-                </button>
-              );
-            })}
+            {filteredSettings.everyday.length > 0 && (
+              <div className="space-y-0.5">
+                <div className="px-2.5 pb-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                  Everyday
+                </div>
+                {filteredSettings.everyday.map((sec) => {
+                  const active = activeNavSection === sec.id;
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => scrollToSettingsSection(sec.id)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                        active
+                          ? 'bg-white dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      {sec.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {filteredSettings.advanced.length > 0 && (
+              <div className="space-y-0.5">
+                <div className="px-2.5 pb-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                  Advanced
+                </div>
+                {filteredSettings.advanced.map((sec) => {
+                  const active = activeNavSection === sec.id;
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => scrollToSettingsSection(sec.id)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
+                        active
+                          ? 'bg-white dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                          : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      {sec.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {filteredSettings.isFiltered && filteredSettings.totalMatches === 0 && (
+              <div className="px-2.5 py-2 text-xs text-zinc-400 dark:text-zinc-500">
+                No matching sections
+              </div>
+            )}
           </nav>
 
           <div ref={settingsScrollRef} className="flex-1 min-w-0 overflow-y-auto px-6 py-5 space-y-6">
+          {filteredSettings.isFiltered && filteredSettings.totalMatches > 0 && (
+            <div
+              data-testid="settings-search-status"
+              className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-200/70 dark:border-white/[0.07] text-xs text-zinc-500 dark:text-zinc-400"
+            >
+              <span>
+                Showing <strong className="font-medium text-zinc-800 dark:text-zinc-200 tabular-nums">{filteredSettings.totalMatches}</strong>{' '}
+                matching {filteredSettings.totalMatches === 1 ? 'section' : 'sections'} for “{settingsQuery.trim()}”
+              </span>
+              <button
+                type="button"
+                onClick={() => setSettingsQuery('')}
+                className="text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white font-medium whitespace-nowrap cursor-pointer"
+              >
+                Clear filter
+              </button>
+            </div>
+          )}
+
+          {filteredSettings.isFiltered && filteredSettings.totalMatches === 0 && (
+            <div
+              data-testid="settings-search-empty"
+              className="py-16 text-center space-y-3"
+            >
+              <p className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                No settings match “{settingsQuery.trim()}”
+              </p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Try searching for Python, voice, memory, system prompt, temperature, or Ollama.
+              </p>
+              <button
+                type="button"
+                data-testid="settings-search-reset-btn"
+                onClick={() => setSettingsQuery('')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors cursor-pointer"
+              >
+                Clear search
+              </button>
+            </div>
+          )}
+
           {/* Runtime Mode & Provider Switch */}
-          <section id="settings-sec-provider" className="space-y-3 scroll-mt-4">
+          <section
+            id="settings-sec-provider"
+            className={`space-y-3 scroll-mt-4 ${isSectionVisible('settings-sec-provider') ? '' : 'hidden'}`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1331,6 +1452,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Test &amp; Refresh Models
                   </button>
                 </div>
+
+                {(settings.openaiPreset === 'llamacpp' ||
+                  (settings.openaiEndpoint || '').includes(':8080')) && (
+                  <LlamaCppControlPanel
+                    settings={settings}
+                    activeModel={models[0]?.name}
+                    connectionOk={connectionStatus.ok}
+                    onChange={onChange}
+                    onTestConnection={onTestConnection}
+                  />
+                )}
               </div>
             )}
 
@@ -1548,7 +1680,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Local Model Routing & Decision Model */}
-          <section id="settings-sec-routing" className="space-y-3 scroll-mt-4" data-testid="model-routing-section">
+          <section
+            id="settings-sec-routing"
+            className={`space-y-3 scroll-mt-4 ${isSectionVisible('settings-sec-routing') ? '' : 'hidden'}`}
+            data-testid="model-routing-section"
+          >
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
@@ -2172,7 +2308,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Embedding Model & Semantic Search (RAG) */}
-          <section id="settings-sec-rag" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
+          <section
+            id="settings-sec-rag"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-rag') ? '' : 'hidden'
+            }`}
+          >
             <div>
               <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
                 <Database className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
@@ -2303,7 +2444,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Context Compaction & Persistent Memory */}
-          <section id="settings-sec-memory" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
+          <section
+            id="settings-sec-memory"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-memory') ? '' : 'hidden'
+            }`}
+          >
             <div>
               <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 Context Compaction &amp; Persistent Memory
@@ -2366,7 +2512,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Agent & Surgical Patching */}
-          <section id="settings-sec-agent" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
+          <section
+            id="settings-sec-agent"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-agent') ? '' : 'hidden'
+            }`}
+          >
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -2428,32 +2579,140 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </label>
 
+              <div className="space-y-1.5">
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div className="min-w-0">
+                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Auto-run Python scripts (computation &amp; charts)
+                    </span>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Runs isolated math, data, and graphing scripts automatically via{' '}
+                      <code className="font-mono">run_python</code> without shell approval prompts. Uploaded CSV and JSON files are staged automatically.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-python-tool-toggle"
+                    checked={settings.pythonToolEnabled !== false}
+                    onChange={(e) => update('pythonToolEnabled', e.target.checked)}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pl-0.5">
+                  <span
+                    data-testid="settings-python-status-line"
+                    className="font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400 min-w-0 break-words"
+                  >
+                    {recheckingPython
+                      ? 'Checking Python runtime...'
+                      : pythonStatus
+                      ? pythonStatus.available
+                        ? `Python ${pythonStatus.version}${
+                            pythonStatus.packages.length > 0
+                              ? ` · ${pythonStatus.packages.join(', ')}`
+                              : ' · stdlib + SVG charts'
+                          }`
+                        : pythonStatus.error || 'Python 3 not detected on PATH'
+                      : 'Detecting Python 3...'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="settings-recheck-python-btn"
+                    disabled={recheckingPython}
+                    onClick={async () => {
+                      setRecheckingPython(true);
+                      try {
+                        const refreshed = await getPythonRuntimeStatus({ refresh: true });
+                        if (mountedRef.current) {
+                          setPythonStatus(refreshed);
+                        }
+                        if (refreshed.ok) {
+                          onPythonStatusUpdated?.(refreshed);
+                        }
+                      } finally {
+                        if (mountedRef.current) {
+                          setRecheckingPython(false);
+                        }
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 shrink-0 ${recheckingPython ? 'animate-spin' : ''}`}
+                    />
+                    <span>{recheckingPython ? 'Checking...' : 'Re-check Python'}</span>
+                  </button>
+                </div>
+
+                {pythonStatus?.available &&
+                  (() => {
+                    const installInfo = buildPythonInstallCommand(pythonStatus.packages);
+                    if (!installInfo.command) return null;
+                    return (
+                      <div
+                        data-testid="settings-python-pip-hint"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/70 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-white/[0.025] px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                            Install scientific &amp; plotting libraries, then click Re-check Python:
+                          </div>
+                          <code className="block font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
+                            {installInfo.command}
+                          </code>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="settings-copy-pip-btn"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(installInfo.command!);
+                              setCopiedPipCmd(true);
+                              window.setTimeout(() => {
+                                if (mountedRef.current) setCopiedPipCmd(false);
+                              }, 1600);
+                            } catch {
+                              // ignore clipboard error
+                            }
+                          }}
+                          aria-label="Copy pip install command"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        >
+                          {copiedPipCmd ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 shrink-0" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })()}
+              </div>
+
               <label className="flex items-start justify-between gap-3 cursor-pointer">
-                <div>
+                <div className="min-w-0">
                   <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                    Auto-run Python scripts (computation &amp; charts)
+                    Lean Everyday Mode in general chats
                   </span>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Runs isolated math, data, and graphing scripts automatically via{' '}
-                    <code className="font-mono">run_python</code> without shell approval prompts.
-                    {pythonStatus && (
-                      <span className="block mt-0.5 font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
-                        {pythonStatus.available
-                          ? `Python ${pythonStatus.version}${
-                              pythonStatus.packages.length > 0
-                                ? ` · ${pythonStatus.packages.join(', ')}`
-                                : ' · stdlib + SVG charts'
-                            }`
-                          : pythonStatus.error || 'Python 3 not detected on PATH'}
-                      </span>
-                    )}
+                    Keeps prompts compact and faster for local models when no folder or workspace files are attached; unlocks coding and shell tools automatically once a workspace is active.
+                    <span className="block mt-0.5 font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                      Current chat: {workspaceToolsEnabled ? 'Workspace tools active' : 'Everyday mode (lean prompt)'}
+                    </span>
                   </p>
                 </div>
                 <input
                   type="checkbox"
-                  data-testid="settings-python-tool-toggle"
-                  checked={settings.pythonToolEnabled !== false}
-                  onChange={(e) => update('pythonToolEnabled', e.target.checked)}
+                  data-testid="settings-everyday-mode-toggle"
+                  checked={settings.autoLeanEverydayMode !== false}
+                  onChange={(e) => update('autoLeanEverydayMode', e.target.checked)}
                   className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
                 />
               </label>
@@ -2882,7 +3141,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section
             id="settings-sec-voice"
             data-testid="settings-voice-section"
-            className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-voice') ? '' : 'hidden'
+            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -3848,7 +4109,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Sampling & Context Parameters */}
-          <section id="settings-sec-inference" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
+          <section
+            id="settings-sec-inference"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-inference') ? '' : 'hidden'
+            }`}
+          >
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Inference Parameters
             </h3>
@@ -3903,15 +4169,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ariaLabel="Context window"
                   mono
                   value={String(settings.numCtx)}
-                  onChange={(val) => update('numCtx', Number(val))}
-                  options={[
-                    { value: '4096', label: '4,096 tokens' },
-                    { value: '8192', label: '8,192 tokens' },
-                    { value: '16384', label: '16,384 tokens' },
-                    { value: '32768', label: '32,768 tokens' },
-                    { value: '65536', label: '65,536 tokens' },
-                    { value: '131072', label: '131,072 tokens' },
-                  ]}
+                  onChange={(val) => {
+                    const nextCtx = Number(val);
+                    onChange({
+                      ...settings,
+                      numCtx: nextCtx,
+                      ...(settings.llamaCpp
+                        ? {
+                            llamaCpp: normalizeLlamaCppConfig(
+                              { ...DEFAULT_LLAMACPP_CONFIG, ...settings.llamaCpp, ctxSize: nextCtx },
+                              nextCtx
+                            ),
+                          }
+                        : {}),
+                    });
+                  }}
+                  options={(() => {
+                    const base = [4096, 8192, 16384, 32768, 65536, 131072];
+                    if (!base.includes(settings.numCtx) && settings.numCtx >= 512) {
+                      base.push(settings.numCtx);
+                      base.sort((a, b) => a - b);
+                    }
+                    return base.map((n) => ({
+                      value: String(n),
+                      label: `${n.toLocaleString()} tokens`,
+                    }));
+                  })()}
                 />
               </div>
 
@@ -3997,7 +4280,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Model Profiles & System Instructions */}
-          <section id="settings-sec-profiles" className="space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
+          <section
+            id="settings-sec-profiles"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-profiles') ? '' : 'hidden'
+            }`}
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -4310,7 +4598,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Workspace Automation */}
-          <section id="settings-sec-workspace" className="space-y-2.5 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4">
+          <section
+            id="settings-sec-workspace"
+            className={`space-y-2.5 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-workspace') ? '' : 'hidden'
+            }`}
+          >
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-xs text-zinc-700 dark:text-zinc-300">
                 Auto-apply generated files into workspace tree

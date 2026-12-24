@@ -525,6 +525,8 @@ export interface HarnessPromptOptions {
   routinesToolEnabled?: boolean;
   workspaceReadOnly?: boolean;
   workspaceAccessDisabled?: boolean;
+  /** When false (Lean Everyday Mode), hides workspace file & shell tools while keeping artifacts and everyday tools. Defaults to true. */
+  workspaceToolsEnabled?: boolean;
   findFilesToolEnabled?: boolean;
   runCommandEnabled?: boolean;
   pythonToolEnabled?: boolean;
@@ -640,6 +642,7 @@ export function buildHarnessSystemPrompt(
     routinesToolEnabled = true,
     workspaceReadOnly = false,
     workspaceAccessDisabled = false,
+    workspaceToolsEnabled = true,
     findFilesToolEnabled = false,
     runCommandEnabled = true,
     pythonToolEnabled = true,
@@ -658,7 +661,9 @@ export function buildHarnessSystemPrompt(
   } = options;
 
   const effectiveReadImageTool = readImageToolEnabled ?? visionSupported;
-  const canWriteWorkspace = !workspaceAccessDisabled && !workspaceReadOnly;
+  const effectiveWorkspaceTools = !workspaceAccessDisabled && workspaceToolsEnabled;
+  const canWriteArtifacts = !workspaceAccessDisabled && !workspaceReadOnly;
+  const canWriteWorkspace = effectiveWorkspaceTools && !workspaceReadOnly;
 
   const profileBlock =
     profileInstructions && profileInstructions.trim()
@@ -676,6 +681,8 @@ export function buildHarnessSystemPrompt(
 
   const workspaceReadToolNames = workspaceAccessDisabled
     ? []
+    : !effectiveWorkspaceTools
+    ? ['read_artifact']
     : [
         'list_files',
         ...(findFilesToolEnabled ? ['find_files'] : []),
@@ -688,6 +695,8 @@ export function buildHarnessSystemPrompt(
   const workspaceWriteToolNames =
     workspaceAccessDisabled || workspaceReadOnly
       ? []
+      : !effectiveWorkspaceTools
+      ? ['write_artifact', 'patch_artifact']
       : [
           'write_file',
           'write_artifact',
@@ -717,7 +726,7 @@ export function buildHarnessSystemPrompt(
     ...mcpToolNames,
   ];
 
-  const searchGuidance = activeEmbeddingModel && !workspaceAccessDisabled
+  const searchGuidance = activeEmbeddingModel && effectiveWorkspaceTools
     ? `\n\nSemantic search is enabled (embedding model: ${activeEmbeddingModel}). Relevant snippets appear in <workspace_rag_context>. Treat those snippets as your search results.${
         agentMode
           ? ' You can also call the semantic_search tool for another query.'
@@ -734,7 +743,11 @@ export function buildHarnessSystemPrompt(
     : '';
 
   const preferToolsList = [
-    ...(canWriteWorkspace ? ['write_artifact', 'write_file', 'patch_file', 'patch_artifact'] : []),
+    ...(canWriteWorkspace
+      ? ['write_artifact', 'write_file', 'patch_file', 'patch_artifact']
+      : canWriteArtifacts
+      ? ['write_artifact', 'patch_artifact']
+      : []),
     ...(memoryEnabled ? ['memory_write'] : []),
   ];
 
@@ -745,12 +758,16 @@ export function buildHarnessSystemPrompt(
             ? `\n- Prefer tool calls (${preferToolsList.join(', ')}) over inline <foundry_*> tags.`
             : ''
         }
-- Fetch live context first—date/time, workspace files, and artifacts are not pre-injected; call get_current_time, ${
-          !workspaceAccessDisabled
-            ? `${findFilesToolEnabled ? 'list_files/find_files' : 'list_files'}, read_artifact`
-            : 'tools'
-        } before assuming.${
-          !workspaceAccessDisabled
+- ${
+          effectiveWorkspaceTools
+            ? `Fetch live context first—date/time, workspace files, and artifacts are not pre-injected; call get_current_time, ${
+                findFilesToolEnabled ? 'list_files/find_files' : 'list_files'
+              }, read_artifact before assuming.`
+            : !workspaceAccessDisabled
+            ? 'Fetch live context first—call get_current_time or read_artifact before assuming.'
+            : 'Fetch live context first—date/time, workspace files, and artifacts are not pre-injected; call get_current_time, tools before assuming.'
+        }${
+          effectiveWorkspaceTools
             ? `\n- Inspect via search_code, read_file${activeEmbeddingModel ? ', semantic_search' : ''}, code_intel (repo_map/diagnostics/definition/references), and read_artifact.`
             : ''
         }${
@@ -764,13 +781,15 @@ export function buildHarnessSystemPrompt(
                   ? ' Finish edits before wrapping up so Auto-Verify runs.'
                   : ''
               }`
+            : canWriteArtifacts
+            ? '\n- ALWAYS call write_artifact for interactive visuals, reports, or PDFs; prefer patch_artifact over full rewrites.'
             : !workspaceAccessDisabled && workspaceReadOnly
             ? '\n- Workspace is READ-ONLY: do not write, patch, or delete files, or run commands.'
             : ''
         }
-- Use attach_file for downloadable chat files${
+- Use attach_file for downloadable files${
           pythonToolEnabled
-            ? `; for equations, calculus, stats, or multi-step math, call run_python FIRST (auto-runs) before computing by hand—plt.show/savefig or .svg renders inline${
+            ? `; call run_python for math, data, or charts (plt.show/savefig/.svg inline)${
                 Array.isArray(pythonPackages)
                   ? pythonPackages.length > 0
                     ? ` (stdlib; libs: ${pythonPackages.join(', ')})`

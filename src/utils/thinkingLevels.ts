@@ -7,6 +7,8 @@ export interface ThinkingLevelMeta {
   value: ThinkingEffort;
   label: string;
   shortLabel: string;
+  /** Concise everyday framing shown inside multi-level effort menus (never shown for toggle-only models). */
+  everydayHint: string;
   description: string;
   /** Visual depth bars (0–4) used for clean minimal indicator icons. */
   depth: 0 | 1 | 2 | 3 | 4;
@@ -17,6 +19,7 @@ export const THINKING_LEVEL_META: Record<ThinkingEffort, ThinkingLevelMeta> = {
     value: 'off',
     label: 'Off',
     shortLabel: 'Off',
+    everydayHint: 'Instant',
     description: 'Direct response without extended thinking',
     depth: 0,
   },
@@ -24,6 +27,7 @@ export const THINKING_LEVEL_META: Record<ThinkingEffort, ThinkingLevelMeta> = {
     value: 'minimal',
     label: 'Minimal',
     shortLabel: 'Min',
+    everydayHint: 'Fastest',
     description: 'Fastest replies with brief sanity checks',
     depth: 1,
   },
@@ -31,21 +35,24 @@ export const THINKING_LEVEL_META: Record<ThinkingEffort, ThinkingLevelMeta> = {
     value: 'low',
     label: 'Low',
     shortLabel: 'Low',
-    description: 'Quick, lightweight reasoning steps',
+    everydayHint: 'Fast',
+    description: 'Quick everyday reasoning for straightforward tasks',
     depth: 2,
   },
   medium: {
     value: 'medium',
     label: 'Medium',
     shortLabel: 'Med',
-    description: 'Balanced reasoning depth and speed',
+    everydayHint: 'Balanced',
+    description: 'Balanced speed and reasoning depth for daily use',
     depth: 3,
   },
   high: {
     value: 'high',
     label: 'High',
     shortLabel: 'High',
-    description: 'Deep multi-step reasoning for hard tasks',
+    everydayHint: 'Deep',
+    description: 'Deep multi-step reasoning for hard problems',
     depth: 4,
   },
 };

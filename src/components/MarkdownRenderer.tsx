@@ -1,13 +1,43 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Code2, Copy, Download, Eye, ListOrdered, WrapText } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Eye,
+  ListOrdered,
+  Loader2,
+  Play,
+  WrapText,
+  X,
+} from 'lucide-react';
 import { getRenderableKindFromLanguage, looksLikeCompleteSvg } from '../utils/renderableTypes';
 import { getCodeBlockFilename } from '../utils/codeBlockUtils';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
+import { AssistantAttachmentList } from './AssistantAttachmentList';
 import {
   tableToCsv,
   tryParseMarkdownTable,
   type TableAlignment,
 } from '../utils/markdownTables';
+import {
+  detectNumericTableColumns,
+  nextTableSortState,
+  sortMarkdownTableRows,
+  stripInlineMarkdownForSort,
+  type TableSortState,
+} from '../utils/markdownTableHelpers';
+import { runPythonCode, type PythonRunResponse } from '../utils/workspaceApi';
+import {
+  createModelBinaryAttachment,
+  createModelTextAttachment,
+  sanitizeAttachmentFilename,
+} from '../utils/chatAttachments';
+import type { UploadedAttachment } from '../types/harness';
 import {
   parseMarkdownMath,
   renderMarkdownMathToHtml,
@@ -48,6 +78,8 @@ interface MarkdownRendererProps {
   theme?: 'dark' | 'light';
   sources?: readonly MessageSource[];
   compact?: boolean;
+  onRunPythonCode?: (code: string) => Promise<PythonRunResponse>;
+  onPreviewImage?: (image: { src: string; name: string }) => void;
 }
 
 function MarkdownMath({
@@ -424,27 +456,55 @@ function renderSyntaxTokens(tokens: readonly SyntaxToken[]): React.ReactNode {
   });
 }
 
+function isPythonFenceLanguage(language: string): boolean {
+  const norm = language.trim().toLowerCase();
+  return norm === 'python' || norm === 'py' || norm === 'python3';
+}
+
+interface InlinePythonRunState {
+  status: 'running' | 'done';
+  response?: PythonRunResponse;
+  attachments: UploadedAttachment[];
+}
+
 function CodeFenceBlock({
   language,
   code,
   theme,
+  onRunPythonCode,
+  onPreviewImage,
 }: {
   language: string;
   code: string;
   theme: 'dark' | 'light';
+  onRunPythonCode?: (code: string) => Promise<PythonRunResponse>;
+  onPreviewImage?: (image: { src: string; name: string }) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
+  const [pythonRun, setPythonRun] = useState<InlinePythonRunState | null>(null);
+  const normalizedLang = language.trim().toLowerCase();
+  const canSniffStandaloneSvg =
+    normalizedLang === '' ||
+    normalizedLang === 'text' ||
+    normalizedLang === 'plaintext' ||
+    normalizedLang === 'xml' ||
+    normalizedLang === 'code';
   const detectedKind =
     getRenderableKindFromLanguage(language) ||
-    (looksLikeCompleteSvg(code) ? 'svg' : null);
+    (canSniffStandaloneSvg &&
+    /^(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>]/i.test(code.trim()) &&
+    looksLikeCompleteSvg(code)
+      ? 'svg'
+      : null);
   const autoPreviewable =
     detectedKind === 'svg' || detectedKind === 'mermaid' || detectedKind === 'csv';
   const [mode, setMode] = useState<'preview' | 'code'>(autoPreviewable ? 'preview' : 'code');
   const isShowingCode = !(mode === 'preview' && detectedKind && detectedKind !== 'markdown');
   const downloadFilename = getCodeBlockFilename(language || detectedKind || undefined);
+  const canRunPython = isPythonFenceLanguage(language) && code.trim().length > 0;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code).catch(() => {});
@@ -464,6 +524,48 @@ function CodeFenceBlock({
     URL.revokeObjectURL(url);
     setDownloaded(true);
     setTimeout(() => setDownloaded(false), 1600);
+  };
+
+  const handleRunPython = async () => {
+    if (!canRunPython || pythonRun?.status === 'running') return;
+    setPythonRun({ status: 'running', attachments: [] });
+    try {
+      const executor = onRunPythonCode ?? ((src: string) => runPythonCode(src, { timeoutSec: 15 }));
+      const response = await executor(code);
+      const attachments: UploadedAttachment[] = [];
+      if (Array.isArray(response.files)) {
+        for (const outFile of response.files) {
+          const safeName = sanitizeAttachmentFilename(outFile.name);
+          const attachment =
+            outFile.kind === 'image' && outFile.base64
+              ? createModelBinaryAttachment({
+                  name: safeName,
+                  base64: outFile.base64,
+                  mimeType: outFile.mimeType,
+                  size: outFile.size,
+                })
+              : createModelTextAttachment({
+                  name: safeName,
+                  content: outFile.textContent || '',
+                  mimeType: outFile.mimeType,
+                });
+          attachments.push(attachment);
+        }
+      }
+      setPythonRun({ status: 'done', response, attachments });
+    } catch (err) {
+      setPythonRun({
+        status: 'done',
+        attachments: [],
+        response: {
+          ok: false,
+          exitCode: 1,
+          stdout: '',
+          stderr: err instanceof Error ? err.message : 'Python execution failed.',
+          files: [],
+        },
+      });
+    }
   };
 
   const highlightedLines = useMemo(
@@ -511,6 +613,27 @@ function CodeFenceBlock({
           )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {canRunPython && (
+            <>
+              <button
+                type="button"
+                data-testid="codeblock-run-python-btn"
+                disabled={pythonRun?.status === 'running'}
+                onClick={() => void handleRunPython()}
+                aria-label="Run in Python"
+                title="Execute this Python snippet in Foundry's sandbox"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {pythonRun?.status === 'running' ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current shrink-0" />
+                )}
+                <span>{pythonRun?.status === 'running' ? 'Running…' : 'Run in Python'}</span>
+              </button>
+              <span className="h-3.5 w-px bg-zinc-200 dark:bg-white/[0.08] mx-0.5" aria-hidden="true" />
+            </>
+          )}
           {isShowingCode && (
             <>
               <button
@@ -563,7 +686,7 @@ function CodeFenceBlock({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0"
           >
             {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
             {copied ? 'Copied' : 'Copy'}
@@ -628,6 +751,111 @@ function CodeFenceBlock({
           </code>
         </pre>
       )}
+
+      {pythonRun && (
+        <div
+          data-testid="codeblock-python-result"
+          className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#101014]"
+        >
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200/60 dark:border-white/[0.05] text-[11.5px]">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-zinc-600 dark:text-zinc-300">
+              {pythonRun.status === 'running' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 text-blue-500 animate-spin shrink-0" />
+                  <span className="font-medium">Running in Python sandbox…</span>
+                </>
+              ) : pythonRun.response?.ok && pythonRun.response.exitCode === 0 ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span className="font-medium text-zinc-800 dark:text-zinc-100">Python output</span>
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                  <span className="font-medium text-red-600 dark:text-red-400">
+                    Python exited with code {pythonRun.response?.exitCode ?? 1}
+                  </span>
+                </>
+              )}
+              {pythonRun.response?.durationMs !== undefined && (
+                <>
+                  <span aria-hidden="true" className="text-zinc-400">·</span>
+                  <span className="font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                    {pythonRun.response.durationMs}ms
+                  </span>
+                </>
+              )}
+              {pythonRun.response?.stagedFiles && pythonRun.response.stagedFiles.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-zinc-400">·</span>
+                  <span className="font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                    files: {pythonRun.response.stagedFiles.join(', ')}
+                  </span>
+                </>
+              )}
+            </div>
+            {pythonRun.status === 'done' && (
+              <button
+                type="button"
+                data-testid="codeblock-python-dismiss-btn"
+                onClick={() => setPythonRun(null)}
+                aria-label="Dismiss Python output"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0 cursor-pointer transition-colors"
+              >
+                <X className="w-3 h-3" />
+                <span>Dismiss</span>
+              </button>
+            )}
+          </div>
+
+          {pythonRun.status === 'done' && pythonRun.response && (
+            <div className="p-3.5 space-y-3">
+              {pythonRun.response.stdout.trim() && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    Output
+                  </div>
+                  <pre
+                    data-testid="codeblock-python-stdout"
+                    className="rounded-xl border border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50 dark:bg-[#16161B] px-3 py-2.5 text-[12px] leading-relaxed font-mono text-zinc-800 dark:text-zinc-200 overflow-auto max-h-60 whitespace-pre-wrap break-words"
+                  >
+                    {pythonRun.response.stdout.trimEnd()}
+                  </pre>
+                </div>
+              )}
+
+              {pythonRun.response.stderr.trim() && (
+                <div className="space-y-1">
+                  <div className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                    Errors
+                  </div>
+                  <pre
+                    data-testid="codeblock-python-stderr"
+                    className="rounded-xl border border-red-500/25 bg-red-500/[0.05] px-3 py-2.5 text-[12px] leading-relaxed font-mono text-red-700 dark:text-red-300 overflow-auto max-h-60 whitespace-pre-wrap break-words"
+                  >
+                    {pythonRun.response.stderr.trimEnd()}
+                  </pre>
+                </div>
+              )}
+
+              {pythonRun.attachments.length > 0 && (
+                <AssistantAttachmentList
+                  attachments={pythonRun.attachments}
+                  onPreviewImage={onPreviewImage}
+                />
+              )}
+
+              {!pythonRun.response.stdout.trim() &&
+                !pythonRun.response.stderr.trim() &&
+                pythonRun.attachments.length === 0 && (
+                  <div className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Completed with no output.
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -651,7 +879,19 @@ function MarkdownTable({
   inlineCtx?: InlineRenderContext;
 }) {
   const [copied, setCopied] = useState(false);
-  const csv = tableToCsv(headers, rows);
+  const [sortState, setSortState] = useState<TableSortState | null>(null);
+  const activeSortState =
+    sortState && sortState.columnIndex < headers.length ? sortState : null;
+  const numericColumns = useMemo(
+    () => detectNumericTableColumns(rows, headers.length),
+    [rows, headers.length]
+  );
+  const displayRows = useMemo(
+    () => sortMarkdownTableRows(rows, activeSortState),
+    [rows, activeSortState]
+  );
+  const csv = useMemo(() => tableToCsv(headers, displayRows), [headers, displayRows]);
+  const canSort = rows.length > 1;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(csv).catch(() => {});
@@ -671,56 +911,140 @@ function MarkdownTable({
     URL.revokeObjectURL(url);
   };
 
+  const resolveAlignment = (index: number): TableAlignment => {
+    const explicit = alignments[index];
+    if (explicit && explicit !== 'left') return explicit;
+    return numericColumns[index] ? 'right' : 'left';
+  };
+
   return (
-    <div className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden">
-      <div className="flex items-center justify-end gap-0.5 px-2.5 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-50 dark:bg-[#1A1A20]">
-        <button
-          type="button"
-          onClick={handleCopy}
-          aria-label="Copy CSV"
-          title={copied ? 'Copied' : 'Copy CSV'}
-          className="inline-flex items-center justify-center p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
-        >
-          {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-        </button>
-        <button
-          type="button"
-          onClick={handleDownload}
-          aria-label="Download CSV"
-          title="Download CSV"
-          className="inline-flex items-center justify-center p-1 rounded text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
-        >
-          <Download className="w-3 h-3" />
-        </button>
+    <div
+      data-testid="markdown-table-card"
+      className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden"
+    >
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-50 dark:bg-[#1A1A20]">
+        <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+          <span className="shrink-0">
+            {rows.length} {rows.length === 1 ? 'row' : 'rows'}
+          </span>
+          {activeSortState && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">
+                Sorted by {stripInlineMarkdownForSort(headers[activeSortState.columnIndex] || '')} (
+                {activeSortState.direction === 'asc' ? 'asc' : 'desc'})
+              </span>
+              <button
+                type="button"
+                onClick={() => setSortState(null)}
+                className="text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
+              >
+                Reset
+              </button>
+            </>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label="Copy CSV"
+            title={copied ? 'Copied CSV' : 'Copy CSV'}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="markdown-table-csv-btn"
+            onClick={handleDownload}
+            aria-label="Download CSV"
+            title="Download CSV"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-zinc-600 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+          >
+            <Download className="w-3 h-3" />
+            <span>CSV</span>
+          </button>
+        </div>
       </div>
       <div className="overflow-x-auto">
         <table className="min-w-full border-collapse text-[13.5px] leading-relaxed text-zinc-700 dark:text-zinc-300">
           <thead>
             <tr className="border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-[#1A1A20]">
-              {headers.map((cell, i) => (
-                <th
-                  key={i}
-                  className={`px-3.5 py-2.5 font-semibold whitespace-nowrap text-zinc-900 dark:text-zinc-100 ${ALIGN_CLASS[alignments[i] || 'left']}`}
-                >
-                  {renderInline(cell, 0, `th-${i}`, { ...inlineCtx, allowBareCitations: false })}
-                </th>
-              ))}
+              {headers.map((cell, i) => {
+                const colAlign = resolveAlignment(i);
+                const isSorted = activeSortState?.columnIndex === i;
+                const ariaSort = isSorted
+                  ? activeSortState.direction === 'asc'
+                    ? 'ascending'
+                    : 'descending'
+                  : 'none';
+                const headerLabel = stripInlineMarkdownForSort(cell) || `Column ${i + 1}`;
+                return (
+                  <th
+                    key={i}
+                    aria-sort={canSort ? ariaSort : undefined}
+                    className={`px-3.5 py-2 font-semibold whitespace-nowrap text-zinc-900 dark:text-zinc-100 ${ALIGN_CLASS[colAlign]}`}
+                  >
+                    {canSort ? (
+                      <button
+                        type="button"
+                        data-testid={`markdown-table-sort-${i}`}
+                        onClick={() => setSortState((prev) => nextTableSortState(prev, i))}
+                        aria-label={`Sort by ${headerLabel}`}
+                        className={`group/sort inline-flex items-center gap-1.5 hover:text-zinc-950 dark:hover:text-white cursor-pointer transition-colors ${
+                          colAlign === 'right'
+                            ? 'flex-row-reverse'
+                            : colAlign === 'center'
+                            ? 'justify-center'
+                            : ''
+                        }`}
+                      >
+                        <span>
+                          {renderInline(cell, 0, `th-${i}`, {
+                            ...inlineCtx,
+                            allowBareCitations: false,
+                          })}
+                        </span>
+                        {isSorted ? (
+                          activeSortState.direction === 'asc' ? (
+                            <ArrowUp className="w-3 h-3 text-blue-500 shrink-0" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3 text-blue-500 shrink-0" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 text-zinc-400/70 opacity-60 group-hover/sort:opacity-100 shrink-0 transition-opacity" />
+                        )}
+                      </button>
+                    ) : (
+                      renderInline(cell, 0, `th-${i}`, { ...inlineCtx, allowBareCitations: false })
+                    )}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
-            {rows.map((row, r) => (
+            {displayRows.map((row, r) => (
               <tr
                 key={r}
-                className="border-b border-zinc-200/70 last:border-b-0 dark:border-white/[0.05]"
+                className="border-b border-zinc-200/70 last:border-b-0 dark:border-white/[0.05] hover:bg-zinc-50/70 dark:hover:bg-white/[0.02] transition-colors"
               >
-                {row.map((cell, c) => (
-                  <td
-                    key={c}
-                    className={`px-3.5 py-2 whitespace-nowrap ${ALIGN_CLASS[alignments[c] || 'left']}`}
-                  >
-                    {renderInline(cell, 0, `td-${r}-${c}`, inlineCtx)}
-                  </td>
-                ))}
+                {row.map((cell, c) => {
+                  const colAlign = resolveAlignment(c);
+                  const isNum = numericColumns[c];
+                  return (
+                    <td
+                      key={c}
+                      className={`px-3.5 py-2 whitespace-nowrap ${ALIGN_CLASS[colAlign]} ${
+                        isNum ? 'font-mono tabular-nums' : ''
+                      }`}
+                    >
+                      {renderInline(cell, 0, `td-${r}-${c}`, inlineCtx)}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -735,6 +1059,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
   theme = 'dark',
   sources,
   compact = false,
+  onRunPythonCode,
+  onPreviewImage,
 }) => {
   const resolvedSources = useMemo(
     () => extractIndexedSources(text, sources),
@@ -793,6 +1119,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
               language={block.lang || 'code'}
               code={block.content}
               theme={theme}
+              onRunPythonCode={onRunPythonCode}
+              onPreviewImage={onPreviewImage}
             />
           );
         }

@@ -61,6 +61,8 @@ interface WorkspaceExplorerProps {
   indexError?: string | null;
   onReindexWorkspace?: () => Promise<WorkspaceVectorIndex | null> | void;
   onSemanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
+  workspaceToolsEnabled?: boolean;
+  onEnableWorkspaceTools?: () => void;
 }
 
 export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
@@ -87,6 +89,8 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
   indexError = null,
   onReindexWorkspace,
   onSemanticSearch,
+  workspaceToolsEnabled = true,
+  onEnableWorkspaceTools,
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({ src: true });
   const [creatingFile, setCreatingFile] = useState(false);
@@ -577,8 +581,25 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
           )}
 
           {tree.length === 0 ? (
-            <div className="p-4 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-              No files in workspace yet. Ask the model to create files, upload code, or link a local project folder.
+            <div className="p-4 space-y-3 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              <p>
+                No files in workspace yet. Upload code, link a local project folder, or create a file to start coding.
+              </p>
+              {!workspaceToolsEnabled && onEnableWorkspaceTools && (
+                <div className="pt-1 space-y-2 border-t border-zinc-200/70 dark:border-white/[0.06]">
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Lean Everyday Mode is active for this chat to keep prompts fast.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="enable-workspace-tools-btn"
+                    onClick={onEnableWorkspaceTools}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Enable Workspace Tools
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="py-1.5">{tree.map((node) => renderNode(node, 0))}</div>

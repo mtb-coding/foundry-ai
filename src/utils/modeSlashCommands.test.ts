@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MODE_SLASH_COMMANDS,
+  WORKSPACE_TIER_SLASH_COMMANDS,
   matchModeSlashCommands,
+  matchWorkspaceTierSlashCommands,
   parseLeadingModeSlashCommand,
+  parseLeadingWorkspaceTierSlashCommand,
   rankSlashSuggestions,
   resolveActiveExecutionMode,
   stripTrailingSlashToken,
@@ -105,7 +108,7 @@ test('rankSlashSuggestions caps output strictly to top 3 results and ranks modes
   assert.equal(empty.totalMatches, 7);
   assert.equal(empty.remainingCount, 4);
   assert.deepEqual(
-    empty.items.map((i) => (i.kind === 'mode' ? i.command.command : i.skill.slug)),
+    empty.items.map((i) => (i.kind === 'skill' ? i.skill.slug : i.command.command)),
     ['agent', 'plan', 'research']
   );
 
@@ -139,5 +142,72 @@ test('rankSlashSuggestions caps output strictly to top 3 results and ranks modes
   // Disabled skills are excluded
   const disabledMatches = rankSlashSuggestions('disabled', MODE_SLASH_COMMANDS, sampleSkills, 3);
   assert.equal(disabledMatches.items.length, 0);
+});
+
+test('workspace tier slash commands match /everyday, /developer, and their aliases', () => {
+  assert.deepEqual(
+    matchWorkspaceTierSlashCommands('').map((c) => c.command),
+    ['everyday', 'developer']
+  );
+  assert.deepEqual(
+    matchWorkspaceTierSlashCommands('dev').map((c) => c.command),
+    ['developer']
+  );
+  assert.deepEqual(
+    matchWorkspaceTierSlashCommands('work').map((c) => c.command),
+    ['developer']
+  );
+  assert.deepEqual(
+    matchWorkspaceTierSlashCommands('lean').map((c) => c.command),
+    ['everyday']
+  );
+
+  assert.deepEqual(parseLeadingWorkspaceTierSlashCommand('/everyday'), {
+    tier: 'everyday',
+    command: 'everyday',
+    remainder: '',
+  });
+  assert.deepEqual(parseLeadingWorkspaceTierSlashCommand('/lean Plot sin(x)'), {
+    tier: 'everyday',
+    command: 'lean',
+    remainder: 'Plot sin(x)',
+  });
+  assert.deepEqual(parseLeadingWorkspaceTierSlashCommand('  /dev   Fix the failing test  '), {
+    tier: 'developer',
+    command: 'dev',
+    remainder: 'Fix the failing test',
+  });
+  assert.deepEqual(parseLeadingWorkspaceTierSlashCommand('/workspace'), {
+    tier: 'developer',
+    command: 'workspace',
+    remainder: '',
+  });
+  assert.equal(parseLeadingWorkspaceTierSlashCommand('/plan Check files'), null);
+  assert.equal(parseLeadingWorkspaceTierSlashCommand('/unknown-skill hi'), null);
+});
+
+test('rankSlashSuggestions surfaces /everyday and /developer alongside modes and skills', () => {
+  const sampleSkills = [
+    { id: '1', slug: 'frontend-craft', name: 'Frontend UI Craft', description: 'React & Tailwind polish', enabled: true },
+  ];
+
+  const all = rankSlashSuggestions('', MODE_SLASH_COMMANDS, sampleSkills, 6, WORKSPACE_TIER_SLASH_COMMANDS);
+  assert.deepEqual(
+    all.items.map((i) => (i.kind === 'skill' ? i.skill.slug : i.command.command)),
+    ['agent', 'plan', 'research', 'chat', 'everyday', 'developer']
+  );
+  assert.equal(all.remainingCount, 1);
+
+  const devMatches = rankSlashSuggestions('dev', MODE_SLASH_COMMANDS, sampleSkills, 6, WORKSPACE_TIER_SLASH_COMMANDS);
+  assert.equal(devMatches.items[0]?.kind, 'tier');
+  if (devMatches.items[0]?.kind === 'tier') {
+    assert.equal(devMatches.items[0].command.command, 'developer');
+  }
+
+  const evMatches = rankSlashSuggestions('ev', MODE_SLASH_COMMANDS, sampleSkills, 6, WORKSPACE_TIER_SLASH_COMMANDS);
+  assert.equal(evMatches.items[0]?.kind, 'tier');
+  if (evMatches.items[0]?.kind === 'tier') {
+    assert.equal(evMatches.items[0].command.command, 'everyday');
+  }
 });
 

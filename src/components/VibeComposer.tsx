@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Code2,
   Command,
   Compass,
   CornerDownRight,
@@ -59,11 +60,14 @@ import {
 } from '../utils/thinkingLevels';
 import {
   MODE_SLASH_COMMANDS,
+  WORKSPACE_TIER_SLASH_COMMANDS,
   rankSlashSuggestions,
   resolveActiveExecutionMode,
   stripTrailingSlashToken,
   type ExecutionMode,
   type ModeSlashCommand,
+  type WorkspaceTierSlashCommand,
+  type WorkspaceToolTier,
 } from '../utils/modeSlashCommands';
 import { resolveVoiceSettings, transcribeWithLocalStt } from '../utils/localVoice';
 import { resolveBrowserSttLang } from '../utils/voiceActivity';
@@ -138,6 +142,8 @@ interface VibeComposerProps {
   deepResearchMode?: boolean;
   onToggleDeepResearchMode?: () => void;
   onSelectMode?: (mode: ExecutionMode) => void;
+  workspaceToolsEnabled?: boolean;
+  onSelectWorkspaceTier?: (tier: WorkspaceToolTier) => void;
   contextBudget?: ContextBudgetSnapshot | null;
   thinkingSupported: boolean;
   thinkingCapability?: ModelThinkingCapability;
@@ -215,6 +221,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   deepResearchMode = false,
   onToggleDeepResearchMode,
   onSelectMode,
+  workspaceToolsEnabled,
+  onSelectWorkspaceTier,
   contextBudget = null,
   thinkingSupported,
   thinkingCapability,
@@ -261,7 +269,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const [urlDraft, setUrlDraft] = useState('');
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [toolsProfilesExpanded, setToolsProfilesExpanded] = useState(false);
+  const [toolsBudgetExpanded, setToolsBudgetExpanded] = useState(false);
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
   const [budgetMenuOpen, setBudgetMenuOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
@@ -272,7 +282,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const thinkingMenuRef = useRef<HTMLDivElement | null>(null);
   const budgetMenuRef = useRef<HTMLDivElement | null>(null);
   const modeStripRef = useRef<HTMLDivElement | null>(null);
@@ -667,14 +677,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   );
 
   useEffect(() => {
-    if (!profileMenuOpen) return;
+    if (!toolsMenuOpen) return;
     const handlePointerDown = (e: MouseEvent) => {
-      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
-        setProfileMenuOpen(false);
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setProfileMenuOpen(false);
+      if (e.key === 'Escape') setToolsMenuOpen(false);
     };
     document.addEventListener('mousedown', handlePointerDown);
     document.addEventListener('keydown', handleKey);
@@ -682,7 +692,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [profileMenuOpen]);
+  }, [toolsMenuOpen]);
 
   useEffect(() => {
     if (!thinkingMenuOpen) return;
@@ -801,12 +811,17 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     [onTogglePlanMode, onToggleDeepResearchMode, onSelectMode]
   );
 
+  const availableTierCommands = useMemo(
+    () => (onSelectWorkspaceTier ? WORKSPACE_TIER_SLASH_COMMANDS : []),
+    [onSelectWorkspaceTier]
+  );
+
   const rankedSlash = useMemo(() => {
     if (rawSlashQuery === null || slashDismissedFor === prompt) {
       return { items: [], totalMatches: 0, remainingCount: 0 };
     }
-    return rankSlashSuggestions(rawSlashQuery, availableSlashModes, skills, 3);
-  }, [rawSlashQuery, slashDismissedFor, prompt, availableSlashModes, skills]);
+    return rankSlashSuggestions(rawSlashQuery, availableSlashModes, skills, 6, availableTierCommands);
+  }, [rawSlashQuery, slashDismissedFor, prompt, availableSlashModes, skills, availableTierCommands]);
 
   const slashMenuOpen =
     rankedSlash.items.length > 0 &&
@@ -886,6 +901,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     textareaRef.current?.focus();
   };
 
+  const handleSelectSlashTier = (cmd: WorkspaceTierSlashCommand) => {
+    onSelectWorkspaceTier?.(cmd.tier);
+    const cleaned = stripTrailingSlashToken(prompt);
+    onPromptChange(cleaned);
+    setSlashDismissedFor(null);
+    textareaRef.current?.focus();
+  };
+
   const handleSelectSlashSkill = (skill: SkillEntry) => {
     const replaced = prompt.replace(/(?:^|\s)\/[a-z0-9-]*$/i, (m) =>
       m.startsWith(' ') ? ` /${skill.slug} ` : `/${skill.slug} `
@@ -944,6 +967,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         const selected = rankedSlash.items[clamped];
         if (selected?.kind === 'mode') {
           handleSelectSlashMode(selected.command);
+        } else if (selected?.kind === 'tier') {
+          handleSelectSlashTier(selected.command);
         } else if (selected?.kind === 'skill') {
           handleSelectSlashSkill(selected.skill);
         }
@@ -1334,6 +1359,74 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   );
                 }
 
+                if (item.kind === 'tier') {
+                  const cmd = item.command;
+                  const isCurrent =
+                    typeof workspaceToolsEnabled === 'boolean' &&
+                    (cmd.tier === 'developer' ? workspaceToolsEnabled : !workspaceToolsEnabled);
+                  const iconWellClass =
+                    cmd.tier === 'everyday'
+                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                      : 'bg-violet-500/12 text-violet-600 dark:text-violet-400';
+                  const iconEl =
+                    cmd.tier === 'everyday' ? (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    ) : (
+                      <Code2 className="w-3.5 h-3.5" />
+                    );
+
+                  return (
+                    <button
+                      key={`tier-${cmd.tier}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      data-testid={`composer-slash-tier-${cmd.command}`}
+                      onMouseEnter={() => setSlashActiveIndex(idx)}
+                      onClick={() => handleSelectSlashTier(cmd)}
+                      className={`w-full px-2 py-1.5 rounded-xl text-left transition-colors duration-150 flex items-center gap-2.5 cursor-pointer ${
+                        isHighlighted
+                          ? 'bg-zinc-100 dark:bg-white/[0.08]'
+                          : 'hover:bg-zinc-100/70 dark:hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-flex items-center justify-center w-7 h-7 rounded-lg shrink-0 ${iconWellClass}`}
+                      >
+                        {iconEl}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">
+                            /{cmd.command}
+                          </span>
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
+                            {cmd.label}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+                          {cmd.description}
+                        </div>
+                      </div>
+                      <div className="shrink-0 pl-1 flex items-center">
+                        {isCurrent ? (
+                          <Check
+                            className={`w-3.5 h-3.5 ${
+                              cmd.tier === 'everyday'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-violet-600 dark:text-violet-400'
+                            }`}
+                          />
+                        ) : isHighlighted ? (
+                          <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                            ↵
+                          </span>
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                }
+
                 const skill = item.skill;
                 return (
                   <button
@@ -1675,12 +1768,22 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           }}
         />
 
-        {/* Row 1: Immediately accessible 3-mode strip (Agent, Plan, Research) + Auto-Verify & session context */}
+        {/* Streamlined Single-Row Everyday Composer Bar */}
         <div
-          data-testid="composer-mode-row"
-          className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2 min-w-0"
+          data-testid="composer-bottom-row"
+          className="flex items-center justify-between gap-1.5 px-3 pt-1.5 pb-2.5 border-t border-zinc-200/60 dark:border-white/[0.05] min-w-0"
         >
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Upload files"
+              title="Attach files (CSV, JSON, images, PDFs, Word, or code)"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+
             <div
               ref={modeStripRef}
               role="group"
@@ -1725,7 +1828,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     title={
                       isAgentActive
                         ? 'Agent Mode active — click to switch to Direct Chat'
-                        : 'Agent Mode: autonomous tools, commands & workspace edits'
+                        : 'Agent Mode: autonomous tools, Python & web search'
                     }
                     onClick={() => {
                       if (isAgentActive) {
@@ -1738,14 +1841,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                         }
                       }
                     }}
-                    className={`relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                    className={`relative z-10 inline-flex items-center gap-1 px-2 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                       isAgentActive
                         ? 'text-emerald-700 dark:text-emerald-300'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                     }`}
                   >
                     <Bot className="w-3.5 h-3.5 shrink-0" />
-                    <span>Agent</span>
+                    <span className="hidden @[480px]:inline">Agent</span>
                   </button>
                 );
               })()}
@@ -1764,14 +1867,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                       : 'Plan Mode: read-only exploration & editable plan for approval'
                   }
                   onClick={onTogglePlanMode}
-                  className={`relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                  className={`relative z-10 inline-flex items-center gap-1 px-2 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                     planMode
                       ? 'text-indigo-700 dark:text-indigo-300'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                   }`}
                 >
                   <ClipboardList className="w-3.5 h-3.5 shrink-0" />
-                  <span>Plan</span>
+                  <span className="hidden @[480px]:inline">Plan</span>
                 </button>
               )}
 
@@ -1789,374 +1892,356 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                       : 'Deep Research: multi-source search & cited synthesis report'
                   }
                   onClick={onToggleDeepResearchMode}
-                  className={`relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap cursor-pointer ${
+                  className={`relative z-10 inline-flex items-center gap-1 px-2 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                     deepResearchMode
                       ? 'text-cyan-700 dark:text-cyan-300'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                   }`}
                 >
                   <Compass className="w-3.5 h-3.5 shrink-0" />
-                  <span>Research</span>
+                  <span className="hidden @[480px]:inline">Research</span>
                 </button>
               )}
             </div>
 
-            {agentMode && !planMode && !deepResearchMode && onToggleAutoVerify && (
-              <button
-                type="button"
-                data-testid="composer-autoverify-toggle"
-                aria-pressed={autoVerifyEnabled}
-                aria-label={autoVerifyEnabled ? 'Disable Auto-Verify' : 'Enable Auto-Verify'}
-                title={
-                  autoVerifyEnabled
-                    ? `Auto-Verify ON (${autoVerifyCommand && autoVerifyCommand !== 'auto' ? autoVerifyCommand : 'auto-detect build/test'})`
-                    : 'Auto-Verify OFF — click to automatically verify edits'
-                }
-                onClick={onToggleAutoVerify}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  autoVerifyEnabled
-                    ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/16'
-                    : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden @[440px]:inline">Verify</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {profiles.length > 0 && onSelectProfile && (
-              <div ref={profileMenuRef} className="relative shrink-0">
-                <button
-                  type="button"
-                  aria-label="Model profile"
-                  aria-haspopup="listbox"
-                  aria-expanded={profileMenuOpen}
-                  data-testid="composer-profile-select"
-                  title={`Profile: ${activeProfileObj?.name || 'Profile'}`}
-                  onClick={() => setProfileMenuOpen((open) => !open)}
-                  className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[540px]:px-2 py-1 text-xs text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors max-w-[136px] cursor-pointer ${
-                    profileMenuOpen
-                      ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
-                      : 'hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Sliders className="w-3 h-3 text-zinc-400 shrink-0" />
-                  <span className="truncate hidden @[540px]:inline">
-                    {activeProfileObj?.name || 'Profile'}
-                  </span>
-                  <ChevronDown
-                    className={`hidden @[540px]:inline w-3 h-3 text-zinc-400 shrink-0 transition-transform ${
-                      profileMenuOpen ? 'rotate-180' : ''
+            {/* Consolidated Tools popover (Workspace scope, folder/URL, Auto-Verify, TTS, Profile, Skills, Budget) */}
+            {(() => {
+              const activeToolsCount =
+                (workspaceToolsEnabled ? 1 : 0) +
+                (ttsEnabled || isSpeaking ? 1 : 0) +
+                (activeProfileId && activeProfileId !== 'standard' ? 1 : 0);
+              return (
+                <div ref={toolsMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    data-testid="composer-tools-btn"
+                    aria-haspopup="dialog"
+                    aria-expanded={toolsMenuOpen}
+                    aria-label="Composer tools and options"
+                    title="Tools: workspace scope, folder/URL import, profile, auto-verify, TTS & context budget"
+                    onClick={() => {
+                      setThinkingMenuOpen(false);
+                      setBudgetMenuOpen(false);
+                      setToolsMenuOpen((v) => !v);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      toolsMenuOpen
+                        ? 'bg-zinc-200/80 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                     }`}
-                  />
-                </button>
-
-                {profileMenuOpen && (
-                  <div
-                    role="listbox"
-                    aria-label="Model profiles"
-                    data-testid="composer-profile-menu"
-                    className="absolute bottom-full right-0 mb-2 w-64 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-40"
                   >
-                    <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                      Persona / Profile
-                    </div>
-                    <div className="max-h-64 overflow-y-auto px-1.5 space-y-0.5">
-                      {profiles.map((p) => {
-                        const selected = p.id === activeProfileId;
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            onClick={() => {
-                              onSelectProfile(p.id);
-                              setProfileMenuOpen(false);
-                            }}
-                            className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 ${
-                              selected
-                                ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
-                                : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-medium leading-tight truncate">
-                                {p.name}
-                              </div>
-                              {p.description && (
-                                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5 line-clamp-2">
-                                  {p.description}
-                                </div>
-                              )}
-                            </div>
-                            {selected && (
-                              <Check className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-0.5" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+                    <Sliders className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden @[560px]:inline">Tools</span>
+                    {activeToolsCount > 0 && (
+                      <span className="hidden @[560px]:inline text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                        · {activeToolsCount}
+                      </span>
+                    )}
+                  </button>
 
-            {contextBudget ? (
-              <div ref={budgetMenuRef} className="relative hidden @[420px]:block">
-                <button
-                  type="button"
-                  data-testid="context-budget-btn"
-                  onClick={() => setBudgetMenuOpen((v) => !v)}
-                  aria-expanded={budgetMenuOpen}
-                  title="Inspect per-category context window budget"
-                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
-                    contextBudget.status === 'critical'
-                      ? 'bg-red-500/12 text-red-600 dark:text-red-400'
-                      : contextBudget.status === 'warning'
-                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
-                      : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Gauge className="w-3 h-3 shrink-0" />
-                  <span>{contextBudget.percentUsed}%</span>
-                </button>
-                {budgetMenuOpen && (
-                  <div
-                    data-testid="context-budget-popover"
-                    className="absolute bottom-full right-0 mb-2 w-72 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-3.5 z-40 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                        Context Budget
-                      </span>
-                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                        {contextBudget.totalUsed.toLocaleString()} / {contextBudget.numCtx.toLocaleString()} tok
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-white/[0.08] overflow-hidden">
-                      <div
-                        className={`h-full transition-all ${
-                          contextBudget.status === 'critical'
-                            ? 'bg-red-500'
-                            : contextBudget.status === 'warning'
-                            ? 'bg-amber-500'
-                            : 'bg-emerald-500'
-                        }`}
-                        style={{ width: `${Math.min(100, contextBudget.percentUsed)}%` }}
-                      />
-                    </div>
-                    <div className="space-y-1 text-[11px] font-mono">
-                      {[
-                        ['System Prompt', contextBudget.categories.system],
-                        ['Tool Schemas', contextBudget.categories.tools],
-                        ['Memory & Skills', contextBudget.categories.memoryAndSkills],
-                        ['Chat History', contextBudget.categories.history],
-                        ['Attachments', contextBudget.categories.attachments],
-                        ['Tool Outputs', contextBudget.categories.toolOutputs],
-                        ...(promptTokenCount > 0 ? [['Draft Input', promptTokenCount]] : []),
-                      ].map(([label, val]) => (
-                        <div key={String(label)} className="flex items-center justify-between text-zinc-600 dark:text-zinc-300">
-                          <span className="text-zinc-500 dark:text-zinc-400">{label}</span>
-                          <span className="tabular-nums">{Number(val).toLocaleString()} tok</span>
+                  {toolsMenuOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Composer tools"
+                      data-testid="composer-tools-popover"
+                      className="absolute bottom-full left-0 mb-2 w-72 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-2 z-40 space-y-1.5"
+                    >
+                      {/* Everyday vs Developer session scope */}
+                      {onSelectWorkspaceTier && (
+                        <div className="px-2 py-1.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                              Session scope
+                            </span>
+                            <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                              {workspaceToolsEnabled ? '/developer' : '/everyday'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-zinc-100 dark:bg-white/[0.05]">
+                            <button
+                              type="button"
+                              data-testid="tools-tier-everyday"
+                              aria-pressed={!workspaceToolsEnabled}
+                              onClick={() => onSelectWorkspaceTier('everyday')}
+                              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                                !workspaceToolsEnabled
+                                  ? 'bg-white dark:bg-white/[0.12] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" />
+                              Everyday
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="tools-tier-developer"
+                              aria-pressed={Boolean(workspaceToolsEnabled)}
+                              onClick={() => onSelectWorkspaceTier('developer')}
+                              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                                workspaceToolsEnabled
+                                  ? 'bg-white dark:bg-white/[0.12] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                              }`}
+                            >
+                              <Code2 className="w-3 h-3 shrink-0" />
+                              Developer
+                            </button>
+                          </div>
                         </div>
-                      ))}
-                      <div className="pt-1.5 mt-1 border-t border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between text-zinc-700 dark:text-zinc-200 font-semibold">
-                        <span>Remaining</span>
-                        <span className="tabular-nums">{contextBudget.remaining.toLocaleString()} tok</span>
-                      </div>
-                      {contextBudget.calibrated && contextBudget.lastPromptEvalCount ? (
-                        <div
-                          data-testid="context-budget-calibrated"
-                          className="pt-1 flex items-center justify-between text-[10px] text-zinc-500 dark:text-zinc-400"
+                      )}
+
+                      <div className="border-t border-zinc-200/70 dark:border-white/[0.06]" />
+
+                      {/* Secondary attach & navigation actions */}
+                      <div className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolsMenuOpen(false);
+                            folderInputRef.current?.click();
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                         >
-                          <span>Calibrated from model</span>
-                          <span className="tabular-nums">
-                            {contextBudget.lastPromptEvalCount.toLocaleString()} tok last turn
+                          <span className="inline-flex items-center gap-2">
+                            <FolderUp className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            Import local folder
                           </span>
-                        </div>
-                      ) : null}
+                        </button>
+
+                        {onFetchUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              setUrlBarOpen(true);
+                              setUrlError(null);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                              Fetch web URL
+                            </span>
+                          </button>
+                        )}
+
+                        {agentMode && !planMode && !deepResearchMode && onToggleAutoVerify && (
+                          <button
+                            type="button"
+                            data-testid="composer-autoverify-toggle"
+                            aria-pressed={autoVerifyEnabled}
+                            onClick={onToggleAutoVerify}
+                            className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              <ShieldCheck className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                              <span className="truncate">Auto-Verify edits</span>
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium shrink-0 ${
+                                autoVerifyEnabled
+                                  ? 'text-blue-600 dark:text-blue-400'
+                                  : 'text-zinc-400 dark:text-zinc-500'
+                              }`}
+                            >
+                              {autoVerifyEnabled ? 'On' : 'Off'}
+                            </span>
+                          </button>
+                        )}
+
+                        {onToggleTts && (
+                          <button
+                            type="button"
+                            data-testid="composer-tts-btn"
+                            disabled={!ttsSupported}
+                            aria-pressed={isSpeaking || ttsEnabled}
+                            onClick={onToggleTts}
+                            className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-2 min-w-0">
+                              {isSpeaking ? (
+                                <VolumeX className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                              )}
+                              <span className="truncate">
+                                {isSpeaking ? 'Stop reading aloud' : 'Auto-read replies (TTS)'}
+                              </span>
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium shrink-0 ${
+                                ttsEnabled || isSpeaking
+                                  ? 'text-sky-600 dark:text-sky-400'
+                                  : 'text-zinc-400 dark:text-zinc-500'
+                              }`}
+                            >
+                              {isSpeaking ? 'Playing' : ttsEnabled ? 'On' : 'Off'}
+                            </span>
+                          </button>
+                        )}
+
+                        {profiles.length > 0 && onSelectProfile && (
+                          <div>
+                            <button
+                              type="button"
+                              data-testid="composer-profile-select"
+                              aria-expanded={toolsProfilesExpanded}
+                              onClick={() => setToolsProfilesExpanded((v) => !v)}
+                              className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                            >
+                              <span className="inline-flex items-center gap-2 min-w-0">
+                                <Bot className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                <span className="truncate">Persona</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0 max-w-[130px]">
+                                <span className="truncate">{activeProfileObj?.name || 'Standard'}</span>
+                                <ChevronDown
+                                  className={`w-3 h-3 shrink-0 transition-transform ${
+                                    toolsProfilesExpanded ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </span>
+                            </button>
+                            {toolsProfilesExpanded && (
+                              <div
+                                role="listbox"
+                                aria-label="Model profiles"
+                                data-testid="composer-profile-menu"
+                                className="mt-1 ml-2 pl-2 border-l border-zinc-200/80 dark:border-white/[0.08] max-h-40 overflow-y-auto space-y-0.5"
+                              >
+                                {profiles.map((p) => {
+                                  const selected = p.id === activeProfileId;
+                                  return (
+                                    <button
+                                      key={p.id}
+                                      type="button"
+                                      role="option"
+                                      aria-selected={selected}
+                                      onClick={() => {
+                                        onSelectProfile(p.id);
+                                        setToolsProfilesExpanded(false);
+                                      }}
+                                      className={`w-full text-left px-2 py-1.5 rounded-lg text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                                        selected
+                                          ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-white font-medium'
+                                          : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
+                                      }`}
+                                    >
+                                      <span className="truncate">{p.name}</span>
+                                      {selected && <Check className="w-3 h-3 text-blue-500 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {onOpenSkills && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              onOpenSkills();
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <BookMarked className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                              Skills library
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                              {skills.length}
+                            </span>
+                          </button>
+                        )}
+
+                        {onOpenCommandPalette && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              onOpenCommandPalette();
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-xl text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Command className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                              Command palette
+                            </span>
+                            <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                              ⌘K
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {contextBudget && (
+                        <>
+                          <div className="border-t border-zinc-200/70 dark:border-white/[0.06]" />
+                          <div className="px-2 py-1 space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setToolsBudgetExpanded((v) => !v)}
+                              className="w-full flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <Gauge className="w-3 h-3 shrink-0" />
+                                Context window
+                              </span>
+                              <span className="font-mono tabular-nums">
+                                {contextBudget.percentUsed}% · {Math.round(contextBudget.numCtx / 1024)}K
+                              </span>
+                            </button>
+                            <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-white/[0.08] overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${
+                                  contextBudget.status === 'critical'
+                                    ? 'bg-red-500'
+                                    : contextBudget.status === 'warning'
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${Math.min(100, contextBudget.percentUsed)}%` }}
+                              />
+                            </div>
+                            {toolsBudgetExpanded && (
+                              <div className="pt-1 space-y-1 text-[10.5px] font-mono">
+                                {[
+                                  ['System Prompt', contextBudget.categories.system],
+                                  ['Tool Schemas', contextBudget.categories.tools],
+                                  ['Memory & Skills', contextBudget.categories.memoryAndSkills],
+                                  ['Chat History', contextBudget.categories.history],
+                                  ['Attachments', contextBudget.categories.attachments],
+                                  ['Tool Outputs', contextBudget.categories.toolOutputs],
+                                  ...(promptTokenCount > 0 ? [['Draft Input', promptTokenCount]] : []),
+                                ].map(([label, val]) => (
+                                  <div
+                                    key={String(label)}
+                                    className="flex items-center justify-between text-zinc-500 dark:text-zinc-400"
+                                  >
+                                    <span>{label}</span>
+                                    <span className="tabular-nums">{Number(val).toLocaleString()}</span>
+                                  </div>
+                                ))}
+                                <div className="pt-1 border-t border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between text-zinc-700 dark:text-zinc-200 font-semibold">
+                                  <span>Remaining</span>
+                                  <span className="tabular-nums">
+                                    {contextBudget.remaining.toLocaleString()} tok
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
-                  </div>
-                )}
-              </div>
-            ) : promptTokenCount > 0 ? (
-              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums hidden 2xl:inline whitespace-nowrap">
-                {demoMode ? 'Demo · ' : ''}{promptTokenCount}/{Math.round(numCtx / 1024)}K
-              </span>
-            ) : null}
+                  )}
+                </div>
+              );
+            })()}
 
-            {onOpenCommandPalette && (
-              <button
-                type="button"
-                onClick={onOpenCommandPalette}
-                aria-label="Open command palette"
-                title="Command Palette (Ctrl+K)"
-                className="hidden @[620px]:inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[11px] font-mono text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0 transition-colors cursor-pointer"
-              >
-                <Command className="w-3 h-3" />K
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Row 2: Attachments, Voice/TTS, Model Selector, Thinking Control & Primary Send */}
-        <div
-          data-testid="composer-bottom-row"
-          className="flex items-center justify-between gap-1.5 px-3 pt-1.5 pb-2.5 border-t border-zinc-200/60 dark:border-white/[0.05] min-w-0"
-        >
-          <div className="flex items-center gap-0.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Upload files"
-              title="Upload images, PDFs, Word (.docx), or code files"
-              className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
-            >
-              <Paperclip className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => folderInputRef.current?.click()}
-              aria-label="Upload folder"
-              title="Import local folder"
-              className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0"
-            >
-              <FolderUp className="w-3.5 h-3.5" />
-            </button>
-
-            {onFetchUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  setUrlBarOpen((v) => !v);
-                  setUrlError(null);
-                }}
-                aria-pressed={urlBarOpen}
-                aria-label="Fetch URL"
-                title="Fetch public docs URL as Markdown"
-                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 ${
-                  urlBarOpen
-                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="composer-dictation-btn"
-              onClick={handleToggleDictation}
-              aria-pressed={dictating || dictationTranscribing}
-              aria-label={
-                dictationPending
-                  ? 'Cancel microphone permission request'
-                  : dictationTranscribing
-                  ? 'Cancel local transcription'
-                  : dictating
-                  ? 'Stop voice dictation'
-                  : 'Start voice dictation'
-              }
-              title={
-                dictationPending
-                  ? 'Waiting for microphone permission — click to cancel'
-                  : dictationTranscribing
-                  ? 'Transcribing — click to cancel'
-                  : dictating
-                  ? 'Stop voice dictation'
-                  : 'Voice dictation'
-              }
-              className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                dictationPending || dictationTranscribing
-                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                  : dictating
-                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-              }`}
-            >
-              {dictationPending || dictationTranscribing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : dictating ? (
-                <MicOff className="w-3.5 h-3.5" />
-              ) : (
-                <Mic className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            {onToggleTts && (
-              <button
-                type="button"
-                data-testid="composer-tts-btn"
-                onClick={onToggleTts}
-                disabled={!ttsSupported}
-                aria-pressed={isSpeaking || ttsEnabled}
-                aria-label={
-                  isSpeaking
-                    ? 'Stop reading aloud'
-                    : ttsEnabled
-                    ? 'Disable read aloud (TTS)'
-                    : 'Read replies aloud (TTS)'
-                }
-                title={
-                  !ttsSupported
-                    ? 'Text-to-speech is not supported in this browser'
-                    : isSpeaking
-                    ? 'Speaking — click to stop'
-                    : ttsEnabled
-                    ? 'Auto-read aloud ON — click to turn off'
-                    : 'Read replies aloud (Text-to-Speech)'
-                }
-                className={`relative inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
-                  isSpeaking
-                    ? 'bg-sky-500/18 text-sky-600 dark:text-sky-400'
-                    : ttsEnabled
-                    ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400'
-                    : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
-                }`}
-              >
-                {isSpeaking ? (
-                  <VolumeX className="w-3.5 h-3.5" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5" />
-                )}
-                {(ttsEnabled || isSpeaking) && (
-                  <span
-                    className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-sky-500 ${
-                      isSpeaking ? 'animate-pulse' : ''
-                    }`}
-                  />
-                )}
-              </button>
-            )}
-
-            {onOpenVoiceChat && (
-              <button
-                type="button"
-                data-testid="composer-voice-chat-btn"
-                onClick={() => {
-                  if (
-                    dictating ||
-                    dictationPending ||
-                    dictationTranscribing ||
-                    isDictationActiveOrPending(dictationGateRef.current)
-                  ) {
-                    stopDictation(true);
-                  }
-                  onOpenVoiceChat();
-                }}
-                aria-label="Open live voice chat"
-                title="Open live hands-free Voice Chat"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
-              >
-                <AudioLines className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            <div className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-1 shrink-0" />
+            <div className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-0.5 shrink-0" />
 
             <ModelSelector
               models={models}
@@ -2202,7 +2287,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   aria-expanded={thinkingMenuOpen}
                   aria-label={`Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label}`}
                   title={`Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label} (${THINKING_LEVEL_META[activeThinkingLevel].description})`}
-                  onClick={() => setThinkingMenuOpen((open) => !open)}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setThinkingMenuOpen((open) => !open);
+                  }}
                   className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[420px]:px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                     activeThinkingLevel !== 'off'
                       ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/16'
@@ -2228,10 +2316,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     className="absolute bottom-full left-0 mb-2 w-60 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-1.5 z-40"
                   >
                     <div className="px-2.5 py-1 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                        Thinking Effort
+                      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                        Thinking effort
                       </span>
-                      <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500">
+                      <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
                         {effectiveThinkingCapability.levels.length} levels
                       </span>
                     </div>
@@ -2250,7 +2338,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                               onChangeThinkingLevel?.(level);
                               setThinkingMenuOpen(false);
                             }}
-                            className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 ${
+                            className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
                               selected
                                 ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
                                 : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
@@ -2266,8 +2354,17 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                                 }`}
                               />
                               <div className="min-w-0">
-                                <div className="text-xs font-medium leading-tight">
-                                  {meta.label}
+                                <div className="flex items-center gap-1.5 text-xs font-medium leading-tight">
+                                  <span>{meta.label}</span>
+                                  <span
+                                    aria-hidden="true"
+                                    className="text-zinc-300 dark:text-zinc-600"
+                                  >
+                                    ·
+                                  </span>
+                                  <span className="font-normal text-[11px] text-zinc-500 dark:text-zinc-400">
+                                    {meta.everydayHint}
+                                  </span>
                                 </div>
                                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
                                   {meta.description}
@@ -2293,6 +2390,131 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {/* Only surface context budget inline when approaching or hitting capacity */}
+            {contextBudget && (contextBudget.status === 'warning' || contextBudget.status === 'critical') && (
+              <div ref={budgetMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="context-budget-btn"
+                  onClick={() => setBudgetMenuOpen((v) => !v)}
+                  aria-expanded={budgetMenuOpen}
+                  title="Context window nearly full — click to inspect"
+                  className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                    contextBudget.status === 'critical'
+                      ? 'bg-red-500/12 text-red-600 dark:text-red-400'
+                      : 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  <Gauge className="w-3 h-3 shrink-0" />
+                  <span>{contextBudget.percentUsed}%</span>
+                </button>
+                {budgetMenuOpen && (
+                  <div
+                    data-testid="context-budget-popover"
+                    className="absolute bottom-full right-0 mb-2 w-72 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-3.5 z-40 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                        Context Budget
+                      </span>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {contextBudget.totalUsed.toLocaleString()} / {contextBudget.numCtx.toLocaleString()} tok
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-white/[0.08] overflow-hidden">
+                      <div
+                        className={contextBudget.status === 'critical' ? 'h-full bg-red-500' : 'h-full bg-amber-500'}
+                        style={{ width: `${Math.min(100, contextBudget.percentUsed)}%` }}
+                      />
+                    </div>
+                    <div className="space-y-1 text-[11px] font-mono">
+                      {[
+                        ['System Prompt', contextBudget.categories.system],
+                        ['Tool Schemas', contextBudget.categories.tools],
+                        ['Memory & Skills', contextBudget.categories.memoryAndSkills],
+                        ['Chat History', contextBudget.categories.history],
+                        ['Attachments', contextBudget.categories.attachments],
+                        ['Tool Outputs', contextBudget.categories.toolOutputs],
+                        ...(promptTokenCount > 0 ? [['Draft Input', promptTokenCount]] : []),
+                      ].map(([label, val]) => (
+                        <div key={String(label)} className="flex items-center justify-between text-zinc-600 dark:text-zinc-300">
+                          <span className="text-zinc-500 dark:text-zinc-400">{label}</span>
+                          <span className="tabular-nums">{Number(val).toLocaleString()} tok</span>
+                        </div>
+                      ))}
+                      <div className="pt-1.5 mt-1 border-t border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between text-zinc-700 dark:text-zinc-200 font-semibold">
+                        <span>Remaining</span>
+                        <span className="tabular-nums">{contextBudget.remaining.toLocaleString()} tok</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="composer-dictation-btn"
+              onClick={handleToggleDictation}
+              aria-pressed={dictating || dictationTranscribing}
+              aria-label={
+                dictationPending
+                  ? 'Cancel microphone permission request'
+                  : dictationTranscribing
+                  ? 'Cancel local transcription'
+                  : dictating
+                  ? 'Stop voice dictation'
+                  : 'Start voice dictation'
+              }
+              title={
+                dictationPending
+                  ? 'Waiting for microphone permission — click to cancel'
+                  : dictationTranscribing
+                  ? 'Transcribing — click to cancel'
+                  : dictating
+                  ? 'Stop voice dictation'
+                  : 'Voice dictation'
+              }
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 cursor-pointer ${
+                dictationPending || dictationTranscribing
+                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                  : dictating
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]'
+              }`}
+            >
+              {dictationPending || dictationTranscribing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : dictating ? (
+                <MicOff className="w-4 h-4" />
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
+            </button>
+
+            {onOpenVoiceChat && (
+              <button
+                type="button"
+                data-testid="composer-voice-chat-btn"
+                onClick={() => {
+                  if (
+                    dictating ||
+                    dictationPending ||
+                    dictationTranscribing ||
+                    isDictationActiveOrPending(dictationGateRef.current)
+                  ) {
+                    stopDictation(true);
+                  }
+                  onOpenVoiceChat();
+                }}
+                aria-label="Open live voice chat"
+                title="Open live hands-free Voice Chat"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
+              >
+                <AudioLines className="w-4 h-4" />
+              </button>
+            )}
+
             {isStreaming ? (
               <div className="flex items-center gap-1 shrink-0">
                 {canLiveSteer && onSteerPrompt && (
@@ -2303,7 +2525,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Steer running agent on next step"
                     title="Inject into active agent on next step (Cmd/Ctrl+Enter)"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <CornerDownRight className="w-3.5 h-3.5" />
                     <span className="hidden @[500px]:inline">Steer</span>
@@ -2317,7 +2539,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Queue follow-up prompt"
                     title="Queue follow-up prompt after run (Enter)"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <ListPlus className="w-3.5 h-3.5" />
                     <span className="hidden @[500px]:inline">Queue</span>
@@ -2346,7 +2568,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   onClick={onStop}
                   aria-label="Stop generation"
                   title="Stop generation"
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors shrink-0"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors shrink-0 cursor-pointer"
                 >
                   <Square className="w-3 h-3 fill-current" />
                 </button>

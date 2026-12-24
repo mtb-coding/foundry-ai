@@ -295,6 +295,7 @@ export interface PythonRunResponse {
   timedOut?: boolean;
   durationMs?: number;
   files: PythonOutputFileClient[];
+  stagedFiles?: string[];
   pythonVersion?: string;
   sandboxBackend?: string;
   blockedReason?: string;
@@ -308,9 +309,12 @@ export interface PythonRuntimeStatus {
   error?: string;
 }
 
-export async function getPythonRuntimeStatus(): Promise<PythonRuntimeStatus> {
+export async function getPythonRuntimeStatus(options?: {
+  refresh?: boolean;
+}): Promise<PythonRuntimeStatus> {
   try {
-    const res = await fetch('/api/python/status', {
+    const url = options?.refresh ? '/api/python/status?refresh=1' : '/api/python/status';
+    const res = await fetch(url, {
       headers: { ...foundryAuthHeaders() },
     });
     if (!res.ok) {

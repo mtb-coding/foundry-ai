@@ -574,6 +574,8 @@ export interface InferenceSettings {
   openaiEndpoint?: string;
   /** Quick preset label for local OpenAI-compatible server defaults. */
   openaiPreset?: OpenAiProviderPreset;
+  /** Managed llama.cpp router mode & models.ini preset settings. */
+  llamaCpp?: import('../utils/llamaCppManager').LlamaCppServerConfig;
   /** Optional task-based model overrides (fast, coding, vision). */
   modelRouting?: ModelRoutingConfig;
   /** Local voice model (TTS / STT) & live voice chat configuration. */
@@ -613,6 +615,8 @@ export interface InferenceSettings {
   webToolsEnabled: boolean;
   /** Allow automatic isolated Python 3 execution for quick computations and charts (defaults to true). */
   pythonToolEnabled?: boolean;
+  /** Keep startup prompts and tools lean in general chats with no bound folder or workspace files (defaults to true). */
+  autoLeanEverydayMode?: boolean;
   thinkEnabled: boolean;
   /** Selected thinking effort level for models that support multiple thinking levels. */
   thinkingLevel?: ThinkingEffort;
@@ -638,6 +642,10 @@ export interface StudioSession {
   projectId?: string;
   model: string;
   diskRoot?: string;
+  /** Explicitly opt this session into full workspace/coding tools even before files or a folder are added. */
+  workspaceToolsForced?: boolean;
+  /** Explicit per-session tool-tier override set via /everyday or /developer slash commands. */
+  workspaceToolsOverride?: 'everyday' | 'developer';
   /** Files in the linked folder that were left out because of a size or count limit. */
   diskOmittedCount?: number;
   parentSessionId?: string;
