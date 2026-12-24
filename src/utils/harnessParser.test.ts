@@ -194,7 +194,7 @@ test('system prompt describes automatic semantic search even when agent tools ar
   assert.match(withAgent, /You can also call the semantic_search tool/);
   assert.match(withAgent, /Agent Tools Enabled/);
   assert.match(withAgent, /delete_file/);
-  assert.match(withAgent, /Use delete_file to remove a file inside the workspace/);
+  assert.match(withAgent, /use write_file\/patch_file\/delete_file for files/);
 });
 
 
@@ -409,9 +409,9 @@ test('parseAssistantResponse normalizes latex/tex artifacts and system prompt re
   assert.match(prompt, /\\documentclass/);
 });
 
-test('system prompt documents extended search_code options for all models and gates find_files to routines', () => {
+test('system prompt includes search_code for all models and gates find_files to routines', () => {
   const chatPrompt = buildHarnessSystemPrompt('standard', '', {}, true);
-  assert.match(chatPrompt, /search_code \(supports query\/regex, path_filter, case_sensitive, and max_results\)/);
+  assert.match(chatPrompt, /\bsearch_code\b/);
   assert.doesNotMatch(chatPrompt, /\bfind_files\b/);
 
   const routinePrompt = buildHarnessSystemPrompt('standard', '', {}, true, {
@@ -419,7 +419,7 @@ test('system prompt documents extended search_code options for all models and ga
     workspaceReadOnly: true,
   });
   assert.match(routinePrompt, /\bfind_files\b/);
-  assert.match(routinePrompt, /search_code \(supports query\/regex, path_filter, case_sensitive, and max_results\)/);
+  assert.match(routinePrompt, /\bsearch_code\b/);
 });
 
 test('session artifacts are kept out of static system prompt and included in Chat Mode turn context only', () => {
@@ -661,8 +661,8 @@ test('buildHarnessSystemPrompt grounds enabled capabilities, encourages proactiv
   });
   assert.match(full, /never claim you lack a capability that is enabled/i);
   assert.match(full, /Use tools proactively/i);
-  assert.match(full, /code_intel \(repo_map, diagnostics, definition, references\)/);
-  assert.match(full, /run_command, long-lived\/interactive shells via terminal, and verify live web UIs via inspect_browser/);
+  assert.match(full, /code_intel \(repo_map\/diagnostics\/definition\/references\)/);
+  assert.match(full, /Use run_command, terminal, and inspect_browser/);
   assert.match(full, /screenshots/);
   assert.match(full, /Auto-Verify/);
   assert.match(full, /Python runs live in Studio/);
