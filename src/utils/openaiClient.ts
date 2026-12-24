@@ -13,10 +13,33 @@ import type {
   StreamThinkingMeta,
 } from './ollamaClient';
 import { isReasoningModelName, isVisionModelName } from './ollamaClient';
+import type { ModelThinkingCapability } from '../types/harness';
 import {
   resolveModelThinkingCapability,
   resolveOpenAiReasoningEffort,
 } from './thinkingLevels';
+
+const openAiThinkingCapCache = new Map<string, ModelThinkingCapability>();
+
+function openAiCapCacheKey(endpoint: string | undefined, model: string): string {
+  return `${normalizeOpenAiEndpoint(endpoint)}::${model.trim()}`;
+}
+
+export function cacheOpenAiThinkingCapability(
+  endpoint: string | undefined,
+  model: string,
+  capability: ModelThinkingCapability
+): void {
+  if (!model.trim()) return;
+  openAiThinkingCapCache.set(openAiCapCacheKey(endpoint, model), capability);
+}
+
+export function getCachedOpenAiThinkingCapability(
+  endpoint: string | undefined,
+  model: string
+): ModelThinkingCapability | undefined {
+  return openAiThinkingCapCache.get(openAiCapCacheKey(endpoint, model));
+}
 
 export function normalizeOpenAiEndpoint(endpoint: string | undefined): string {
   const raw = (endpoint || '').trim().replace(/\/+$/, '');
@@ -377,13 +400,25 @@ export async function streamOpenAiWireTurn(params: {
     top_p: settings.topP,
     max_tokens: settings.maxTokens,
   };
+  const thinkingCapability =
+    getCachedOpenAiThinkingCapability(settings.openaiEndpoint, model) ??
+    resolveModelThinkingCapability({ model });
   const reasoningEffort = resolveOpenAiReasoningEffort(
-    resolveModelThinkingCapability({ model }),
+    thinkingCapability,
     settings.thinkEnabled !== false,
     settings.thinkingLevel
   );
   if (reasoningEffort) {
     body.reasoning_effort = reasoningEffort;
+  } else if (
+    thinkingCapability.mode === 'toggle' &&
+    (settings.openaiPreset === 'llamacpp' ||
+      settings.openaiPreset === 'vllm' ||
+      (settings.openaiEndpoint || '').includes(':8080'))
+  ) {
+    body.chat_template_kwargs = {
+      enable_thinking: settings.thinkEnabled !== false,
+    };
   }
   if (tools && tools.length > 0) {
     body.tools = tools;

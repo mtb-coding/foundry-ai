@@ -319,25 +319,35 @@ if !ERRORLEVEL! EQU 0 if exist "!DEP_HASH_FILE!" (
 )
 
 set "NEEDS_INSTALL=0"
-if not exist "node_modules\.bin\tsx.cmd" set "NEEDS_INSTALL=1"
-if not exist "node_modules\.bin\vite.cmd" set "NEEDS_INSTALL=1"
+if not exist "node_modules\.bin\tsx.cmd" if not exist "node_modules\tsx\dist\cli.mjs" set "NEEDS_INSTALL=1"
+if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vite.js" set "NEEDS_INSTALL=1"
 
 if "!NEEDS_INSTALL!"=="1" (
     echo [3/5] Installing npm dependencies ^(node_modules incomplete^)...
-    call npm install --legacy-peer-deps
+    call npm install --include=dev --legacy-peer-deps
     if !ERRORLEVEL! NEQ 0 (
         echo [ERROR] npm install failed.
         goto cleanup_fail
     )
 ) else if not "!DEP_HASH_BEFORE!"=="!DEP_HASH_AFTER!" (
     echo [3/5] Dependencies changed; updating node_modules...
-    call npm install --legacy-peer-deps
+    call npm install --include=dev --legacy-peer-deps
     if !ERRORLEVEL! NEQ 0 (
         echo [ERROR] npm install failed.
         goto cleanup_fail
     )
 ) else (
     echo [3/5] Dependencies unchanged; skipping npm install for a faster update.
+)
+if not exist "node_modules\.bin\tsx.cmd" if not exist "node_modules\tsx\dist\cli.mjs" (
+    echo [ERROR] tsx is still missing after npm install.
+    echo Run manually: npm install --include=dev --legacy-peer-deps
+    goto cleanup_fail
+)
+if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vite.js" (
+    echo [ERROR] vite is still missing after npm install.
+    echo Run manually: npm install --include=dev --legacy-peer-deps
+    goto cleanup_fail
 )
 echo.
 

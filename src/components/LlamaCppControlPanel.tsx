@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -86,6 +86,24 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
   const [showServerLogs, setShowServerLogs] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [needsRestart, setNeedsRestart] = useState(false);
+  const [ctxDrafts, setCtxDrafts] = useState<Record<string, string>>({});
+  const [portDraft, setPortDraft] = useState<string>(String(config.port));
+  const mountedRef = useRef(true);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setPortDraft(String(config.port));
+  }, [config.port]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const inputClass =
     'w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-indigo-500/60 transition-colors';
@@ -112,7 +130,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
     [config, managedStatus?.running, onChange, settings]
   );
 
-  const updateModelCtxOverride = useCallback(
+  const commitModelCtxOverride = useCallback(
     (modelId: string, rawVal: string) => {
       const nextPresets = { ...config.modelPresets };
       const trimmed = rawVal.trim();
@@ -127,20 +145,57 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             nextPresets[modelId] = rest;
           }
         }
-      } else {
-        const parsed = Number(trimmed);
-        if (Number.isFinite(parsed) && parsed >= 512) {
-          nextPresets[modelId] = {
-            ...(nextPresets[modelId] || {}),
-            ctxSize: Math.min(1_048_576, Math.round(parsed)),
-          };
-        } else {
-          return;
-        }
+        updateLlamaConfig({ modelPresets: nextPresets });
+        return;
       }
-      updateLlamaConfig({ modelPresets: nextPresets });
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 512) {
+        nextPresets[modelId] = {
+          ...(nextPresets[modelId] || {}),
+          ctxSize: Math.min(1_048_576, Math.round(parsed)),
+        };
+        updateLlamaConfig({ modelPresets: nextPresets });
+      }
     },
     [config.modelPresets, updateLlamaConfig]
+  );
+
+  const handleModelCtxDraftChange = useCallback(
+    (modelId: string, rawVal: string) => {
+      setCtxDrafts((prev) => ({ ...prev, [modelId]: rawVal }));
+      const trimmed = rawVal.trim();
+      if (!trimmed) {
+        commitModelCtxOverride(modelId, '');
+      } else {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 512 && parsed <= 1_048_576) {
+          commitModelCtxOverride(modelId, trimmed);
+        }
+      }
+    },
+    [commitModelCtxOverride]
+  );
+
+  const handleModelCtxDraftBlur = useCallback(
+    (modelId: string) => {
+      const draft = ctxDrafts[modelId];
+      if (draft === undefined) return;
+      const trimmed = draft.trim();
+      if (trimmed) {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 512) {
+          commitModelCtxOverride(modelId, String(Math.min(1_048_576, Math.round(parsed))));
+        }
+      } else {
+        commitModelCtxOverride(modelId, '');
+      }
+      setCtxDrafts((prev) => {
+        const next = { ...prev };
+        delete next[modelId];
+        return next;
+      });
+    },
+    [commitModelCtxOverride, ctxDrafts]
   );
 
   const refreshRouterAndProps = useCallback(
@@ -298,12 +353,14 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
           ? `Restarted llama-server on ${nextEndpoint} with ${config.ctxSize.toLocaleString()} token context.`
           : `Started llama-server on ${nextEndpoint}.`,
       });
-      setTimeout(() => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current) return;
         onTestConnection();
         void refreshRouterAndProps(false);
       }, 900);
     } finally {
-      setServerBusy(null);
+      if (mountedRef.current) setServerBusy(null);
     }
   };
 
@@ -318,10 +375,13 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
       } else {
         setNeedsRestart(false);
         setActionNotice({ kind: 'ok', text: 'Stopped managed llama-server.' });
-        setTimeout(() => onTestConnection(), 300);
+        if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = setTimeout(() => {
+          if (mountedRef.current) onTestConnection();
+        }, 300);
       }
     } finally {
-      setServerBusy(null);
+      if (mountedRef.current) setServerBusy(null);
     }
   };
 
@@ -341,7 +401,10 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
   const handleCopyCommand = () => {
     navigator.clipboard.writeText(liveCommandPreview).catch(() => {});
     setCopiedCmd(true);
-    setTimeout(() => setCopiedCmd(false), 1600);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setCopiedCmd(false);
+    }, 1600);
   };
 
   const ctxSelectValues = useMemo(() => {
@@ -472,8 +535,12 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
                       step={1024}
                       aria-label={`Context size override for ${rm.id}`}
                       placeholder={`${config.ctxSize}`}
-                      value={overrideCtx ?? ''}
-                      onChange={(e) => updateModelCtxOverride(rm.id, e.target.value)}
+                      value={ctxDrafts[rm.id] ?? (overrideCtx !== undefined ? String(overrideCtx) : '')}
+                      onChange={(e) => handleModelCtxDraftChange(rm.id, e.target.value)}
+                      onBlur={() => handleModelCtxDraftBlur(rm.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleModelCtxDraftBlur(rm.id);
+                      }}
                       title="Optional per-model ctx-size override in models.ini"
                       className="w-24 px-2 py-1 rounded-md text-[11px] font-mono tabular-nums bg-zinc-50 dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] text-zinc-800 dark:text-zinc-200 placeholder-zinc-400"
                     />
@@ -655,8 +722,25 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
               type="number"
               min={1024}
               max={65535}
-              value={config.port}
-              onChange={(e) => updateLlamaConfig({ port: Number(e.target.value) })}
+              value={portDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setPortDraft(raw);
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed) && parsed >= 1024 && parsed <= 65535) {
+                  updateLlamaConfig({ port: Math.round(parsed) });
+                }
+              }}
+              onBlur={() => {
+                const parsed = Number(portDraft);
+                if (Number.isFinite(parsed) && parsed >= 1024 && parsed <= 65535) {
+                  const clean = Math.round(parsed);
+                  setPortDraft(String(clean));
+                  updateLlamaConfig({ port: clean });
+                } else {
+                  setPortDraft(String(config.port));
+                }
+              }}
               className={`${inputClass} font-mono tabular-nums`}
             />
           </div>
@@ -698,11 +782,15 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
           </div>
         </div>
 
-        <label className="flex items-center justify-between gap-3 py-0.5 cursor-pointer select-none">
+        <label
+          htmlFor="llamacpp-jinja"
+          className="flex items-center justify-between gap-3 py-0.5 cursor-pointer select-none"
+        >
           <span className="text-xs text-zinc-700 dark:text-zinc-300">
             Enable <code className="font-mono text-[11px]">--jinja</code> templates (required for streaming tool calls)
           </span>
           <input
+            id="llamacpp-jinja"
             type="checkbox"
             checked={config.jinja}
             onChange={(e) => updateLlamaConfig({ jinja: e.target.checked })}

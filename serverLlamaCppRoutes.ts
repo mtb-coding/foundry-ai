@@ -494,13 +494,8 @@ export function createLlamaCppRouter() {
 
   const handleStartOrRestart = async (req: express.Request, res: express.Response, restart: boolean) => {
     try {
-      const { normalized, presetPath, resolvedModelsDir } = writePresetFile(req.body?.config);
-      if (restart && runtime.child) {
-        await stopManagedProcess();
-      } else if (runtime.child && runtime.child.exitCode === null && !runtime.child.killed) {
-        res.status(200).json({ ok: true, status: buildStatusPayload(normalized) });
-        return;
-      }
+      const normalized = normalizeLlamaCppConfig(req.body?.config);
+      const resolvedModelsDir = expandUserHomePath(normalized.modelsDir);
 
       if (!resolvedModelsDir || !fs.existsSync(resolvedModelsDir)) {
         runtime.lastError = `Models folder does not exist: ${resolvedModelsDir || '(empty)'}`;
@@ -543,6 +538,16 @@ export function createLlamaCppRouter() {
         });
         return;
       }
+
+      if (restart && runtime.child) {
+        await stopManagedProcess();
+      } else if (runtime.child && runtime.child.exitCode === null && !runtime.child.killed) {
+        writePresetFile(normalized);
+        res.status(200).json({ ok: true, status: buildStatusPayload(normalized) });
+        return;
+      }
+
+      const { presetPath } = writePresetFile(normalized);
 
       const args = buildLlamaServerArgs(
         normalized,

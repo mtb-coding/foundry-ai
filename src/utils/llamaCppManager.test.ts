@@ -4,6 +4,7 @@ import {
   DEFAULT_LLAMACPP_CONFIG,
   buildLlamaServerArgs,
   deriveLlamaServerOrigin,
+  detectThinkingFromLlamaProps,
   formatLlamaServerCommandPreview,
   isAllowedLlamaBinaryName,
   isUnifiedLlamaCliBinary,
@@ -143,3 +144,37 @@ test('buildLlamaServerArgs produces safe argv arrays for both llama-server and l
   const preview = formatLlamaServerCommandPreview('llama', serveArgs);
   assert.match(preview, /^llama serve --models-dir "C:\\Users\\Me\\llama models"/);
 });
+
+test('detectThinkingFromLlamaProps detects multi-level effort and binary toggle Jinja templates', () => {
+  const effortProps = parseLlamaPropsResponse({
+    default_generation_settings: { n_ctx: 32768 },
+    chat_template:
+      "{% if reasoning_effort == 'low' %}L{% elif reasoning_effort == 'medium' %}M{% elif reasoning_effort == 'high' %}H{% endif %}",
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(effortProps), {
+    supportsThinking: true,
+    hasMultiLevelTemplate: true,
+    effortLevels: ['low', 'medium', 'high'],
+  });
+
+  const qwenToggleProps = parseLlamaPropsResponse({
+    chat_template:
+      "{% if add_generation_prompt %}{% if enable_thinking is defined and enable_thinking is false %}<think>\n</think>{% endif %}{% endif %}",
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(qwenToggleProps), {
+    supportsThinking: true,
+  });
+
+  const explicitCaps = parseLlamaPropsResponse({
+    chat_template_caps: { supports_thinking: true },
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(explicitCaps), {
+    supportsThinking: true,
+  });
+
+  const plainProps = parseLlamaPropsResponse({
+    chat_template: '{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}',
+  });
+  assert.deepEqual(detectThinkingFromLlamaProps(plainProps), {});
+});
+

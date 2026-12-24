@@ -114,6 +114,7 @@ export function resolveModelThinkingCapability(params: {
   model: string;
   showSupportsThinking?: boolean | null;
   showHasMultiLevelTemplate?: boolean;
+  showEffortLevels?: ThinkingEffort[];
 }): ModelThinkingCapability {
   const name = (params.model || '').trim().toLowerCase();
   if (!name) return NO_THINKING_CAPABILITY;
@@ -126,7 +127,8 @@ export function resolveModelThinkingCapability(params: {
   // 1) Multi-level families (exact supported levels per model spec)
 
   // Ollama / open-weight gpt-oss (low / medium / high; cannot be disabled with false)
-  if (/(?:^|\/)gpt-oss(?:[:\-]|$)/.test(name)) {
+  // Matches both Ollama tags (gpt-oss:20b) and GGUF filenames (unsloth_gpt-oss-20b-Q4_K_M.gguf)
+  if (/(?:^|[\/_\-])gpt[-_]oss(?:[:\-_.]|$)/.test(name)) {
     return {
       mode: 'levels',
       levels: ['low', 'medium', 'high'],
@@ -195,13 +197,24 @@ export function resolveModelThinkingCapability(params: {
     };
   }
 
-  // Custom Ollama Modelfile whose template inspects string effort levels
+  // Custom Ollama Modelfile or llama-server Jinja template that inspects string effort levels
   if (params.showHasMultiLevelTemplate) {
+    const validLevels = Array.isArray(params.showEffortLevels)
+      ? params.showEffortLevels.filter(isThinkingEffort)
+      : [];
+    const levels: ThinkingEffort[] =
+      validLevels.length >= 2 ? validLevels : ['low', 'medium', 'high'];
+    const canDisable = levels.includes('off');
+    const defaultLevel: ThinkingEffort = levels.includes('medium')
+      ? 'medium'
+      : levels.includes('high')
+      ? 'high'
+      : levels[0];
     return {
       mode: 'levels',
-      levels: ['low', 'medium', 'high'],
-      defaultLevel: 'medium',
-      canDisable: false,
+      levels,
+      defaultLevel,
+      canDisable,
     };
   }
 
@@ -213,8 +226,16 @@ export function resolveModelThinkingCapability(params: {
     return NO_THINKING_CAPABILITY;
   }
 
-  // 3) Known binary-toggle reasoning models (DeepSeek-R1, QwQ, Qwen3-thinking, etc.)
-  if (/\br1\b|deepseek-r1|deepseek-reasoner|qwq|thinking|reason|gemini-2\.5-(?:pro|flash)/.test(name)) {
+  // 3) Known binary-toggle reasoning models (DeepSeek-R1, QwQ, Qwen3/3.5, Gemma 4, GLM-4.5+, Magistral, etc.)
+  if (/\br1\b|deepseek-r1|deepseek-reasoner|qwq|qvq|thinking|reason|gemini-2\.5-(?:pro|flash)|magistral|minimax-m2|cogito|seed-oss|nemotron-(?:nano|super|ultra)|glm-(?:4\.[5-9]|5)\b/.test(name)) {
+    return TOGGLE_THINKING_CAPABILITY;
+  }
+  // Qwen3 / Qwen3.5 support thinking toggle by default unless explicitly non-thinking coder/instruct/base/embedding variants
+  if (/(?:^|\/)qwen3(?:\.\d+)?\b/.test(name) && !/(?:^|[-_/:])(?:coder|instruct|base|embed|embedding)\b/.test(name)) {
+    return TOGGLE_THINKING_CAPABILITY;
+  }
+  // Gemma 4 natively supports thinking toggle (excluding embedding variants)
+  if (/(?:^|\/)gemma-?4\b/.test(name) && !/(?:^|[-_/:])(?:embed|embedding)\b/.test(name)) {
     return TOGGLE_THINKING_CAPABILITY;
   }
 

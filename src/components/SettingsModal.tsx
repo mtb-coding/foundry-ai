@@ -1457,7 +1457,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   (settings.openaiEndpoint || '').includes(':8080')) && (
                   <LlamaCppControlPanel
                     settings={settings}
-                    activeModel={models[0]?.name}
+                    activeModel={activeModel || models[0]?.name}
                     connectionOk={connectionStatus.ok}
                     onChange={onChange}
                     onTestConnection={onTestConnection}

@@ -49,7 +49,16 @@ export interface LlamaCppPropsInfo {
   modelAlias?: string;
   modelPath?: string;
   totalSlots?: number;
+  chatTemplate?: string;
   chatTemplateCaps?: Record<string, boolean>;
+}
+
+export type DetectedLlamaThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high';
+
+export interface LlamaCppThinkingDetection {
+  supportsThinking?: boolean;
+  hasMultiLevelTemplate?: boolean;
+  effortLevels?: DetectedLlamaThinkingEffort[];
 }
 
 export interface LlamaCppManagedStatus {
@@ -349,8 +358,74 @@ export function parseLlamaPropsResponse(raw: unknown): LlamaCppPropsInfo {
     ...(typeof obj.total_slots === 'number' && Number.isFinite(obj.total_slots)
       ? { totalSlots: Math.round(obj.total_slots) }
       : {}),
+    ...(typeof obj.chat_template === 'string' && obj.chat_template.trim()
+      ? { chatTemplate: obj.chat_template }
+      : {}),
     ...(caps ? { chatTemplateCaps: caps } : {}),
   };
+}
+
+/**
+ * Inspects `llama-server /props` (`chat_template_caps` + raw Jinja `chat_template`) to detect
+ * whether the loaded model supports binary thinking toggles (e.g. Qwen3 `enable_thinking`) or
+ * discrete multi-level reasoning effort (e.g. gpt-oss `reasoning_effort`).
+ */
+export function detectThinkingFromLlamaProps(props: LlamaCppPropsInfo): LlamaCppThinkingDetection {
+  const caps = props.chatTemplateCaps;
+  const explicitCap =
+    caps && typeof caps.supports_thinking === 'boolean'
+      ? caps.supports_thinking
+      : caps && typeof caps.thinking === 'boolean'
+      ? caps.thinking
+      : caps && typeof caps.supports_reasoning === 'boolean'
+      ? caps.supports_reasoning
+      : undefined;
+
+  const tpl = typeof props.chatTemplate === 'string' ? props.chatTemplate : '';
+  if (!tpl) {
+    return explicitCap !== undefined ? { supportsThinking: explicitCap } : {};
+  }
+
+  // 1) Multi-level reasoning effort templates (e.g. gpt-oss / custom reasoning_effort Jinja templates)
+  const hasEffortVar = /\b(?:reasoning_effort|thinking_effort)\b/i.test(tpl);
+  if (hasEffortVar) {
+    const levels: DetectedLlamaThinkingEffort[] = [];
+    if (/['"](?:none|off)['"]/i.test(tpl)) levels.push('off');
+    if (/['"]minimal['"]/i.test(tpl)) levels.push('minimal');
+    if (/['"]low['"]/i.test(tpl)) levels.push('low');
+    if (/['"]medium['"]/i.test(tpl)) levels.push('medium');
+    if (/['"]high['"]/i.test(tpl)) levels.push('high');
+    if (levels.length >= 2) {
+      return {
+        supportsThinking: true,
+        hasMultiLevelTemplate: true,
+        effortLevels: levels,
+      };
+    }
+    return {
+      supportsThinking: true,
+      hasMultiLevelTemplate: true,
+      effortLevels: ['low', 'medium', 'high'],
+    };
+  }
+
+  // 2) Binary thinking toggle templates (Qwen3/3.5, DeepSeek, Gemma 4, GLM, Magistral)
+  const hasEnableToggle =
+    /\b(?:enable_thinking|thinking_enabled|add_thinking|supports_thinking)\b/i.test(tpl) ||
+    /\|\s*thinking\b/i.test(tpl);
+  if (hasEnableToggle) {
+    return { supportsThinking: true };
+  }
+
+  // 3) Templates that explicitly emit <think> or <|channel|>thought inside generation prompt
+  const hasGenPromptThink =
+    /add_generation_prompt[\s\S]{0,400}(?:<think>|<\|channel\|>thought)/i.test(tpl) ||
+    /<\|channel\|>thought/i.test(tpl);
+  if (hasGenPromptThink) {
+    return { supportsThinking: true };
+  }
+
+  return explicitCap !== undefined ? { supportsThinking: explicitCap } : {};
 }
 
 /**

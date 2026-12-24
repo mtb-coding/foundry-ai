@@ -20,6 +20,9 @@ test('non-thinking models resolve to mode=none so no thinking UI or API params a
     'grok-3',
     'deepseek-chat',
     'gemini-3.5-flash-lite',
+    'qwen3-coder:30b',
+    'qwen3-30b-a3b-instruct-2507',
+    'qwen3-embedding:8b',
   ]) {
     const cap = resolveModelThinkingCapability({ model });
     assert.equal(cap.mode, 'none', `expected none for ${model}`);
@@ -35,6 +38,13 @@ test('binary thinking models resolve to mode=toggle and never expose multi-level
     'deepseek-reasoner',
     'qwen-qwq-32b',
     'qwen3-thinking',
+    'qwen3:8b',
+    'qwen3-32b.gguf',
+    'qwen3.5:35b-a3b',
+    'gemma4:12b',
+    'gemma-4-26b-a4b.gguf',
+    'glm-4.5-air',
+    'magistral-small-2506',
     'deepseek/deepseek-r1',
   ]) {
     const cap = resolveModelThinkingCapability({ model });
@@ -90,6 +100,20 @@ test('multi-level models expose exact provider-specific levels and disable flags
   assert.equal(gptOss.mode, 'levels');
   assert.deepEqual(gptOss.levels, ['low', 'medium', 'high']);
   assert.equal(gptOss.canDisable, false);
+
+  const gptOssGguf = resolveModelThinkingCapability({ model: 'unsloth_gpt-oss-20b-Q4_K_M.gguf' });
+  assert.equal(gptOssGguf.mode, 'levels');
+  assert.deepEqual(gptOssGguf.levels, ['low', 'medium', 'high']);
+
+  const customLevels = resolveModelThinkingCapability({
+    model: 'custom-reasoner.gguf',
+    showSupportsThinking: true,
+    showHasMultiLevelTemplate: true,
+    showEffortLevels: ['off', 'low', 'medium', 'high'],
+  });
+  assert.equal(customLevels.mode, 'levels');
+  assert.deepEqual(customLevels.levels, ['off', 'low', 'medium', 'high']);
+  assert.equal(customLevels.canDisable, true);
 
   const gemini4 = resolveModelThinkingCapability({ model: 'gemini-4-hydrogen' });
   assert.equal(gemini4.mode, 'levels');

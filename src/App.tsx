@@ -106,7 +106,12 @@ import {
   type OllamaCachePrefix,
 } from './utils/ollamaClient';
 import { fetchLlamaCppProps } from './utils/llamaCppApi';
-import { DEFAULT_LLAMACPP_CONFIG, normalizeLlamaCppConfig } from './utils/llamaCppManager';
+import {
+  DEFAULT_LLAMACPP_CONFIG,
+  detectThinkingFromLlamaProps,
+  normalizeLlamaCppConfig,
+} from './utils/llamaCppManager';
+import { cacheOpenAiThinkingCapability } from './utils/openaiClient';
 import {
   buildDemoRoutineOutput,
   DEMO_LOCAL_MODELS,
@@ -1808,20 +1813,55 @@ export default function App() {
           };
         });
       }
-      if (activeModel && (syncedCtx || res.props.isVision !== undefined)) {
+      const detectedThinking = detectThinkingFromLlamaProps(res.props);
+      const hasPropsThinkingSignal =
+        detectedThinking.supportsThinking !== undefined ||
+        Boolean(detectedThinking.hasMultiLevelTemplate);
+      const detectedCapability =
+        activeModel && hasPropsThinkingSignal
+          ? resolveModelThinkingCapability({
+              model: activeModel,
+              showSupportsThinking: detectedThinking.supportsThinking ?? null,
+              showHasMultiLevelTemplate: detectedThinking.hasMultiLevelTemplate,
+              showEffortLevels: detectedThinking.effortLevels,
+            })
+          : undefined;
+      if (activeModel && detectedCapability) {
+        cacheOpenAiThinkingCapability(settings.openaiEndpoint, activeModel, detectedCapability);
+        setThinkingCapability(detectedCapability);
+        setThinkingSupported(detectedCapability.mode !== 'none');
+      }
+      if (activeModel && (syncedCtx || res.props.isVision !== undefined || detectedCapability)) {
         setLiveModels((prev) => {
           let changed = false;
           const next = prev.map((m) => {
             if (m.name !== activeModel) return m;
             const nextCtx = syncedCtx ?? m.contextLength;
             const nextVision = res.props.isVision !== undefined ? res.props.isVision : m.isVision;
-            if (nextCtx === m.contextLength && nextVision === m.isVision) return m;
+            const nextCap = detectedCapability ?? m.thinkingCapability;
+            const nextThinkingBool = detectedCapability
+              ? detectedCapability.mode !== 'none'
+              : m.supportsThinking;
+            const capChanged =
+              Boolean(detectedCapability) &&
+              (m.supportsThinking !== nextThinkingBool ||
+                m.thinkingCapability?.mode !== nextCap?.mode ||
+                m.thinkingCapability?.levels.join(',') !== nextCap?.levels.join(','));
+            if (nextCtx === m.contextLength && nextVision === m.isVision && !capChanged) {
+              return m;
+            }
             changed = true;
             return {
               ...m,
               contextLength: nextCtx,
               isVision: nextVision,
               ...(nextCtx ? { parameterSize: `${Math.round(nextCtx / 1024)}K ctx` } : {}),
+              ...(detectedCapability
+                ? {
+                    supportsThinking: nextThinkingBool,
+                    thinkingCapability: nextCap,
+                  }
+                : {}),
             };
           });
           return changed ? next : prev;
@@ -1877,6 +1917,9 @@ export default function App() {
     const isOllamaProvider = !settings.provider || settings.provider === 'ollama';
     if (isOllamaProvider && !isVerifiedLiveModel) {
       // Avoid calling /api/ollama/show with DEMO_LOCAL_MODELS before liveModels loads
+      return;
+    }
+    if (settings.provider === 'openai' && currentInfo?.thinkingCapability) {
       return;
     }
     resolveModelCapabilities({

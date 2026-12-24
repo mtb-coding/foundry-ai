@@ -28,12 +28,25 @@ if !ERRORLEVEL! NEQ 0 (
 for /f "tokens=*" %%v in ('node -v 2^>^&1') do set "NODE_VER=%%v"
 echo Using Node.js !NODE_VER!
 
-:: Install npm dependencies if missing
-if not exist "node_modules\.bin\tsx.cmd" (
+:: Install npm dependencies if missing (always include devDependencies for tsx & vite)
+set "HAS_TSX=0"
+if exist "node_modules\.bin\tsx.cmd" set "HAS_TSX=1"
+if exist "node_modules\tsx\dist\cli.mjs" set "HAS_TSX=1"
+
+if "!HAS_TSX!"=="0" (
     echo [1/2] Installing npm dependencies...
-    call npm install --legacy-peer-deps
+    call npm install --include=dev --legacy-peer-deps
     if !ERRORLEVEL! NEQ 0 (
         echo [ERROR] npm install failed.
+        pause
+        exit /b 1
+    )
+    set "HAS_TSX=0"
+    if exist "node_modules\.bin\tsx.cmd" set "HAS_TSX=1"
+    if exist "node_modules\tsx\dist\cli.mjs" set "HAS_TSX=1"
+    if "!HAS_TSX!"=="0" (
+        echo [ERROR] tsx is still missing after npm install.
+        echo Check your npm config ^(e.g. omit=dev or production=true^) and run: npm install --include=dev --legacy-peer-deps
         pause
         exit /b 1
     )
@@ -42,6 +55,15 @@ if not exist "node_modules\.bin\tsx.cmd" (
 
 :: Build frontend bundle if dist\index.html does not exist yet
 if not exist "dist\index.html" (
+    if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vite.js" (
+        echo [1/2] Installing build dependencies...
+        call npm install --include=dev --legacy-peer-deps
+        if !ERRORLEVEL! NEQ 0 (
+            echo [ERROR] npm install failed.
+            pause
+            exit /b 1
+        )
+    )
     echo [1/2] Building production UI into dist\...
     call npm run build
     if !ERRORLEVEL! NEQ 0 (
@@ -79,10 +101,20 @@ set "OPEN_HOST=!HOST!"
 if "!HOST!"=="0.0.0.0" set "OPEN_HOST=127.0.0.1"
 if "!HOST!"=="::" set "OPEN_HOST=127.0.0.1"
 
+set "OPEN_FLAG=%TEMP%\foundry-wait-%RANDOM%-%RANDOM%.flag"
+echo waiting>"!OPEN_FLAG!"
+
 echo [2/2] Starting Foundry Node backend on http://!HOST!:!PORT! ...
 echo.
-start "" /b cmd /c "for /l %%i in (1,1,15) do (ping -n 2 127.0.0.1 >nul & curl -s -o nul http://!OPEN_HOST!:!PORT!/ && (start http://!OPEN_HOST!:!PORT! & exit))"
-call "node_modules\.bin\tsx.cmd" server.ts
-if !ERRORLEVEL! EQU 42 exit /b 0
+start "" /b cmd /q /c "for /l %%i in (1,1,15) do if exist "!OPEN_FLAG!" (ping -n 2 127.0.0.1 >nul & if exist "!OPEN_FLAG!" (curl -s -o nul http://!OPEN_HOST!:!PORT!/ && (del /f /q "!OPEN_FLAG!" >nul 2>nul & start http://!OPEN_HOST!:!PORT! & exit)))"
+
+if exist "node_modules\.bin\tsx.cmd" (
+    call "node_modules\.bin\tsx.cmd" server.ts
+) else (
+    node "node_modules\tsx\dist\cli.mjs" server.ts
+)
+set "SERVER_RC=!ERRORLEVEL!"
+del /f /q "!OPEN_FLAG!" >nul 2>nul
+if !SERVER_RC! EQU 42 exit /b 0
 
 pause
