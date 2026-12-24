@@ -326,6 +326,15 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   const [regenMenuOpen, setRegenMenuOpen] = useState(false);
   const regenMenuRef = useRef<HTMLDivElement | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+  const isLightboxOpen = lightboxImage !== null;
+  useEffect(() => {
+    if (!isLightboxOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLightboxOpen]);
   const [selectionPopover, setSelectionPopover] = useState<{
     text: string;
     top: number;

@@ -42,6 +42,7 @@ import {
   normalizeSafeOpenAiBase,
   tokensMatch,
 } from './localSecurity';
+import { detectPythonRuntime, runPythonScript } from './pythonRunner';
 import {
   ACCESS_FORM_PATH,
   createNetworkAccess,
@@ -1168,6 +1169,64 @@ async function startServer() {
       capabilities: detectSandboxCapabilities(),
       browserInspectorAvailable: isBrowserInspectorAvailable(),
     });
+  });
+
+  app.get('/api/python/status', requireFoundryToken, (_req, res) => {
+    const info = detectPythonRuntime();
+    res.json({
+      ok: true,
+      available: info.available,
+      version: info.version,
+      packages: info.packages,
+      error: info.error,
+    });
+  });
+
+  app.post('/api/python/run', requireFoundryToken, async (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const timeoutSec = req.body?.timeoutSec !== undefined ? Number(req.body.timeoutSec) : undefined;
+    const files =
+      req.body?.files && typeof req.body.files === 'object' && !Array.isArray(req.body.files)
+        ? (req.body.files as Record<string, string>)
+        : undefined;
+
+    if (!code.trim()) {
+      res.status(400).json({
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: 'Empty Python script.',
+        timedOut: false,
+        durationMs: 0,
+        files: [],
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const result = await runPythonScript(code, {
+        timeoutSec,
+        files,
+        signal: controller.signal,
+      });
+      res.status(result.blockedReason ? 403 : 200).json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Python execution failed.';
+      res.status(500).json({
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: msg,
+        timedOut: false,
+        durationMs: 0,
+        files: [],
+      });
+    }
   });
 
   app.get('/api/terminal/list', requireFoundryToken, (_req, res) => {

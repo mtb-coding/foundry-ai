@@ -28,7 +28,12 @@ import {
   mergeMessageAttachments,
   sanitizeAttachmentFilename,
 } from './chatAttachments';
-import { readWorkspaceDiskFile, type ReadDiskFileResult } from './workspaceApi';
+import {
+  readWorkspaceDiskFile,
+  runPythonCode,
+  type PythonRunResponse,
+  type ReadDiskFileResult,
+} from './workspaceApi';
 import {
   applyDiskChanges,
   describeDiskChanges,
@@ -353,6 +358,22 @@ export const AGENT_TOOL_DEFINITIONS = [
           timeout_sec: { type: 'number', description: 'Timeout 1-120s' },
         },
         required: ['command'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_python',
+      description: 'Auto-run Python 3 for math, data, or charts (.png/.svg).',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: 'Code' },
+          title: { type: 'string', description: 'Label' },
+          timeout_sec: { type: 'number', description: 'Timeout 1-30s' },
+        },
+        required: ['code'],
       },
     },
   },
@@ -860,6 +881,7 @@ export interface ActiveAgentToolsFilterOptions {
   workspaceAccessDisabled?: boolean;
   workspaceReadOnly?: boolean;
   disableRunCommand?: boolean;
+  pythonToolEnabled?: boolean;
   enableFindFiles?: boolean;
   semanticSearchEnabled?: boolean;
   webToolsEnabled?: boolean;
@@ -886,6 +908,7 @@ export function filterActiveAgentTools(
     workspaceAccessDisabled = false,
     workspaceReadOnly = false,
     disableRunCommand = false,
+    pythonToolEnabled = true,
     enableFindFiles = false,
     semanticSearchEnabled = false,
     webToolsEnabled = false,
@@ -903,6 +926,7 @@ export function filterActiveAgentTools(
     const fnName = tool.function.name;
     if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
     if (fnName === 'ask_user' && !allowAskUser) return false;
+    if (fnName === 'run_python' && !pythonToolEnabled) return false;
     if (
       workspaceAccessDisabled &&
       (fnName === 'list_files' ||
@@ -1943,6 +1967,14 @@ export interface ToolExecutionContext {
     stdout: string;
     stderr: string;
   }>;
+  execPython?: (
+    code: string,
+    options?: {
+      timeoutSec?: number;
+      files?: Record<string, string>;
+      signal?: AbortSignal;
+    }
+  ) => Promise<PythonRunResponse>;
   onCommandChunk?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   signal?: AbortSignal;
   requestPatchApproval?: (targetLabel: string, kind: 'file' | 'artifact') => Promise<boolean>;
@@ -2761,6 +2793,77 @@ export async function executeWorkspaceTool(
         ]
           .filter(Boolean)
           .join('\n\n'),
+      };
+    }
+
+    if (name === 'run_python') {
+      const code = typeof args.code === 'string' ? args.code : '';
+      if (!code.trim()) return { status: 'error', output: 'Empty Python script.' };
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const rawTimeout = args.timeout_sec !== undefined ? Number(args.timeout_sec) : undefined;
+      const timeoutSec =
+        rawTimeout !== undefined && Number.isFinite(rawTimeout)
+          ? Math.max(1, Math.min(30, Math.round(rawTimeout)))
+          : 15;
+      const runner = ctx.execPython || runPythonCode;
+      const res = await runner(code, {
+        timeoutSec,
+        signal: ctx.signal,
+      });
+
+      const attachedNames: string[] = [];
+      let primaryAttachment: UploadedAttachment | undefined;
+      if (Array.isArray(res.files) && res.files.length > 0) {
+        for (const outFile of res.files) {
+          const safeName = sanitizeAttachmentFilename(outFile.name);
+          const attachment =
+            outFile.kind === 'image' && outFile.base64
+              ? createModelBinaryAttachment({
+                  name: safeName,
+                  base64: outFile.base64,
+                  mimeType: outFile.mimeType,
+                  size: outFile.size,
+                  caption: title || undefined,
+                })
+              : createModelTextAttachment({
+                  name: safeName,
+                  content: outFile.textContent || '',
+                  mimeType: outFile.mimeType,
+                  caption: title || undefined,
+                });
+          if (!primaryAttachment) primaryAttachment = attachment;
+          attachedNames.push(`${attachment.name} (${formatAttachmentSize(attachment.size)})`);
+          ctx.onAttachFile?.(attachment);
+        }
+      }
+
+      const cleanStdout = res.stdout ? sanitizeShellOutputForModel(res.stdout) : '';
+      const cleanStderr = res.stderr ? sanitizeShellOutputForModel(res.stderr) : '';
+      const missingMplHint =
+        !res.ok && /No module named ['"](?:matplotlib|seaborn|plotly)['"]/i.test(cleanStderr)
+          ? 'Hint: matplotlib is not installed in this Python environment. You can generate a clean chart with Python standard library only by writing an SVG file (e.g. open("chart.svg", "w").write(svg_markup)), which renders inline in chat automatically.'
+          : '';
+
+      const combined = [
+        `Exit code: ${res.exitCode}${typeof res.durationMs === 'number' ? ` (${res.durationMs}ms)` : ''}${res.pythonVersion ? ` · Python ${res.pythonVersion}` : ''}`,
+        cleanStdout ? `STDOUT:\n${cleanStdout}` : '',
+        cleanStderr ? `STDERR:\n${cleanStderr}` : '',
+        attachedNames.length > 0
+          ? `Attached inline in chat: ${attachedNames.join(', ')}`
+          : '',
+        missingMplHint,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      return {
+        status: res.ok && res.exitCode === 0 ? 'completed' : 'error',
+        output: truncateToolOutputSmart(combined, {
+          maxChars: 12_000,
+          headRatio: 0.5,
+          hint: 'Print concise summary statistics or tables rather than huge raw dumps.',
+        }),
+        ...(primaryAttachment ? { attachment: primaryAttachment } : {}),
       };
     }
 
@@ -3612,6 +3715,7 @@ export async function runLiveOllamaAgentLoop(params: {
   onAttachFile?: (attachment: UploadedAttachment) => void;
   readDiskFile?: ToolExecutionContext['readDiskFile'];
   execCommand: ToolExecutionContext['execCommand'];
+  execPython?: ToolExecutionContext['execPython'];
   requestPatchApproval?: (targetLabel: string, stepId: string) => Promise<boolean>;
   requestCommandApproval?: (command: string, stepId: string) => Promise<boolean>;
   requestDeleteApproval?: (path: string, stepId: string) => Promise<boolean>;
@@ -3668,6 +3772,7 @@ export async function runLiveOllamaAgentLoop(params: {
     onAttachFile,
     readDiskFile,
     execCommand,
+    execPython,
     requestPatchApproval,
     requestCommandApproval,
     requestDeleteApproval,
@@ -3748,6 +3853,7 @@ export async function runLiveOllamaAgentLoop(params: {
     workspaceReadOnly: effectiveReadOnly,
     findFilesToolEnabled: enableFindFiles,
     runCommandEnabled: !effectiveDisableRunCommand,
+    pythonToolEnabled: settings.pythonToolEnabled !== false,
     compactionToolEnabled: Boolean(compactContext),
     routinesToolEnabled: Boolean(routineActions),
     skillsWriteEnabled: Boolean(skillActions),
@@ -3880,6 +3986,7 @@ export async function runLiveOllamaAgentLoop(params: {
           workspaceAccessDisabled,
           workspaceReadOnly: effectiveReadOnly,
           disableRunCommand: effectiveDisableRunCommand,
+          pythonToolEnabled: settings.pythonToolEnabled !== false,
           enableFindFiles,
           semanticSearchEnabled: Boolean(semanticSearch),
           webToolsEnabled: Boolean(webActions),
@@ -5127,6 +5234,7 @@ export async function runLiveOllamaAgentLoop(params: {
           },
           readDiskFile: readDiskFile || readWorkspaceDiskFile,
           execCommand,
+          execPython,
           signal,
           onCommandChunk:
             call.name === 'run_command'

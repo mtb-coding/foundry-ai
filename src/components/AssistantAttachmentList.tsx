@@ -18,6 +18,7 @@ import {
   getAttachmentExtensionLabel,
   triggerAttachmentDownload,
 } from '../utils/chatAttachments';
+import { svgToDataUrl } from '../utils/renderableTypes';
 
 interface AssistantAttachmentListProps {
   attachments: UploadedAttachment[];
@@ -79,7 +80,14 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
       <div className="space-y-2">
         {attachments.map((att) => {
           const extLabel = getAttachmentExtensionLabel(att.name, att.mimeType);
-          const isImage = att.kind === 'image' && Boolean(att.dataUrl);
+          const isSvgChart =
+            att.mimeType === 'image/svg+xml' && Boolean(att.textContent && att.textContent.trim());
+          const visualSrc =
+            att.kind === 'image' && att.dataUrl
+              ? att.dataUrl
+              : isSvgChart && att.textContent
+              ? svgToDataUrl(att.textContent)
+              : null;
           const canPreviewText = att.kind === 'text' && att.textContent !== undefined;
           const isExpanded = Boolean(expandedIds[att.id]);
           const hasWorkspaceTarget = Boolean(
@@ -87,57 +95,34 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
           );
           const isCopied = copiedId === att.id;
 
-          if (isImage && att.dataUrl) {
+          if (visualSrc) {
             return (
               <div
                 key={att.id}
                 data-testid="assistant-attachment-card"
+                data-attachment-visual="true"
                 className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
               >
-                <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-3">
-                  <button
-                    type="button"
-                    onClick={() => onPreviewImage?.({ src: att.dataUrl!, name: att.name })}
-                    aria-label={`Inspect image ${att.name}`}
-                    className="group/img relative shrink-0 rounded-xl overflow-hidden border border-zinc-200/80 dark:border-white/[0.1] bg-zinc-950/90 hover:border-zinc-400 dark:hover:border-white/[0.25] transition-colors self-start"
-                  >
-                    <img
-                      src={att.dataUrl}
-                      alt={att.name}
-                      referrerPolicy="no-referrer"
-                      className="w-36 h-24 object-cover"
-                    />
-                  </button>
-
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <ImageIcon className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-                      <span className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
-                        {att.name}
-                      </span>
-                      <span className="text-[10px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
-                        {extLabel}
-                      </span>
-                    </div>
-                    {att.caption && (
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-snug">
-                        {att.caption}
-                      </p>
-                    )}
-                    <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <ImageIcon className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
+                    <span className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
+                      {att.name}
+                    </span>
+                    <span className="text-[10px] font-mono font-semibold uppercase px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
+                      {extLabel}
+                    </span>
+                    <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums hidden sm:inline">
                       {formatAttachmentSize(att.size)}
-                      {att.workspacePath && att.workspacePath !== att.name
-                        ? ` · ${att.workspacePath}`
-                        : ''}
-                    </div>
+                    </span>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onPreviewImage?.({ src: att.dataUrl!, name: att.name })}
+                      onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name })}
                       aria-label={`Inspect ${att.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] transition-colors"
                     >
                       <Eye className="w-3.5 h-3.5" />
                       View
@@ -147,13 +132,33 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
                       data-testid="attachment-download-btn"
                       onClick={() => triggerAttachmentDownload(att)}
                       aria-label={`Download ${att.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 transition-colors"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Download
                     </button>
                   </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name })}
+                  aria-label={`Inspect image ${att.name}`}
+                  className="group/img w-full flex items-center justify-center p-3 bg-white dark:bg-[#0E0E12] hover:opacity-95 transition-opacity"
+                >
+                  <img
+                    src={visualSrc}
+                    alt={att.caption || att.name}
+                    referrerPolicy="no-referrer"
+                    className="max-w-full max-h-[420px] w-auto h-auto object-contain rounded-lg"
+                  />
+                </button>
+
+                {att.caption && (
+                  <div className="px-3.5 py-2 border-t border-zinc-200/70 dark:border-white/[0.06] text-xs text-zinc-600 dark:text-zinc-400 leading-snug">
+                    {att.caption}
+                  </div>
+                )}
               </div>
             );
           }

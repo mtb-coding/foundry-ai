@@ -164,6 +164,7 @@ import {
   deleteDiskFile,
   execWorkspaceCommand,
   readDiskText,
+  runPythonCode,
   syncDiskWorkspace,
   writeDiskFile,
 } from './utils/workspaceApi';
@@ -417,6 +418,7 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   compactThresholdRatio: 0.72,
   memoryEnabled: true,
   webToolsEnabled: true,
+  pythonToolEnabled: true,
   thinkEnabled: true,
   thinkingLevel: 'medium',
   maxThinkingTokens: 1024,
@@ -4612,6 +4614,12 @@ export default function App() {
                 sandboxAllowNetwork: Boolean(settings.sandboxAllowNetwork),
               });
             },
+            execPython: (code, opts) =>
+              runPythonCode(code, {
+                timeoutSec: opts?.timeoutSec,
+                files: opts?.files,
+                signal: opts?.signal ?? controller.signal,
+              }),
             requestPatchApproval: (_targetLabel, stepId) =>
               new Promise<boolean>((resolve) => {
                 pendingCommandApprovalsRef.current[stepId] = resolve;
@@ -5413,6 +5421,7 @@ export default function App() {
             settings.webToolsEnabled
         ),
         mcpToolNames: mcpTools.map((t) => t.namespacedName),
+        pythonToolEnabled: settings.pythonToolEnabled !== false,
         skills,
       }
     );
@@ -5422,6 +5431,7 @@ export default function App() {
           allowAskUser: true,
           workspaceReadOnly: planMode,
           disableRunCommand: planMode,
+          pythonToolEnabled: settings.pythonToolEnabled !== false,
           enableFindFiles: true,
           semanticSearchEnabled: Boolean(activeEmbeddingModel),
           webToolsEnabled: settings.webToolsEnabled,
@@ -5452,6 +5462,7 @@ export default function App() {
     settings.agentMode,
     settings.memoryEnabled,
     settings.webToolsEnabled,
+    settings.pythonToolEnabled,
     settings.autoVerifyEnabled,
     settings.numCtx,
     settings.modelRouting?.enabled,

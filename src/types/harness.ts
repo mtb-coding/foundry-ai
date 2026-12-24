@@ -611,6 +611,8 @@ export interface InferenceSettings {
   compactThresholdRatio: number;
   memoryEnabled: boolean;
   webToolsEnabled: boolean;
+  /** Allow automatic isolated Python 3 execution for quick computations and charts (defaults to true). */
+  pythonToolEnabled?: boolean;
   thinkEnabled: boolean;
   /** Selected thinking effort level for models that support multiple thinking levels. */
   thinkingLevel?: ThinkingEffort;

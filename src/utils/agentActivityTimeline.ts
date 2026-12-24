@@ -202,6 +202,24 @@ export function describeToolStep(step: AgentToolStep): {
       };
     }
 
+    case 'run_python': {
+      const title = strArg('title');
+      const firstLine = strArg('code')
+        .split('\n')
+        .map((l) => l.trim())
+        .find((l) => l && !l.startsWith('#'));
+      return {
+        category: 'command',
+        label: isRunning
+          ? 'Running Python'
+          : isError
+          ? 'Python failed'
+          : 'Ran Python',
+        detail: title ? truncateText(title, 68) : firstLine ? truncateText(firstLine, 68) : 'Computation',
+        liveProgress,
+      };
+    }
+
     case 'read_file': {
       const path = strArg('path');
       return {
@@ -959,9 +977,14 @@ function buildNaturalStepSummary(stepEntries: ActivityStepEntry[]): string {
   };
 
   let subAgentTotal = 0;
+  let pythonCount = 0;
 
   for (const entry of stepEntries) {
     if (entry.step.name === 'preparing_tool_call') continue;
+    if (entry.step.name === 'run_python') {
+      pythonCount += 1;
+      continue;
+    }
     counts[entry.category] += 1;
     if (entry.category === 'subagent') {
       subAgentTotal += entry.step.subAgents?.length || 1;
@@ -970,6 +993,11 @@ function buildNaturalStepSummary(stepEntries: ActivityStepEntry[]): string {
 
   const clauses: string[] = [];
 
+  if (pythonCount > 0) {
+    clauses.push(
+      pythonCount === 1 ? 'ran Python' : `ran ${pythonCount} Python scripts`
+    );
+  }
   if (counts.command > 0) {
     clauses.push(
       counts.command === 1 ? 'ran a command' : `ran ${counts.command} commands`

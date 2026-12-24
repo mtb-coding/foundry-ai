@@ -2473,3 +2473,146 @@ test('get_diagnostics shows the agent the errors it found, and why a check faile
     globalThis.fetch = originalFetch;
   }
 });
+
+test('executeWorkspaceTool runs run_python, attaches generated PNG/SVG charts, and hints SVG fallback if matplotlib is absent', async () => {
+  const attached: import('../types/harness').UploadedAttachment[] = [];
+  const res = await executeWorkspaceTool(
+    'run_python',
+    { code: 'print(2 ** 16)', timeout_sec: 10 },
+    {
+      files: {},
+      onUpsertFile: () => {},
+      onAttachFile: (att) => attached.push(att),
+      execPython: async (code, opts) => {
+        assert.equal(code, 'print(2 ** 16)');
+        assert.equal(opts?.timeoutSec, 10);
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: '65536\n',
+          stderr: '',
+          timedOut: false,
+          durationMs: 42,
+          pythonVersion: '3.11.2',
+          files: [
+            {
+              name: 'chart_1.png',
+              mimeType: 'image/png',
+              kind: 'image',
+              size: 68,
+              base64:
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+            },
+            {
+              name: 'trend.svg',
+              mimeType: 'image/svg+xml',
+              kind: 'text',
+              size: 95,
+              textContent: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"></svg>',
+            },
+          ],
+        };
+      },
+    }
+  );
+
+  assert.equal(res.status, 'completed');
+  assert.match(res.output, /65536/);
+  assert.match(res.output, /chart_1\.png/);
+  assert.match(res.output, /trend\.svg/);
+  assert.equal(attached.length, 2);
+  assert.equal(attached[0].kind, 'image');
+  assert.ok(attached[0].dataUrl?.startsWith('data:image/png;base64,'));
+  assert.equal(attached[1].mimeType, 'image/svg+xml');
+  assert.match(attached[1].textContent || '', /<svg/);
+
+  const missingMpl = await executeWorkspaceTool(
+    'run_python',
+    { code: 'import matplotlib.pyplot as plt' },
+    {
+      files: {},
+      onUpsertFile: () => {},
+      execPython: async () => ({
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: "ModuleNotFoundError: No module named 'matplotlib'",
+        timedOut: false,
+        durationMs: 18,
+        files: [],
+      }),
+    }
+  );
+  assert.equal(missingMpl.status, 'error');
+  assert.match(missingMpl.output, /chart\.svg/i);
+});
+
+test('runLiveOllamaAgentLoop executes run_python automatically even when requireCommandApproval is true and respects pythonToolEnabled', async () => {
+  const hiddenTools = filterActiveAgentTools({ pythonToolEnabled: false }).map((t) => t.function.name);
+  const shownTools = filterActiveAgentTools({ pythonToolEnabled: true }).map((t) => t.function.name);
+  assert.equal(hiddenTools.includes('run_python'), false);
+  assert.equal(shownTools.includes('run_python'), true);
+
+  let commandApprovalPrompted = false;
+  const attached: import('../types/harness').UploadedAttachment[] = [];
+  let turn = 0;
+
+  const result = await runLiveOllamaAgentLoop({
+    model: 'fake',
+    messages: [{ id: 'u-py', role: 'user', content: 'Plot y = x^2 from 0 to 4', createdAt: 1 }],
+    settings: { ...BASE_SETTINGS, requireCommandApproval: true, pythonToolEnabled: true },
+    workspaceFiles: {},
+    signal: new AbortController().signal,
+    onUpdate: () => {},
+    onUpsertFile: () => {},
+    onAttachFile: (att) => attached.push(att),
+    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    requestCommandApproval: async () => {
+      commandApprovalPrompted = true;
+      return false;
+    },
+    execPython: async () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: 'Computed 5 points\n',
+      stderr: '',
+      timedOut: false,
+      durationMs: 25,
+      files: [
+        {
+          name: 'parabola.svg',
+          mimeType: 'image/svg+xml',
+          kind: 'text',
+          size: 80,
+          textContent: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"></svg>',
+        },
+      ],
+    }),
+    streamTurn: async () => {
+      turn += 1;
+      if (turn === 1) {
+        return {
+          text: '',
+          thinking: '',
+          toolCalls: [
+            {
+              function: {
+                name: 'run_python',
+                arguments: { code: 'print("Computed 5 points")' },
+              },
+            },
+          ],
+          stats: {},
+        };
+      }
+      return { text: 'Here is the parabola chart.', thinking: '', toolCalls: [], stats: {} };
+    },
+  });
+
+  assert.equal(commandApprovalPrompted, false, 'run_python must run automatically without shell approval');
+  assert.equal(result.steps[0]?.name, 'run_python');
+  assert.equal(result.steps[0]?.status, 'completed');
+  assert.equal(attached.length, 1);
+  assert.equal(attached[0].name, 'parabola.svg');
+});
+

@@ -57,6 +57,10 @@ import {
   type SandboxCapabilitiesDto,
 } from '../utils/harnessAdvancedApi';
 import {
+  getPythonRuntimeStatus,
+  type PythonRuntimeStatus,
+} from '../utils/workspaceApi';
+import {
   deleteOllamaModel,
   fetchRunningModels,
   pullOllamaModel,
@@ -198,6 +202,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cloudProviders, setCloudProviders] = useState<CloudProviderStatus[]>([]);
   const [loadingCloudProviders, setLoadingCloudProviders] = useState(false);
   const [sandboxCaps, setSandboxCaps] = useState<SandboxCapabilitiesDto | null>(null);
+  const [pythonStatus, setPythonStatus] = useState<PythonRuntimeStatus | null>(null);
   const [ruleToolDraft, setRuleToolDraft] = useState<ApprovalRuleTool>('command');
   const [ruleActionDraft, setRuleActionDraft] = useState<ApprovalRuleAction>('allow');
   const [rulePatternDraft, setRulePatternDraft] = useState('');
@@ -337,6 +342,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (open) {
       fetchSandboxStatus().then((caps) => {
         if (caps) setSandboxCaps(caps);
+      });
+      getPythonRuntimeStatus().then((py) => {
+        setPythonStatus(py);
       });
       if (cloudEnabled || selectedDecisionKind === 'gemini') {
         fetchRoutingStatus().then((status) => {
@@ -2417,6 +2425,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   checked={settings.webToolsEnabled}
                   onChange={(e) => update('webToolsEnabled', e.target.checked)}
                   className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Auto-run Python scripts (computation &amp; charts)
+                  </span>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Runs isolated math, data, and graphing scripts automatically via{' '}
+                    <code className="font-mono">run_python</code> without shell approval prompts.
+                    {pythonStatus && (
+                      <span className="block mt-0.5 font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                        {pythonStatus.available
+                          ? `Python ${pythonStatus.version}${
+                              pythonStatus.packages.length > 0
+                                ? ` · ${pythonStatus.packages.join(', ')}`
+                                : ' · stdlib + SVG charts'
+                            }`
+                          : pythonStatus.error || 'Python 3 not detected on PATH'}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="settings-python-tool-toggle"
+                  checked={settings.pythonToolEnabled !== false}
+                  onChange={(e) => update('pythonToolEnabled', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
                 />
               </label>
 

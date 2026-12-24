@@ -527,6 +527,7 @@ export interface HarnessPromptOptions {
   workspaceAccessDisabled?: boolean;
   findFilesToolEnabled?: boolean;
   runCommandEnabled?: boolean;
+  pythonToolEnabled?: boolean;
   workspaceScopeNote?: string;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
@@ -639,6 +640,7 @@ export function buildHarnessSystemPrompt(
     workspaceAccessDisabled = false,
     findFilesToolEnabled = false,
     runCommandEnabled = true,
+    pythonToolEnabled = true,
     profileName,
     profileInstructions,
     skills = [],
@@ -697,6 +699,7 @@ export function buildHarnessSystemPrompt(
   const toolNames = [
     'get_current_time',
     'attach_file',
+    ...(pythonToolEnabled ? ['run_python'] : []),
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
     ...(subAgentsEnabled ? ['spawn_subagents'] : []),
@@ -739,19 +742,19 @@ export function buildHarnessSystemPrompt(
             ? `\n- Prefer tool calls (${preferToolsList.join(', ')}) over inline <foundry_*> tags.`
             : ''
         }
-- Fetch live context proactively—date/time, workspace files, and artifacts are NOT pre-injected, so call get_current_time, ${
+- Fetch live context first—date/time, workspace files, and artifacts are not pre-injected; call get_current_time, ${
           !workspaceAccessDisabled
             ? `${findFilesToolEnabled ? 'list_files/find_files' : 'list_files'}, read_artifact`
             : 'tools'
-        } before assuming values.${
+        } before assuming.${
           !workspaceAccessDisabled
-            ? `\n- Inspect code via search_code (supports query/regex, path_filter, case_sensitive, and max_results), read_file${activeEmbeddingModel ? ', semantic_search' : ''}, and code_intel (repo_map, diagnostics, definition, references); read artifacts via read_artifact.`
+            ? `\n- Inspect via search_code, read_file${activeEmbeddingModel ? ', semantic_search' : ''}, code_intel (repo_map/diagnostics/definition/references), and read_artifact.`
             : ''
         }${
           canWriteWorkspace
-            ? `\n- ALWAYS call write_artifact (never write_file) for artifacts; use write_file/patch_file for workspace files, and prefer patch_file/patch_artifact over full rewrites. Use delete_file to remove a file inside the workspace.${
+            ? `\n- ALWAYS call write_artifact (never write_file) for artifacts; use write_file/patch_file/delete_file for files, preferring patch_file/patch_artifact over full rewrites.${
                 runCommandEnabled
-                  ? ` Run builds/tests via run_command, long-lived/interactive shells via terminal, and verify live web UIs via inspect_browser (DOM, errors${visionSupported ? ', screenshots' : ''}).`
+                  ? ` Use run_command, terminal, and inspect_browser (DOM, errors${visionSupported ? ', screenshots' : ''}).`
                   : ''
               }${
                 autoVerifyEnabled
@@ -762,7 +765,11 @@ export function buildHarnessSystemPrompt(
             ? '\n- Workspace is READ-ONLY: do not write, patch, or delete files, or run commands.'
             : ''
         }
-- Use attach_file to attach downloadable files in chat (path, artifact_id, or name + content).${
+- Use attach_file for downloadable chat files${
+          pythonToolEnabled
+            ? '; use run_python (auto-runs) for math, data, or charts (plt.show/savefig or .svg renders inline)'
+            : ''
+        }.${
           subAgentsEnabled
             ? '\n- Use spawn_subagents (1-3 parallel subtasks) to keep parent context lean.'
             : ''
@@ -782,10 +789,10 @@ export function buildHarnessSystemPrompt(
           compactionToolEnabled || routinesToolEnabled
             ? `\n- ${[
                 compactionToolEnabled
-                  ? 'Call compact_context only when a conversation grows long or the user asks.'
+                  ? 'Call compact_context only when long or asked.'
                   : '',
                 routinesToolEnabled
-                  ? 'Use routine_* tools only when asked to view/manage recurring schedules.'
+                  ? 'Use routine_* tools only when asked about schedules.'
                   : '',
               ]
                 .filter(Boolean)

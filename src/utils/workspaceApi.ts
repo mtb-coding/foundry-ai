@@ -277,3 +277,101 @@ export async function execWorkspaceCommand(
   });
   return await res.json();
 }
+
+export interface PythonOutputFileClient {
+  name: string;
+  mimeType: string;
+  kind: 'image' | 'text';
+  size: number;
+  base64?: string;
+  textContent?: string;
+}
+
+export interface PythonRunResponse {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  durationMs?: number;
+  files: PythonOutputFileClient[];
+  pythonVersion?: string;
+  sandboxBackend?: string;
+  blockedReason?: string;
+}
+
+export interface PythonRuntimeStatus {
+  ok: boolean;
+  available: boolean;
+  version: string;
+  packages: string[];
+  error?: string;
+}
+
+export async function getPythonRuntimeStatus(): Promise<PythonRuntimeStatus> {
+  try {
+    const res = await fetch('/api/python/status', {
+      headers: { ...foundryAuthHeaders() },
+    });
+    if (!res.ok) {
+      return { ok: false, available: false, version: '', packages: [], error: `HTTP ${res.status}` };
+    }
+    return await res.json();
+  } catch (err) {
+    return {
+      ok: false,
+      available: false,
+      version: '',
+      packages: [],
+      error: err instanceof Error ? err.message : 'Could not check Python status.',
+    };
+  }
+}
+
+export async function runPythonCode(
+  code: string,
+  options?: {
+    timeoutSec?: number;
+    files?: Record<string, string>;
+    signal?: AbortSignal;
+  }
+): Promise<PythonRunResponse> {
+  try {
+    const res = await fetch('/api/python/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({
+        code,
+        timeoutSec: options?.timeoutSec,
+        files: options?.files,
+      }),
+      signal: options?.signal,
+    });
+    const body = (await res.json().catch(() => null)) as PythonRunResponse | null;
+    if (body && typeof body.exitCode === 'number') {
+      return {
+        ...body,
+        files: Array.isArray(body.files) ? body.files : [],
+      };
+    }
+    return {
+      ok: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: `Foundry server returned HTTP ${res.status}.`,
+      files: [],
+    };
+  } catch (err) {
+    if (options?.signal?.aborted) {
+      return { ok: false, exitCode: 130, stdout: '', stderr: 'Python script aborted.', files: [] };
+    }
+    return {
+      ok: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: err instanceof Error ? err.message : 'Python execution failed.',
+      files: [],
+    };
+  }
+}
+
