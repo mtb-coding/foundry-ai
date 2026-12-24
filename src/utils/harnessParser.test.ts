@@ -693,8 +693,33 @@ test('buildHarnessSystemPrompt grounds enabled capabilities, encourages proactiv
   assert.match(disabled, /Workspace access is disabled for this run/);
 });
 
+test('buildHarnessSystemPrompt reports cached Python packages without churn and omits run_python when disabled', () => {
+  const withLibs = buildHarnessSystemPrompt('standard', '', {}, true, {
+    pythonToolEnabled: true,
+    pythonPackages: ['numpy', 'sympy', 'matplotlib'],
+  });
+  assert.match(withLibs, /\brun_python\b/);
+  assert.match(withLibs, /\(stdlib; libs: numpy, sympy, matplotlib\)/);
 
+  const stdlibOnly = buildHarnessSystemPrompt('standard', '', {}, true, {
+    pythonToolEnabled: true,
+    pythonPackages: [],
+  });
+  assert.match(stdlibOnly, /\brun_python\b/);
+  assert.match(stdlibOnly, /\(stdlib only\)/);
 
+  const unknown = buildHarnessSystemPrompt('standard', '', {}, true, {
+    pythonToolEnabled: true,
+    pythonPackages: undefined,
+  });
+  assert.match(unknown, /\brun_python\b/);
+  assert.doesNotMatch(unknown, /stdlib;/);
+  assert.doesNotMatch(unknown, /\(stdlib only\)/);
 
-
-
+  const disabled = buildHarnessSystemPrompt('standard', '', {}, true, {
+    pythonToolEnabled: false,
+    pythonPackages: ['numpy'],
+  });
+  assert.doesNotMatch(disabled, /\brun_python\b/);
+  assert.doesNotMatch(disabled, /stdlib; libs:/);
+});

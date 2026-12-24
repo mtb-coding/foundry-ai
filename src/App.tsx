@@ -163,6 +163,7 @@ import {
   bindLocalDirectory,
   deleteDiskFile,
   execWorkspaceCommand,
+  getPythonRuntimeStatus,
   readDiskText,
   runPythonCode,
   syncDiskWorkspace,
@@ -1180,7 +1181,24 @@ export default function App() {
   const [mcpTools, setMcpTools] = useState<McpToolDescriptor[]>([]);
   const mcpToolsRef = useRef<McpToolDescriptor[]>([]);
   mcpToolsRef.current = mcpTools;
+  const [pythonPackages, setPythonPackages] = useState<string[] | undefined>(undefined);
+  const pythonPackagesRef = useRef<string[] | undefined>(undefined);
+  pythonPackagesRef.current = pythonPackages;
   const activeContextOverheadRef = useRef<number>(0);
+
+  // Probe detected Python libraries once per session (server caches result, keeping KV cache stable).
+  useEffect(() => {
+    let cancelled = false;
+    void getPythonRuntimeStatus().then((status) => {
+      if (cancelled) return;
+      if (status.ok && status.available && Array.isArray(status.packages)) {
+        setPythonPackages(status.packages);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Sync theme class on <html>
   useEffect(() => {
@@ -2520,6 +2538,8 @@ export default function App() {
             workspaceAccessDisabled: resolvedWs.accessDisabled,
             findFilesToolEnabled: !resolvedWs.accessDisabled,
             runCommandEnabled: false,
+            pythonToolEnabled: settings.pythonToolEnabled !== false,
+            pythonPackages: pythonPackagesRef.current,
             workspaceScopeNote: resolvedWs.scopeNote,
             artifactVersions: linkedRoutineSession?.artifactVersions,
             profileName: activeProfile.name,
@@ -4399,6 +4419,8 @@ export default function App() {
         deepResearchMode: effectiveDeepResearchMode,
         workspaceReadOnly: effectivePlanMode,
         runCommandEnabled: !effectivePlanMode,
+        pythonToolEnabled: settings.pythonToolEnabled !== false,
+        pythonPackages: pythonPackagesRef.current,
         autoVerifyEnabled: settings.autoVerifyEnabled && !effectivePlanMode,
         repoRules: activeRepoRulesRef.current,
       };
@@ -5422,6 +5444,7 @@ export default function App() {
         ),
         mcpToolNames: mcpTools.map((t) => t.namespacedName),
         pythonToolEnabled: settings.pythonToolEnabled !== false,
+        pythonPackages,
         skills,
       }
     );
@@ -5479,6 +5502,7 @@ export default function App() {
     memories,
     skills,
     mcpTools,
+    pythonPackages,
   ]);
 
   activeContextOverheadRef.current =

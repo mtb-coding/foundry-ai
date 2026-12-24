@@ -528,6 +528,8 @@ export interface HarnessPromptOptions {
   findFilesToolEnabled?: boolean;
   runCommandEnabled?: boolean;
   pythonToolEnabled?: boolean;
+  /** Cached Python third-party libraries detected once per server run; undefined omits the note. */
+  pythonPackages?: string[];
   workspaceScopeNote?: string;
   rankedMemories?: MemoryEntry[];
   relevantMemoryIds?: string[];
@@ -641,6 +643,7 @@ export function buildHarnessSystemPrompt(
     findFilesToolEnabled = false,
     runCommandEnabled = true,
     pythonToolEnabled = true,
+    pythonPackages,
     profileName,
     profileInstructions,
     skills = [],
@@ -767,7 +770,13 @@ export function buildHarnessSystemPrompt(
         }
 - Use attach_file for downloadable chat files${
           pythonToolEnabled
-            ? '; use run_python (auto-runs) for math, data, or charts (plt.show/savefig or .svg renders inline)'
+            ? `; for equations, calculus, stats, or multi-step math, call run_python FIRST (auto-runs) before computing by hand—plt.show/savefig or .svg renders inline${
+                Array.isArray(pythonPackages)
+                  ? pythonPackages.length > 0
+                    ? ` (stdlib; libs: ${pythonPackages.join(', ')})`
+                    : ' (stdlib only)'
+                  : ''
+              }`
             : ''
         }.${
           subAgentsEnabled

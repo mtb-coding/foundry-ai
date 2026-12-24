@@ -339,4 +339,116 @@ describe('POST /api/app/update & update.bat', () => {
     assert.match(content, /\/XF \.env \.env\.local/);
     assert.doesNotMatch(content, /microsoft\/foundry/i);
   });
+
+  it('executes update.bat embedded Node helper cleanly for meta and hash modes without cmd.exe escaping hazards', async () => {
+    const os = await import('os');
+    const { execFileSync } = await import('child_process');
+    const scriptPath = resolveTrustedUpdaterScript(process.cwd());
+    assert.ok(scriptPath);
+    const content = fs.readFileSync(scriptPath, 'utf8');
+
+    const helperMatch = content.match(/set "NODE_RUN_HELPER=([^"]+)"/);
+    assert.ok(helperMatch, 'Expected NODE_RUN_HELPER bootstrap in update.bat');
+    const helperCode = helperMatch[1];
+
+    // Ensure the bootstrap one-liner has zero characters that Windows cmd.exe / EnableDelayedExpansion mangles
+    for (const bad of ['!', '^', '%', '&', '|', '<', '>', '\\"']) {
+      assert.equal(helperCode.includes(bad), false, `NODE_RUN_HELPER must not contain "${bad}"`);
+    }
+    assert.equal(content.includes('node -e "const fs=require(\'fs\'),crypto='), false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-updater-test-'));
+    try {
+      const crlfScriptPath = path.join(tmpDir, 'update-crlf.bat');
+      fs.writeFileSync(crlfScriptPath, content.replace(/\r?\n/g, '\r\n'), 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.22.0' }), 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'release.json'), JSON.stringify({ tag_name: 'v1.23.0' }), 'utf8');
+
+      for (const candidateBat of [scriptPath, crlfScriptPath]) {
+        const metaOut = path.join(tmpDir, 'meta.cmd');
+        const hashOut = path.join(tmpDir, 'dep-hash.txt');
+
+        execFileSync(process.execPath, ['-e', helperCode, candidateBat, 'meta', path.join(tmpDir, 'release.json'), metaOut], {
+          cwd: tmpDir,
+        });
+        const metaText = fs.readFileSync(metaOut, 'utf8');
+        assert.match(metaText, /set "CURRENT_VER=1\.22\.0"/);
+        assert.match(metaText, /set "LATEST_TAG=v1\.23\.0"/);
+        assert.match(metaText, /set "LATEST_VER=1\.23\.0"/);
+        assert.match(metaText, /set "IS_NEWER=1"/);
+        const beforeMatch = metaText.match(/set "DEP_HASH_BEFORE=([0-9a-f]{64})"/);
+        assert.ok(beforeMatch, 'Expected 64-char SHA-256 DEP_HASH_BEFORE');
+
+        execFileSync(process.execPath, ['-e', helperCode, candidateBat, 'hash', hashOut], {
+          cwd: tmpDir,
+        });
+        assert.equal(fs.readFileSync(hashOut, 'utf8').trim(), beforeMatch[1]);
+      }
+
+      // Reject unsafe tag_name values (e.g., batch injection attempts)
+      const badRel = path.join(tmpDir, 'bad-release.json');
+      fs.writeFileSync(badRel, JSON.stringify({ tag_name: 'v1.23.0"&calc' }), 'utf8');
+      assert.throws(() => {
+        execFileSync(process.execPath, ['-e', helperCode, scriptPath, 'meta', badRel, path.join(tmpDir, 'bad.cmd')], {
+          cwd: tmpDir,
+          stdio: 'pipe',
+        });
+      });
+
+      // Same version produces IS_NEWER=0
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.23.0' }), 'utf8');
+      const sameMeta = path.join(tmpDir, 'same-meta.cmd');
+      execFileSync(process.execPath, ['-e', helperCode, scriptPath, 'meta', path.join(tmpDir, 'release.json'), sameMeta], {
+        cwd: tmpDir,
+      });
+      assert.match(fs.readFileSync(sameMeta, 'utf8'), /set "IS_NEWER=0"/);
+
+      // sync-manifest records release files, removes stale upstream files, and preserves user/secret files
+      const srcV1 = path.join(tmpDir, 'src-v1');
+      const srcV2 = path.join(tmpDir, 'src-v2');
+      const targetApp = path.join(tmpDir, 'target-app');
+      const manifestPath = path.join(targetApp, '.foundry', 'updater-manifest.json');
+      fs.mkdirSync(path.join(srcV1, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(srcV2, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(targetApp, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(srcV1, 'src', 'keep.ts'), 'export const k = 1;', 'utf8');
+      fs.writeFileSync(path.join(srcV1, 'src', 'old.ts'), 'export const o = 1;', 'utf8');
+      fs.writeFileSync(path.join(srcV2, 'src', 'keep.ts'), 'export const k = 2;', 'utf8');
+      fs.writeFileSync(path.join(targetApp, 'src', 'keep.ts'), 'export const k = 2;', 'utf8');
+      fs.writeFileSync(path.join(targetApp, 'src', 'old.ts'), 'export const o = 1;', 'utf8');
+      fs.writeFileSync(path.join(targetApp, 'src', 'my-custom-helper.ts'), 'export const u = 1;', 'utf8');
+      fs.writeFileSync(path.join(targetApp, '.env'), 'SECRET=keep', 'utf8');
+      fs.writeFileSync(path.join(targetApp, 'local.db'), 'sqlite', 'utf8');
+
+      execFileSync(process.execPath, ['-e', helperCode, scriptPath, 'sync-manifest', srcV1, targetApp, manifestPath], {
+        cwd: tmpDir,
+      });
+      // Inject a malicious traversal/protected entry into the old manifest to prove pruning ignores it
+      const hackedManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      hackedManifest.files.push('.env', 'local.db', '../package.json');
+      fs.writeFileSync(manifestPath, JSON.stringify(hackedManifest), 'utf8');
+
+      execFileSync(process.execPath, ['-e', helperCode, scriptPath, 'sync-manifest', srcV2, targetApp, manifestPath], {
+        cwd: tmpDir,
+      });
+      assert.equal(fs.existsSync(path.join(targetApp, 'src', 'old.ts')), false, 'stale shipped file should be pruned');
+      assert.equal(fs.existsSync(path.join(targetApp, 'src', 'keep.ts')), true, 'current shipped file must stay');
+      assert.equal(fs.existsSync(path.join(targetApp, 'src', 'my-custom-helper.ts')), true, 'user-added file must stay');
+      assert.equal(fs.existsSync(path.join(targetApp, '.env')), true, '.env must never be pruned');
+      assert.equal(fs.existsSync(path.join(targetApp, 'local.db')), true, 'local.db must never be pruned');
+      assert.equal(fs.existsSync(path.join(tmpDir, 'package.json')), true, 'parent path must never be pruned');
+
+      // Verify hardened batch safeguards are present
+      assert.match(content, /setlocal DisableDelayedExpansion/);
+      assert.match(content, /git status --porcelain --untracked-files=no/);
+      assert.doesNotMatch(content, /git stash push -u/);
+      assert.match(content, /git stash pop/);
+      assert.match(content, /taskkill \/PID !WAIT_PID! \/T \/F/);
+      assert.match(content, /node_modules\\\.bin\\vite\.cmd/);
+      assert.match(content, /detached HEAD/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
+

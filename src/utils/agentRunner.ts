@@ -365,7 +365,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'run_python',
-      description: 'Auto-run Python 3 for math, data, or charts (.png/.svg).',
+      description: 'Call first before mental math for equations, calculus, stats, or charts (.png/.svg); auto-runs.',
       parameters: {
         type: 'object',
         properties: {

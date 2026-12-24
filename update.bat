@@ -1,17 +1,19 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 title Foundry - Updater
 
 :: ==========================================================================
 :: Foundry Local PC Updater (mtb-coding/foundry-ai)
 :: - Pulls the latest GitHub release efficiently (git fast-path or ZIP mirror)
-:: - Preserves user data (.foundry\, .env*, local workspaces, logs)
+:: - Preserves user data (.foundry\, .env*, local workspaces, untracked files)
+:: - Removes stale files on ZIP updates via managed release manifest
 :: - Skips npm install when package.json / lockfile did not change
 :: - Safe self-update via %TEMP% copy so update.bat can update itself cleanly
 :: ==========================================================================
 
 set "REPO=mtb-coding/foundry-ai"
 set "IS_RUNNER=0"
+set "SELF_BAT=%~f0"
 set "TARGET_DIR=%~dp0"
 set "WAIT_PID="
 set "AUTO_RESTART=0"
@@ -53,10 +55,13 @@ goto parse_args
 :: Strip trailing backslash from TARGET_DIR (unless drive root like C:\)
 if "%TARGET_DIR:~-1%"=="\" if not "%TARGET_DIR:~1%"==":\" set "TARGET_DIR=%TARGET_DIR:~0,-1%"
 
+:: Enable delayed expansion AFTER capturing %~dp0 / %~f0 / %~2 so paths containing '!' are preserved verbatim
+setlocal EnableDelayedExpansion
+
 :: Relocate to %TEMP% on first invocation so overwriting update.bat never corrupts execution
 if "!IS_RUNNER!"=="0" (
     set "RUNNER_SCRIPT=%TEMP%\foundry-updater-runner-%RANDOM%.bat"
-    copy /y "%~f0" "!RUNNER_SCRIPT!" >nul 2>nul
+    copy /y "!SELF_BAT!" "!RUNNER_SCRIPT!" >nul 2>nul
     if !ERRORLEVEL! EQU 0 (
         set "FORWARD_FLAGS=--runner --dir "!TARGET_DIR!""
         if not "!WAIT_PID!"=="" set "FORWARD_FLAGS=!FORWARD_FLAGS! --wait-pid !WAIT_PID!"
@@ -123,7 +128,13 @@ if not "!WAIT_PID!"=="" (
     if !PID_EXITED! EQU 0 (
         echo [WARN] Foundry server ^(PID !WAIT_PID!^) is still running; attempting graceful stop...
         taskkill /PID !WAIT_PID! /T >nul 2>nul
-        ping -n 3 127.0.0.1 >nul
+        ping -n 4 127.0.0.1 >nul
+        tasklist /FI "PID eq !WAIT_PID!" /NH 2>nul | findstr /R /C:" !WAIT_PID! " >nul
+        if !ERRORLEVEL! EQU 0 (
+            echo [WARN] Server did not exit gracefully; force-stopping PID !WAIT_PID!...
+            taskkill /PID !WAIT_PID! /T /F >nul 2>nul
+            ping -n 3 127.0.0.1 >nul
+        )
     )
     echo.
 )
@@ -135,17 +146,23 @@ set "WORK_TMP=%TEMP%\foundry-update-%RANDOM%-%RANDOM%"
 mkdir "!WORK_TMP!" >nul 2>nul
 set "RELEASE_JSON=!WORK_TMP!\release.json"
 set "META_ENV=!WORK_TMP!\meta.cmd"
+set "MANIFEST_FILE=!TARGET_DIR!\.foundry\updater-manifest.json"
+set "NODE_RUN_HELPER=const fs=require('fs'),s=fs.readFileSync(process.argv[1],'utf8'),m='rem //FOUNDRY_'+'JS_START',e='rem //FOUNDRY_'+'JS_END',a=s.indexOf(m),b=s.indexOf(e);if(a===-1)process.exit(3);if(b===-1)process.exit(3);new Function('require','process','args',s.slice(a+m.length,b))(require,process,process.argv.slice(2));"
 
 curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: Foundry-Updater" "https://api.github.com/repos/%REPO%/releases/latest" -o "!RELEASE_JSON!"
 if !ERRORLEVEL! NEQ 0 (
     echo [ERROR] Could not fetch latest release info from github.com/%REPO%.
-    echo Check your internet connection or GitHub API rate limit and try again.
+    echo Check your internet connection, confirm a non-prerelease exists, or wait if GitHub API rate-limited you.
     goto cleanup_fail
 )
 
-:: Parse release JSON, compare SemVer, and snapshot dependency fingerprint via Node.js
-node -e "const fs=require('fs'),crypto=require('crypto');const rel=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const pkg=fs.existsSync('package.json')?JSON.parse(fs.readFileSync('package.json','utf8')):{};const cur=String(pkg.version||'0.0.0').trim().replace(/^v/i,'').replace(/[^0-9A-Za-z._+-]/g,'')||'0.0.0';const tag=String(rel.tag_name||'').trim();if(!/^[0-9A-Za-z._-]+$/.test(tag)){console.error('Invalid release tag');process.exit(2);}const lat=tag.replace(/^v/i,'');const parse=s=>{const m=s.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/);return m?[+m[1],+(m[2]||0),+(m[3]||0),m[4]||'']:null;};const cmp=(a,b)=>{const pa=parse(a),pb=parse(b);if(!pa||!pb)return a===b?0:1;for(let i=0;i<3;i++)if(pa[i]!==pb[i])return pa[i]>pb[i]?1:-1;if(!pa[3]&&!pb[3])return 0;if(!pa[3])return 1;if(!pb[3])return -1;return pa[3]===pb[3]?0:(pa[3]>pb[3]?1:-1);};const newer=cmp(lat,cur)>0?'1':'0';const h=crypto.createHash('sha256');for(const f of ['package.json','package-lock.json','bun.lock']){if(fs.existsSync(f)){h.update(f);h.update(fs.readFileSync(f));}}const depHash=h.digest('hex');const out=['set \"CURRENT_VER='+cur+'\"','set \"LATEST_TAG='+tag+'\"','set \"LATEST_VER='+lat+'\"','set \"IS_NEWER='+newer+'\"','set \"DEP_HASH_BEFORE='+depHash+'\"'].join('\r\n')+'\r\n';fs.writeFileSync(process.argv[2],out,'utf8');" "!RELEASE_JSON!" "!META_ENV!"
+:: Parse release JSON, compare SemVer, and snapshot dependency fingerprint via embedded Node.js helper
+node -e "!NODE_RUN_HELPER!" "!SELF_BAT!" meta "!RELEASE_JSON!" "!META_ENV!"
 if !ERRORLEVEL! NEQ 0 (
+    echo [ERROR] Failed to parse GitHub release metadata.
+    goto cleanup_fail
+)
+if not exist "!META_ENV!" (
     echo [ERROR] Failed to parse GitHub release metadata.
     goto cleanup_fail
 )
@@ -178,45 +195,68 @@ echo [2/5] Updating via Git ^(fast delta fetch for !LATEST_TAG!^)...
 :: Ensure origin points to mtb-coding/foundry-ai before fetching
 set "ORIGIN_URL="
 for /f "tokens=*" %%u in ('git remote get-url origin 2^>nul') do set "ORIGIN_URL=%%u"
-echo !ORIGIN_URL! | findstr /i "mtb-coding/foundry-ai" >nul
+echo "!ORIGIN_URL!" | findstr /i "mtb-coding/foundry-ai" >nul
 if !ERRORLEVEL! NEQ 0 (
     echo [WARN] Git origin does not point to %REPO%; switching to release ZIP update.
     goto update_via_zip
 )
 
-:: Safely stash any uncommitted local changes so nothing is lost
+set "ORIG_BRANCH="
+for /f "tokens=*" %%b in ('git rev-parse --abbrev-ref HEAD 2^>nul') do set "ORIG_BRANCH=%%b"
+
+:: Safely stash tracked local modifications only (never sweep untracked user files into git stash)
 set "STASHED=0"
-for /f "tokens=*" %%s in ('git status --porcelain 2^>nul') do set "STASHED=1"
+for /f "tokens=*" %%s in ('git status --porcelain --untracked-files=no 2^>nul') do set "STASHED=1"
 if "!STASHED!"=="1" (
-    echo Saving local changes to git stash before updating...
-    git stash push -u -m "foundry-auto-update-before-!LATEST_TAG!" >nul
+    echo Saving tracked local changes to git stash before updating...
+    git stash push -m "foundry-auto-update-before-!LATEST_TAG!" >nul
     if !ERRORLEVEL! NEQ 0 (
-        echo [WARN] Could not stash local changes; falling back to release ZIP update.
+        echo [WARN] Could not stash tracked local changes; falling back to release ZIP update.
         goto update_via_zip
     )
 )
 
-git fetch --no-tags origin "refs/tags/!LATEST_TAG!:refs/tags/!LATEST_TAG!" 2>nul
+git fetch --no-tags --force origin "refs/tags/!LATEST_TAG!:refs/tags/!LATEST_TAG!" 2>nul
 if !ERRORLEVEL! NEQ 0 (
-    git fetch --tags origin
+    git fetch --tags --force origin
     if !ERRORLEVEL! NEQ 0 (
         echo [WARN] Git fetch failed; falling back to release ZIP update.
+        if "!STASHED!"=="1" (
+            echo Restoring your stashed local changes...
+            git stash pop >nul 2>nul
+            if !ERRORLEVEL! NEQ 0 echo [WARN] Could not auto-restore stash; run "git stash pop" manually.
+            set "STASHED=0"
+        )
         goto update_via_zip
     )
 )
 
 :: Try fast-forwarding current branch if possible, otherwise check out the release tag cleanly
+set "DETACHED_NOTICE=0"
 git merge --ff-only "refs/tags/!LATEST_TAG!" >nul 2>nul
 if !ERRORLEVEL! NEQ 0 (
     git checkout --force "refs/tags/!LATEST_TAG!"
     if !ERRORLEVEL! NEQ 0 (
         echo [ERROR] Failed to check out !LATEST_TAG!.
+        if "!STASHED!"=="1" (
+            echo Restoring your stashed local changes...
+            git stash pop >nul 2>nul
+            if !ERRORLEVEL! NEQ 0 echo [WARN] Could not auto-restore stash; run "git stash pop" manually.
+        )
         goto cleanup_fail
     )
+    set "DETACHED_NOTICE=1"
 )
 
+if "!DETACHED_NOTICE!"=="1" (
+    if not "!ORIG_BRANCH!"=="" if not "!ORIG_BRANCH!"=="HEAD" (
+        echo Note: Checked out release tag !LATEST_TAG! ^(detached HEAD^). Return anytime with: git checkout !ORIG_BRANCH!
+    ) else (
+        echo Note: Checked out release tag !LATEST_TAG! ^(detached HEAD^).
+    )
+)
 if "!STASHED!"=="1" (
-    echo Note: Your previous uncommitted changes were safely stored in "git stash list".
+    echo Note: Your previous tracked local edits were safely saved in "git stash list".
 )
 echo.
 goto after_file_sync
@@ -261,14 +301,28 @@ if !ROBO_RC! GEQ 8 (
     echo [ERROR] File sync encountered errors ^(robocopy code !ROBO_RC!^).
     goto cleanup_fail
 )
+
+:: Remove only files shipped in the previous release manifest that were deleted/renamed upstream
+node -e "!NODE_RUN_HELPER!" "!SELF_BAT!" sync-manifest "!SRC_ROOT!" "!TARGET_DIR!" "!MANIFEST_FILE!"
+if !ERRORLEVEL! NEQ 0 (
+    echo [WARN] Could not prune stale files from previous release manifest ^(update files were still synced^).
+)
 echo.
 
 :after_file_sync
 :: Step 3: Only reinstall npm dependencies when package.json / lockfile changed or node_modules missing
+set "DEP_HASH_FILE=!WORK_TMP!\dep-hash.txt"
 set "DEP_HASH_AFTER="
-for /f "tokens=*" %%h in ('node -e "const fs=require('fs'),crypto=require('crypto');const h=crypto.createHash('sha256');for(const f of ['package.json','package-lock.json','bun.lock']){if(fs.existsSync(f)){h.update(f);h.update(fs.readFileSync(f));}}console.log(h.digest('hex'));"') do set "DEP_HASH_AFTER=%%h"
+node -e "!NODE_RUN_HELPER!" "!SELF_BAT!" hash "!DEP_HASH_FILE!"
+if !ERRORLEVEL! EQU 0 if exist "!DEP_HASH_FILE!" (
+    set /p DEP_HASH_AFTER=<"!DEP_HASH_FILE!"
+)
 
-if not exist "node_modules\.bin\tsx.cmd" (
+set "NEEDS_INSTALL=0"
+if not exist "node_modules\.bin\tsx.cmd" set "NEEDS_INSTALL=1"
+if not exist "node_modules\.bin\vite.cmd" set "NEEDS_INSTALL=1"
+
+if "!NEEDS_INSTALL!"=="1" (
     echo [3/5] Installing npm dependencies ^(node_modules incomplete^)...
     call npm install --legacy-peer-deps
     if !ERRORLEVEL! NEQ 0 (
@@ -320,3 +374,164 @@ echo.
 echo Update did not complete. Your local data ^(.foundry\ and .env^) was not modified.
 pause
 exit /b 1
+
+:: ==========================================================================
+:: Embedded Node.js helper (never executed by cmd.exe; read by Node from !SELF_BAT!)
+:: Avoids all cmd.exe / EnableDelayedExpansion escaping bugs (^, !, &, |, <, >)
+:: ==========================================================================
+rem //FOUNDRY_JS_START
+const fs = require('fs');
+const path = require('path');
+const nodeCrypto = require('crypto');
+
+const EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'dist', '.foundry', '.aistudio', 'screenshots']);
+
+function isProtectedRelativePath(relPosix) {
+  const norm = String(relPosix || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!norm || norm.includes('\0') || norm.split('/').includes('..')) return true;
+  const parts = norm.split('/');
+  if (EXCLUDED_DIRS.has(parts[0])) return true;
+  const base = parts[parts.length - 1];
+  if (/^\.env(?:\.|$)/i.test(base) && base.toLowerCase() !== '.env.example') return true;
+  if (/\.(?:db|db-wal|db-shm|log)$/i.test(base)) return true;
+  return false;
+}
+
+function listManagedFiles(rootDir) {
+  const out = [];
+  const walk = (absDir, relPrefix) => {
+    const entries = fs.readdirSync(absDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const relPosix = relPrefix ? relPrefix + '/' + entry.name : entry.name;
+      if (isProtectedRelativePath(relPosix)) continue;
+      const absPath = path.join(absDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(absPath, relPosix);
+      } else if (entry.isFile()) {
+        out.push(relPosix);
+      }
+    }
+  };
+  walk(rootDir, '');
+  out.sort();
+  return out;
+}
+
+function computeDepHash() {
+  const h = nodeCrypto.createHash('sha256');
+  for (const f of ['package.json', 'package-lock.json', 'bun.lock']) {
+    if (fs.existsSync(f)) {
+      h.update(f);
+      h.update(fs.readFileSync(f));
+    }
+  }
+  return h.digest('hex');
+}
+
+function parseSemver(s) {
+  const m = String(s || '').match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/);
+  return m ? [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0), m[4] || ''] : null;
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return a === b ? 0 : 1;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  if (!pa[3] && !pb[3]) return 0;
+  if (!pa[3]) return 1;
+  if (!pb[3]) return -1;
+  return pa[3] === pb[3] ? 0 : pa[3] > pb[3] ? 1 : -1;
+}
+
+function pruneEmptyParents(filePath, resolvedRoot) {
+  let dir = path.dirname(filePath);
+  while (dir.startsWith(resolvedRoot + path.sep) && dir !== resolvedRoot) {
+    try {
+      if (fs.readdirSync(dir).length === 0) {
+        fs.rmdirSync(dir);
+        dir = path.dirname(dir);
+      } else {
+        break;
+      }
+    } catch {
+      break;
+    }
+  }
+}
+
+const mode = args[0];
+if (mode === 'hash') {
+  const outPath = args[1];
+  if (!outPath) process.exit(2);
+  fs.writeFileSync(outPath, computeDepHash(), 'utf8');
+} else if (mode === 'meta') {
+  const relPath = args[1];
+  const metaOutPath = args[2];
+  if (!relPath || !metaOutPath) process.exit(2);
+  const rel = JSON.parse(fs.readFileSync(relPath, 'utf8'));
+  const pkg = fs.existsSync('package.json')
+    ? JSON.parse(fs.readFileSync('package.json', 'utf8'))
+    : {};
+  const cur =
+    String(pkg.version || '0.0.0')
+      .trim()
+      .replace(/^v/i, '')
+      .replace(/[^0-9A-Za-z._+-]/g, '') || '0.0.0';
+  const tag = String(rel.tag_name || '').trim();
+  if (!/^[0-9A-Za-z._-]+$/.test(tag)) {
+    console.error('Invalid release tag');
+    process.exit(2);
+  }
+  const lat = tag.replace(/^v/i, '');
+  const newer = compareSemver(lat, cur) > 0 ? '1' : '0';
+  const depHash = computeDepHash();
+  const out =
+    [
+      'set "CURRENT_VER=' + cur + '"',
+      'set "LATEST_TAG=' + tag + '"',
+      'set "LATEST_VER=' + lat + '"',
+      'set "IS_NEWER=' + newer + '"',
+      'set "DEP_HASH_BEFORE=' + depHash + '"',
+    ].join('\r\n') + '\r\n';
+  fs.writeFileSync(metaOutPath, out, 'utf8');
+} else if (mode === 'sync-manifest') {
+  const srcRoot = args[1];
+  const targetDir = args[2];
+  const manifestPath = args[3];
+  if (!srcRoot || !targetDir || !manifestPath) process.exit(2);
+
+  const resolvedTarget = path.resolve(targetDir);
+  const nextFiles = listManagedFiles(srcRoot);
+  const nextSet = new Set(nextFiles);
+
+  if (fs.existsSync(manifestPath)) {
+    try {
+      const prevRaw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      const prevFiles = Array.isArray(prevRaw && prevRaw.files) ? prevRaw.files : [];
+      for (const rel of prevFiles) {
+        if (typeof rel !== 'string' || nextSet.has(rel) || isProtectedRelativePath(rel)) continue;
+        const abs = path.resolve(resolvedTarget, rel);
+        if (!abs.startsWith(resolvedTarget + path.sep)) continue;
+        try {
+          if (fs.existsSync(abs) && fs.lstatSync(abs).isFile()) {
+            fs.unlinkSync(abs);
+            pruneEmptyParents(abs, resolvedTarget);
+          }
+        } catch {
+          // Keep going if a stale file is locked or already removed
+        }
+      }
+    } catch {
+      // Ignore corrupt previous manifest and rewrite cleanly
+    }
+  }
+
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify({ files: nextFiles }, null, 2) + '\n', 'utf8');
+} else {
+  process.exit(2);
+}
+rem //FOUNDRY_JS_END

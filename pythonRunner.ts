@@ -120,6 +120,7 @@ const PROBED_PACKAGES = [
   'pandas',
   'scipy',
   'sympy',
+  'mpmath',
   'PIL',
   'seaborn',
   'plotly',
@@ -226,8 +227,11 @@ export function analyzePythonScriptSafety(code: string): PythonSafetyResult {
     }
   }
 
-  // 2. Check dynamic import / exec / eval / reflection escapes
-  if (/\b(?:__import__|eval|exec|compile|breakpoint|globals)\s*\(/.test(stripped)) {
+  // 2. Check dynamic import / exec / eval / reflection escapes (allow method calls like re.compile())
+  if (
+    /\b(?:__import__|eval|exec|breakpoint|globals)\s*\(/.test(stripped) ||
+    /(?<!\.)\bcompile\s*\(/.test(stripped)
+  ) {
     return {
       safe: false,
       reason: 'Dynamic execution primitives (exec/eval/__import__) are blocked in automatic Python scratchpad mode.',
@@ -311,7 +315,18 @@ export function detectPythonRuntime(forceRefresh = false): PythonRuntimeInfo {
     return cachedRuntime;
   }
 
-  const candidates: Array<{ command: string; argsPrefix: string[] }> =
+  const venvCandidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.cwd(), '.venv', 'Scripts', 'python.exe'),
+          path.join(process.cwd(), 'venv', 'Scripts', 'python.exe'),
+        ]
+      : [
+          path.join(process.cwd(), '.venv', 'bin', 'python'),
+          path.join(process.cwd(), 'venv', 'bin', 'python'),
+        ];
+
+  const systemCandidates: Array<{ command: string; argsPrefix: string[] }> =
     process.platform === 'win32'
       ? [
           { command: 'py', argsPrefix: ['-3'] },
@@ -322,6 +337,19 @@ export function detectPythonRuntime(forceRefresh = false): PythonRuntimeInfo {
           { command: 'python3', argsPrefix: [] },
           { command: 'python', argsPrefix: [] },
         ];
+
+  const candidates: Array<{ command: string; argsPrefix: string[] }> = [
+    ...venvCandidates
+      .filter((p) => {
+        try {
+          return fs.existsSync(p);
+        } catch {
+          return false;
+        }
+      })
+      .map((command) => ({ command, argsPrefix: [] })),
+    ...systemCandidates,
+  ];
 
   const probeScript = [
     'import json, sys, importlib.util',

@@ -38,6 +38,21 @@ with open("chart.svg", "w") as f:
 `).safe,
     true
   );
+
+  assert.equal(
+    analyzePythonScriptSafety(`
+import re
+import sympy as sp
+import pandas as pd
+from scipy import optimize
+pat = re.compile(r"\\d+")
+x = sp.Symbol("x")
+print(sp.solve(3*x**2 - 14*x + 3, x))
+df = pd.DataFrame({"x": [1, 2, 3]})
+print(df.describe(), optimize.minimize_scalar(lambda t: (t - 2)**2).x, pat.findall("a1b2"))
+`).safe,
+    true
+  );
 });
 
 test('analyzePythonScriptSafety blocks shell, network, destructive OS, reflection, and path traversal scripts', () => {
@@ -52,6 +67,7 @@ test('analyzePythonScriptSafety blocks shell, network, destructive OS, reflectio
     'import ctypes\nctypes.CDLL(None)',
     '__import__("os").system("id")',
     'eval("1+1")',
+    'compile("1+1", "<x>", "eval")',
     'x = ().__class__.__base__.__subclasses__()',
     'open("/etc/passwd").read()',
     'open("../secret.env").read()',
