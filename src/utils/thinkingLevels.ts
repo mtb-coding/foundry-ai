@@ -71,6 +71,56 @@ export const TOGGLE_THINKING_CAPABILITY: ModelThinkingCapability = {
   canDisable: true,
 };
 
+const THINKING_MODE_RANK: Record<ModelThinkingCapability['mode'], number> = {
+  none: 0,
+  toggle: 1,
+  levels: 2,
+};
+
+/**
+ * Merges an incoming thinking capability with an existing one without downgrading
+ * a confirmed `'levels'` or `'toggle'` capability to a weaker tier (e.g. when a
+ * router `/props` probe misses template tags or finishes before a model loads).
+ */
+export function mergeThinkingCapabilityMonotonic(
+  existing: ModelThinkingCapability | undefined,
+  incoming: ModelThinkingCapability
+): ModelThinkingCapability {
+  if (!existing || existing.mode === 'none') {
+    return incoming;
+  }
+  const existingRank = THINKING_MODE_RANK[existing.mode];
+  const incomingRank = THINKING_MODE_RANK[incoming.mode];
+  if (incomingRank < existingRank) {
+    return existing;
+  }
+  if (incoming.mode === 'levels') {
+    return incoming;
+  }
+  return existing;
+}
+
+/**
+ * Detects whether any assistant message in the provided history attributed to
+ * `activeModel` already contains non-empty thinking/reasoning text.
+ */
+export function hasThinkingTextInMessages(
+  messages: ReadonlyArray<{ role: string; model?: string; thinking?: string }>,
+  activeModel: string
+): boolean {
+  const target = activeModel.trim();
+  if (!target) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== 'assistant') continue;
+    if (typeof msg.model !== 'string' || msg.model.trim() !== target) continue;
+    if (typeof msg.thinking === 'string' && msg.thinking.trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const EFFORT_RANK: Record<ThinkingEffort, number> = {
   off: 0,
   minimal: 1,

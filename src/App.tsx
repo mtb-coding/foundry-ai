@@ -73,6 +73,9 @@ import type {
 } from './types/harness';
 import {
   NO_THINKING_CAPABILITY,
+  TOGGLE_THINKING_CAPABILITY,
+  hasThinkingTextInMessages,
+  mergeThinkingCapabilityMonotonic,
   resolveModelThinkingCapability,
 } from './utils/thinkingLevels';
 import {
@@ -1114,6 +1117,9 @@ export default function App() {
   const [thinkingCapability, setThinkingCapability] = useState<ModelThinkingCapability>(
     NO_THINKING_CAPABILITY
   );
+  const thinkingCapabilityRef = useRef<ModelThinkingCapability>(NO_THINKING_CAPABILITY);
+  thinkingCapabilityRef.current = thinkingCapability;
+  const [llamaPropsProbeNonce, setLlamaPropsProbeNonce] = useState(0);
   const [visionSupported, setVisionSupported] = useState(false);
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
@@ -1772,9 +1778,47 @@ export default function App() {
     return chatModels[0]?.name || availableModels[0]?.name || DEMO_LOCAL_MODELS[0].name;
   }, [chatModels, availableModels, activeSession.model]);
 
+  const activeModelRef = useRef(activeModel);
+  activeModelRef.current = activeModel;
+
   const isVerifiedLiveModel = useMemo(
     () => liveModels.some((m) => m.name === activeModel),
     [liveModels, activeModel]
+  );
+
+  const recordLearnedOpenAiThinking = useCallback(
+    (modelName: string) => {
+      const target = modelName.trim();
+      if (!target) return;
+      const endpoint = settingsRef.current.openaiEndpoint;
+      const learnedCap = cacheOpenAiThinkingCapability(endpoint, target, TOGGLE_THINKING_CAPABILITY);
+      if (target === activeModelRef.current) {
+        setThinkingCapability((prev) => mergeThinkingCapabilityMonotonic(prev, learnedCap));
+        setThinkingSupported(true);
+      }
+      setLiveModels((prev) => {
+        const idx = prev.findIndex((m) => m.name === target);
+        if (idx === -1) return prev;
+        const current = prev[idx];
+        const nextCap = mergeThinkingCapabilityMonotonic(current.thinkingCapability, learnedCap);
+        const nextBool = nextCap.mode !== 'none';
+        if (
+          current.supportsThinking === nextBool &&
+          current.thinkingCapability?.mode === nextCap.mode &&
+          current.thinkingCapability?.levels.join(',') === nextCap.levels.join(',')
+        ) {
+          return prev;
+        }
+        const next = [...prev];
+        next[idx] = {
+          ...current,
+          supportsThinking: nextBool,
+          thinkingCapability: nextCap,
+        };
+        return next;
+      });
+    },
+    []
   );
 
   // Always inspect llama-server /props for thinking capabilities (toggle vs multi-level effort)
@@ -1832,9 +1876,13 @@ export default function App() {
             })
           : undefined;
       if (activeModel && detectedCapability) {
-        cacheOpenAiThinkingCapability(settings.openaiEndpoint, activeModel, detectedCapability);
-        setThinkingCapability(detectedCapability);
-        setThinkingSupported(detectedCapability.mode !== 'none');
+        const mergedCap = cacheOpenAiThinkingCapability(
+          settings.openaiEndpoint,
+          activeModel,
+          detectedCapability
+        );
+        setThinkingCapability((prev) => mergeThinkingCapabilityMonotonic(prev, mergedCap));
+        setThinkingSupported(mergedCap.mode !== 'none');
       }
       if (activeModel && (syncedCtx || res.props.isVision !== undefined || detectedCapability)) {
         setLiveModels((prev) => {
@@ -1843,9 +1891,11 @@ export default function App() {
             if (m.name !== activeModel) return m;
             const nextCtx = syncedCtx ?? m.contextLength;
             const nextVision = res.props.isVision !== undefined ? res.props.isVision : m.isVision;
-            const nextCap = detectedCapability ?? m.thinkingCapability;
-            const nextThinkingBool = detectedCapability
-              ? detectedCapability.mode !== 'none'
+            const nextCap = detectedCapability
+              ? mergeThinkingCapabilityMonotonic(m.thinkingCapability, detectedCapability)
+              : m.thinkingCapability;
+            const nextThinkingBool = nextCap
+              ? nextCap.mode !== 'none'
               : m.supportsThinking;
             const capChanged =
               Boolean(detectedCapability) &&
@@ -1886,6 +1936,22 @@ export default function App() {
     llamaConfiguredPort,
     connectionStatus.ok,
     activeModel,
+    llamaPropsProbeNonce,
+  ]);
+
+  // Learn thinking capability from previously saved assistant messages for the active OpenAI/llama.cpp model
+  useEffect(() => {
+    if (settings.demoMode || settings.provider !== 'openai' || !activeModel) return;
+    if (hasThinkingTextInMessages(activeSession.messages, activeModel)) {
+      recordLearnedOpenAiThinking(activeModel);
+    }
+  }, [
+    settings.demoMode,
+    settings.provider,
+    settings.openaiEndpoint,
+    activeModel,
+    activeSession.messages,
+    recordLearnedOpenAiThinking,
   ]);
 
   useEffect(() => {
@@ -1926,13 +1992,36 @@ export default function App() {
       return;
     }
     if (settings.provider === 'openai') {
-      if (currentInfo?.thinkingCapability) {
-        return;
-      }
       const learned = getCachedOpenAiThinkingCapability(settings.openaiEndpoint, activeModel);
-      if (learned && learned.mode !== 'none') {
-        setThinkingCapability(learned);
+      const mergedExisting = learned
+        ? mergeThinkingCapabilityMonotonic(currentInfo?.thinkingCapability, learned)
+        : currentInfo?.thinkingCapability;
+      if (mergedExisting && mergedExisting.mode !== 'none') {
+        setThinkingCapability(mergedExisting);
         setThinkingSupported(true);
+        if (
+          currentInfo &&
+          (currentInfo.thinkingCapability?.mode !== mergedExisting.mode ||
+            currentInfo.thinkingCapability?.levels.join(',') !== mergedExisting.levels.join(',') ||
+            !currentInfo.supportsThinking)
+        ) {
+          setLiveModels((prev) => {
+            const idx = prev.findIndex((m) => m.name === activeModel);
+            if (idx === -1) return prev;
+            const target = prev[idx];
+            const nextCap = mergeThinkingCapabilityMonotonic(
+              target.thinkingCapability,
+              mergedExisting
+            );
+            const next = [...prev];
+            next[idx] = {
+              ...target,
+              supportsThinking: nextCap.mode !== 'none',
+              thinkingCapability: nextCap,
+            };
+            return next;
+          });
+        }
         return;
       }
     }
@@ -1943,19 +2032,34 @@ export default function App() {
       provider: settings.provider,
     }).then((caps) => {
       if (cancelled) return;
-      setThinkingCapability(caps.thinkingCapability);
-      setThinkingSupported(caps.thinking);
+      const isOpenAi = settings.provider === 'openai';
+      const learned = isOpenAi
+        ? getCachedOpenAiThinkingCapability(settings.openaiEndpoint, activeModel)
+        : undefined;
+      const resolvedCap = isOpenAi
+        ? mergeThinkingCapabilityMonotonic(
+            mergeThinkingCapabilityMonotonic(currentInfo?.thinkingCapability, learned ?? NO_THINKING_CAPABILITY),
+            caps.thinkingCapability
+          )
+        : caps.thinkingCapability;
+      const resolvedThinking = resolvedCap.mode !== 'none';
+      setThinkingCapability(resolvedCap);
+      setThinkingSupported(resolvedThinking);
       setVisionSupported(caps.vision);
       setLiveModels((prev) => {
         const idx = prev.findIndex((m) => m.name === activeModel);
         if (idx === -1) return prev;
         const target = prev[idx];
+        const nextCap = isOpenAi
+          ? mergeThinkingCapabilityMonotonic(target.thinkingCapability, resolvedCap)
+          : resolvedCap;
+        const nextThinking = nextCap.mode !== 'none';
         const sameCap =
-          target.thinkingCapability?.mode === caps.thinkingCapability.mode &&
-          target.thinkingCapability?.levels.join(',') === caps.thinkingCapability.levels.join(',');
+          target.thinkingCapability?.mode === nextCap.mode &&
+          target.thinkingCapability?.levels.join(',') === nextCap.levels.join(',');
         if (
           target.isVision === caps.vision &&
-          target.supportsThinking === caps.thinking &&
+          target.supportsThinking === nextThinking &&
           sameCap
         ) {
           return prev;
@@ -1964,8 +2068,8 @@ export default function App() {
         next[idx] = {
           ...target,
           isVision: caps.vision,
-          supportsThinking: caps.thinking,
-          thinkingCapability: caps.thinkingCapability,
+          supportsThinking: nextThinking,
+          thinkingCapability: nextCap,
         };
         return next;
       });
@@ -1981,6 +2085,7 @@ export default function App() {
     connectionStatus.ok,
     settings.demoMode,
     settings.endpoint,
+    settings.openaiEndpoint,
     settings.transport,
     settings.provider,
   ]);
@@ -4758,6 +4863,13 @@ export default function App() {
             shouldSynthesizeNow: () => synthesizeNowRequestedRef.current,
             signal: controller.signal,
             onUpdate: (accumulated: string, steps: AgentToolStep[], stats?: GenerationStats, thinkingMeta?, rounds?: AgentRound[]) => {
+              if (
+                settings.provider === 'openai' &&
+                thinkingMeta?.thinking &&
+                thinkingMeta.thinking.trim().length > 0
+              ) {
+                recordLearnedOpenAiThinking(turnModel);
+              }
               updateActiveSession((sess) => ({
                 ...sess,
                 messages: sess.messages.map((m) =>
@@ -4916,6 +5028,13 @@ export default function App() {
             routineActions,
           });
 
+          if (
+            settings.provider === 'openai' &&
+            result.thinking &&
+            result.thinking.trim().length > 0
+          ) {
+            recordLearnedOpenAiThinking(turnModel);
+          }
           updateActiveSession((sess) => ({
             ...sess,
             messages: sess.messages.map((m) =>
@@ -4956,23 +5075,9 @@ export default function App() {
               if (
                 settings.provider === 'openai' &&
                 thinkingMeta?.thinking &&
-                thinkingMeta.thinking.length > 0
+                thinkingMeta.thinking.trim().length > 0
               ) {
-                const existing = getCachedOpenAiThinkingCapability(
-                  settings.openaiEndpoint,
-                  activeModel
-                );
-                if (!existing || existing.mode === 'none') {
-                  const learnedCap: ModelThinkingCapability = {
-                    mode: 'toggle',
-                    levels: [],
-                    defaultLevel: 'medium',
-                    canDisable: true,
-                  };
-                  cacheOpenAiThinkingCapability(settings.openaiEndpoint, activeModel, learnedCap);
-                  setThinkingCapability(learnedCap);
-                  setThinkingSupported(true);
-                }
+                recordLearnedOpenAiThinking(turnModel);
               }
               updateActiveSession((sess) => ({
                 ...sess,
@@ -4993,6 +5098,13 @@ export default function App() {
             },
           });
 
+          if (
+            settings.provider === 'openai' &&
+            result.thinking &&
+            result.thinking.trim().length > 0
+          ) {
+            recordLearnedOpenAiThinking(turnModel);
+          }
           updateActiveSession((sess) => ({
             ...sess,
             messages: sess.messages.map((m) =>
@@ -5012,6 +5124,16 @@ export default function App() {
           finalAssistantText = result.text;
           postTurnCachePrefix = result.postTurnCachePrefix;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
+        }
+
+        // In llama.cpp router mode, /props?model=<id> may omit chat_template metadata until the model loads;
+        // re-probe once after a turn finishes if thinking capability is still unresolved ('none').
+        if (
+          settings.provider === 'openai' &&
+          turnModel === activeModelRef.current &&
+          thinkingCapabilityRef.current.mode === 'none'
+        ) {
+          setLlamaPropsProbeNonce((n) => n + 1);
         }
 
         // Extract deduplicated public web sources & generate suggested follow-ups

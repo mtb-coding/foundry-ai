@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  NO_THINKING_CAPABILITY,
+  TOGGLE_THINKING_CAPABILITY,
   clampThinkingLevelForCapability,
   hasMultiLevelThinkingTemplate,
+  hasThinkingTextInMessages,
+  mergeThinkingCapabilityMonotonic,
   resolveAnthropicThinkingBudget,
   resolveModelThinkingCapability,
   resolveOllamaThinkParam,
   resolveOpenAiReasoningEffort,
 } from './thinkingLevels';
+import {
+  cacheOpenAiThinkingCapability,
+  getCachedOpenAiThinkingCapability,
+} from './openaiClient';
 
 test('non-thinking models resolve to mode=none so no thinking UI or API params are emitted', () => {
   for (const model of [
@@ -201,4 +209,96 @@ test('wire resolvers emit exact values for Ollama, OpenAI, and Anthropic', () =>
     }),
     4096 - 512
   );
+});
+
+test('mergeThinkingCapabilityMonotonic upgrades capabilities and never downgrades learned models', () => {
+  const levelsCap = {
+    mode: 'levels' as const,
+    levels: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'>,
+    defaultLevel: 'medium' as const,
+    canDisable: false,
+  };
+  const extendedLevelsCap = {
+    mode: 'levels' as const,
+    levels: ['off', 'low', 'medium', 'high'] as Array<'off' | 'low' | 'medium' | 'high'>,
+    defaultLevel: 'medium' as const,
+    canDisable: true,
+  };
+
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(undefined, NO_THINKING_CAPABILITY),
+    NO_THINKING_CAPABILITY
+  );
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(NO_THINKING_CAPABILITY, TOGGLE_THINKING_CAPABILITY),
+    TOGGLE_THINKING_CAPABILITY
+  );
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(TOGGLE_THINKING_CAPABILITY, NO_THINKING_CAPABILITY),
+    TOGGLE_THINKING_CAPABILITY
+  );
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(TOGGLE_THINKING_CAPABILITY, levelsCap),
+    levelsCap
+  );
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(levelsCap, TOGGLE_THINKING_CAPABILITY),
+    levelsCap
+  );
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(levelsCap, NO_THINKING_CAPABILITY),
+    levelsCap
+  );
+  assert.deepEqual(
+    mergeThinkingCapabilityMonotonic(levelsCap, extendedLevelsCap),
+    extendedLevelsCap
+  );
+});
+
+test('hasThinkingTextInMessages detects thinking only for matching activeModel assistant messages', () => {
+  const messages = [
+    { role: 'user', content: 'hi', thinking: 'should be ignored' },
+    { role: 'assistant', model: 'other-model', thinking: 'reasoning from another model' },
+    { role: 'assistant', model: 'ornith-1.5-9b', thinking: '   ' },
+    { role: 'assistant', thinking: 'unattributed legacy thinking' },
+  ];
+  assert.equal(hasThinkingTextInMessages(messages, 'ornith-1.5-9b'), false);
+
+  const withMatch = [
+    ...messages,
+    { role: 'assistant', model: 'ornith-1.5-9b', thinking: 'Let me design the SVG gradients.' },
+  ];
+  assert.equal(hasThinkingTextInMessages(withMatch, 'ornith-1.5-9b'), true);
+  assert.equal(hasThinkingTextInMessages(withMatch, 'non-thinking-model'), false);
+  assert.equal(hasThinkingTextInMessages(withMatch, ''), false);
+});
+
+test('cacheOpenAiThinkingCapability persists upgrades monotonically and resists mode=none overwrites', () => {
+  const endpoint = 'http://127.0.0.1:8080/v1';
+  const model = 'ornith-1.5-9b-monotonic-test';
+
+  // Initial stale none result
+  cacheOpenAiThinkingCapability(endpoint, model, NO_THINKING_CAPABILITY);
+  assert.equal(getCachedOpenAiThinkingCapability(endpoint, model)?.mode, 'none');
+
+  // Stream learns toggle capability (e.g. Agent Mode streams Thought process)
+  cacheOpenAiThinkingCapability(endpoint, model, TOGGLE_THINKING_CAPABILITY);
+  assert.equal(getCachedOpenAiThinkingCapability(endpoint, model)?.mode, 'toggle');
+
+  // Subsequent empty /props returning none must NOT erase learned toggle
+  cacheOpenAiThinkingCapability(endpoint, model, NO_THINKING_CAPABILITY);
+  assert.equal(getCachedOpenAiThinkingCapability(endpoint, model)?.mode, 'toggle');
+
+  // Multi-level /props upgrades toggle -> levels
+  cacheOpenAiThinkingCapability(endpoint, model, {
+    mode: 'levels',
+    levels: ['low', 'medium', 'high'],
+    defaultLevel: 'medium',
+    canDisable: false,
+  });
+  assert.equal(getCachedOpenAiThinkingCapability(endpoint, model)?.mode, 'levels');
+
+  // Toggle learn after levels must NOT downgrade levels -> toggle
+  cacheOpenAiThinkingCapability(endpoint, model, TOGGLE_THINKING_CAPABILITY);
+  assert.equal(getCachedOpenAiThinkingCapability(endpoint, model)?.mode, 'levels');
 });

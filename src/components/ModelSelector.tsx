@@ -110,7 +110,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       className={
         compact
           ? 'relative inline-flex max-w-[210px]'
-          : 'relative min-w-[84px] flex-1 max-w-[152px] @[640px]:max-w-[178px]'
+          : 'relative min-w-0 flex-1 max-w-[164px] @[720px]:max-w-[196px]'
       }
     >
       <button
@@ -122,7 +122,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         aria-expanded={open}
         title={selectedModel}
         onClick={() => setOpen((v) => !v)}
-        className={`w-full inline-flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-xs font-mono transition-colors cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500/60 ${
+        className={`w-full min-w-0 overflow-hidden inline-flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-xs font-mono transition-colors cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-blue-500/60 ${
           open
             ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-100'
             : 'text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'

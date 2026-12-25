@@ -1771,15 +1771,15 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
         {/* Streamlined Single-Row Everyday Composer Bar */}
         <div
           data-testid="composer-bottom-row"
-          className="flex items-center justify-between gap-1.5 px-3 pt-1.5 pb-2.5 border-t border-zinc-200/60 dark:border-white/[0.05] min-w-0"
+          className="flex items-center justify-between gap-1 @[460px]:gap-1.5 px-2.5 @[460px]:px-3 pt-1.5 pb-2.5 border-t border-zinc-200/60 dark:border-white/[0.05] min-w-0"
         >
-          <div className="flex items-center gap-1 min-w-0 flex-1">
+          <div className="flex items-center gap-0.5 @[460px]:gap-1 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               aria-label="Upload files"
               title="Attach files (CSV, JSON, images, PDFs, Word, or code)"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center w-7 h-7 @[460px]:w-8 @[460px]:h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
             >
               <Paperclip className="w-4 h-4" />
             </button>
@@ -1848,7 +1848,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     }`}
                   >
                     <Bot className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden @[480px]:inline">Agent</span>
+                    <span className={isStreaming ? 'hidden @[740px]:inline' : 'hidden @[560px]:inline'}>
+                      Agent
+                    </span>
                   </button>
                 );
               })()}
@@ -1874,7 +1876,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   }`}
                 >
                   <ClipboardList className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden @[480px]:inline">Plan</span>
+                  <span className={isStreaming ? 'hidden @[740px]:inline' : 'hidden @[560px]:inline'}>
+                    Plan
+                  </span>
                 </button>
               )}
 
@@ -1899,7 +1903,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   }`}
                 >
                   <Compass className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden @[480px]:inline">Research</span>
+                  <span className={isStreaming ? 'hidden @[740px]:inline' : 'hidden @[560px]:inline'}>
+                    Research
+                  </span>
                 </button>
               )}
             </div>
@@ -1924,16 +1930,22 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                       setBudgetMenuOpen(false);
                       setToolsMenuOpen((v) => !v);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-1.5 @[460px]:px-2 py-1.5 rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       toolsMenuOpen
                         ? 'bg-zinc-200/80 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                     }`}
                   >
                     <Sliders className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden @[560px]:inline">Tools</span>
+                    <span className={isStreaming ? 'hidden @[800px]:inline' : 'hidden @[620px]:inline'}>
+                      Tools
+                    </span>
                     {activeToolsCount > 0 && (
-                      <span className="hidden @[560px]:inline text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                      <span
+                        className={`${
+                          isStreaming ? 'hidden @[800px]:inline' : 'hidden @[620px]:inline'
+                        } text-[11px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500`}
+                      >
                         · {activeToolsCount}
                       </span>
                     )}
@@ -2241,7 +2253,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               );
             })()}
 
-            <div className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-0.5 shrink-0" />
+            <div className="hidden @[460px]:block h-4 w-px bg-zinc-200 dark:bg-white/[0.08] mx-0.5 shrink-0" />
 
             <ModelSelector
               models={models}
@@ -2272,7 +2284,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 }`}
               >
                 <Brain className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden @[440px]:inline">Think</span>
+                <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
+                  Think
+                </span>
               </button>
             )}
 
@@ -2298,7 +2312,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   }`}
                 >
                   <ThinkingDepthBars level={activeThinkingLevel} />
-                  <span className="hidden @[420px]:inline">
+                  <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
                     {THINKING_LEVEL_META[activeThinkingLevel].shortLabel}
                   </span>
                   <ChevronDown
@@ -2475,7 +2489,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   ? 'Stop voice dictation'
                   : 'Voice dictation'
               }
-              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-colors shrink-0 cursor-pointer ${
+              className={`inline-flex items-center justify-center w-7 h-7 @[460px]:w-8 @[460px]:h-8 rounded-xl transition-colors shrink-0 cursor-pointer ${
                 dictationPending || dictationTranscribing
                   ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
                   : dictating
@@ -2509,7 +2523,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 }}
                 aria-label="Open live voice chat"
                 title="Open live hands-free Voice Chat"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer"
+                className={`${
+                  isStreaming ? 'hidden @[460px]:inline-flex' : 'inline-flex'
+                } items-center justify-center w-7 h-7 @[460px]:w-8 @[460px]:h-8 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors shrink-0 cursor-pointer`}
               >
                 <AudioLines className="w-4 h-4" />
               </button>
@@ -2525,10 +2541,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Steer running agent on next step"
                     title="Inject into active agent on next step (Cmd/Ctrl+Enter)"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 @[660px]:px-2.5 py-1.5 rounded-full bg-blue-600/12 hover:bg-blue-600/20 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 disabled:opacity-35 disabled:pointer-events-none text-blue-700 dark:text-blue-300 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <CornerDownRight className="w-3.5 h-3.5" />
-                    <span className="hidden @[500px]:inline">Steer</span>
+                    <span className="hidden @[660px]:inline">Steer</span>
                   </button>
                 )}
                 {onQueuePrompt && (
@@ -2539,10 +2555,10 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={!hasDraftInput}
                     aria-label="Queue follow-up prompt"
                     title="Queue follow-up prompt after run (Enter)"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 @[660px]:px-2.5 py-1.5 rounded-full bg-zinc-200 hover:bg-zinc-300 dark:bg-white/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-35 disabled:pointer-events-none text-zinc-900 dark:text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <ListPlus className="w-3.5 h-3.5" />
-                    <span className="hidden @[500px]:inline">Queue</span>
+                    <span className="hidden @[660px]:inline">Queue</span>
                   </button>
                 )}
                 {canSynthesizeNow && onSynthesizeNow && (
@@ -2553,14 +2569,16 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     disabled={synthesizeNowPending}
                     aria-label="Stop researching and synthesize final answer now"
                     title="Stop searching where it is and write the final answer from everything gathered so far"
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1 px-2 @[720px]:px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       synthesizeNowPending
                         ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 opacity-80 cursor-default'
                         : 'bg-cyan-600/12 hover:bg-cyan-600/20 dark:bg-cyan-500/18 dark:hover:bg-cyan-500/28 text-cyan-700 dark:text-cyan-300'
                     }`}
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span>{synthesizeNowPending ? 'Synthesizing…' : 'Synthesize now'}</span>
+                    <span className="hidden @[720px]:inline">
+                      {synthesizeNowPending ? 'Synthesizing…' : 'Synthesize now'}
+                    </span>
                   </button>
                 )}
                 <button

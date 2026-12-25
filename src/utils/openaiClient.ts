@@ -16,6 +16,7 @@ import { isReasoningModelName, isVisionModelName } from './ollamaClient';
 import type { ModelThinkingCapability } from '../types/harness';
 import {
   TOGGLE_THINKING_CAPABILITY,
+  mergeThinkingCapabilityMonotonic,
   resolveModelThinkingCapability,
   resolveOpenAiReasoningEffort,
 } from './thinkingLevels';
@@ -64,11 +65,21 @@ export function cacheOpenAiThinkingCapability(
   endpoint: string | undefined,
   model: string,
   capability: ModelThinkingCapability
-): void {
-  if (!model.trim()) return;
+): ModelThinkingCapability {
+  if (!model.trim()) return capability;
   hydrateLearnedThinkingCache();
-  openAiThinkingCapCache.set(openAiCapCacheKey(endpoint, model), capability);
-  persistLearnedThinkingCache();
+  const key = openAiCapCacheKey(endpoint, model);
+  const merged = mergeThinkingCapabilityMonotonic(openAiThinkingCapCache.get(key), capability);
+  const prev = openAiThinkingCapCache.get(key);
+  if (
+    prev?.mode !== merged.mode ||
+    prev?.levels.join(',') !== merged.levels.join(',') ||
+    prev?.canDisable !== merged.canDisable
+  ) {
+    openAiThinkingCapCache.set(key, merged);
+    persistLearnedThinkingCache();
+  }
+  return merged;
 }
 
 export function getCachedOpenAiThinkingCapability(
