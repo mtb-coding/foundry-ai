@@ -8,6 +8,7 @@ import {
   formatLlamaServerCommandPreview,
   isAllowedLlamaBinaryName,
   isUnifiedLlamaCliBinary,
+  matchLlamaScannedCapability,
   normalizeLlamaCppConfig,
   parseLlamaPropsResponse,
   parseLlamaRouterModelsResponse,
@@ -201,5 +202,51 @@ test('detectThinkingFromLlamaProps detects multi-level effort and binary toggle 
     chat_template: '{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}',
   });
   assert.deepEqual(detectThinkingFromLlamaProps(plainProps), {});
+});
+
+test('llama.cpp parsers detect vision from modalities.image, capabilities, mmproj fields, and --mmproj args', () => {
+  assert.equal(
+    parseLlamaPropsResponse({ modalities: { image: true } }).isVision,
+    true
+  );
+  assert.equal(
+    parseLlamaPropsResponse({ capabilities: ['completion', 'vision'] }).isVision,
+    true
+  );
+  assert.equal(
+    parseLlamaPropsResponse({ mmproj_path: '/models/mmproj-ornith-f16.gguf' }).isVision,
+    true
+  );
+
+  const routerModels = parseLlamaRouterModelsResponse({
+    data: [
+      {
+        id: 'ornith-1.5-9b',
+        status: { value: 'unloaded', args: ['--mmproj', '/models/mmproj-ornith-1.5-9b-f16.gguf'] },
+        capabilities: ['vision', 'thinking'],
+      },
+      {
+        id: 'custom-mm',
+        status: { value: 'loaded', args: ['-mm=/models/mmproj-custom.gguf'] },
+      },
+    ],
+  });
+  const ornith = routerModels.find((m) => m.id === 'ornith-1.5-9b');
+  const customMm = routerModels.find((m) => m.id === 'custom-mm');
+  assert.equal(ornith?.isVision, true);
+  assert.equal(ornith?.supportsThinking, true);
+  assert.equal(customMm?.isVision, true);
+
+  const scanned = [
+    {
+      id: 'ornith/ornith-1.5-9b-Q4_K_M.gguf',
+      fileName: 'ornith-1.5-9b-Q4_K_M.gguf',
+      isVision: true,
+      hasMmproj: true,
+    },
+  ];
+  assert.equal(matchLlamaScannedCapability('ornith-1.5-9b', scanned)?.isVision, true);
+  assert.equal(matchLlamaScannedCapability('ornith/ornith-1.5-9b-Q4_K_M.gguf', scanned)?.hasMmproj, true);
+  assert.equal(matchLlamaScannedCapability('unrelated-7b', scanned), undefined);
 });
 

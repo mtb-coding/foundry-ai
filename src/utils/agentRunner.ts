@@ -1,6 +1,7 @@
 import type {
   AgentRound,
   AgentToolStep,
+  ArtifactType,
   ArtifactVersion,
   AskUserAnswerMap,
   AskUserQuestionItem,
@@ -70,7 +71,11 @@ import {
   parseAssistantResponse,
   type HarnessPromptOptions,
 } from './harnessParser';
-import { createPatchedVersion, extractArtifactDescription } from './artifactVersions';
+import {
+  buildPatchMismatchExcerpt,
+  createPatchedVersion,
+  extractArtifactDescription,
+} from './artifactVersions';
 import { applySurgicalPatch, parseSearchReplaceHunks } from './surgicalPatch';
 import { normalizeFilePath } from './workspaceTree';
 import type { SemanticSearchHit } from './embeddings';
@@ -203,13 +208,13 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'read_artifact',
-      description: 'List session artifacts (omit id or "*") or read one with line numbers.',
+      description: 'List or read session artifacts.',
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'Artifact id/title, or "*" to list all' },
-          start_line: { type: 'number', description: '1-indexed start line' },
-          end_line: { type: 'number', description: '1-indexed end line' },
+          id: { type: 'string', description: 'Id or "*"' },
+          start_line: { type: 'number', description: 'Start line' },
+          end_line: { type: 'number', description: 'End line' },
         },
       },
     },
@@ -265,7 +270,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'write_artifact',
-      description: 'Create/update a live Studio artifact (use instead of write_file for artifacts).',
+      description: 'Create/update a Studio artifact.',
       parameters: {
         type: 'object',
         properties: {
@@ -273,11 +278,11 @@ export const AGENT_TOOL_DEFINITIONS = [
           type: {
             type: 'string',
             enum: ['react', 'html', 'svg', 'mermaid', 'latex', 'document', 'markdown', 'code'],
-            description: 'Type (markdown, react, html...)',
+            description: 'Format',
           },
-          content: { type: 'string', description: 'Full content' },
-          id: { type: 'string', description: 'Optional id' },
-          language: { type: 'string', description: 'Language' },
+          content: { type: 'string', description: 'Content' },
+          id: { type: 'string', description: 'Id' },
+          language: { type: 'string', description: 'Lang' },
         },
         required: ['title', 'content'],
       },
@@ -303,16 +308,18 @@ export const AGENT_TOOL_DEFINITIONS = [
     type: 'function',
     function: {
       name: 'patch_artifact',
-      description: 'Replace exact snippet in session artifact.',
+      description: 'Patch or change artifact format/title.',
       parameters: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: 'Artifact id/title' },
-          search: { type: 'string', description: 'Exact lines' },
-          replace: { type: 'string', description: 'Replacement' },
-          title: { type: 'string', description: 'New title' },
+          id: { type: 'string', description: 'Id' },
+          search: { type: 'string', description: 'Search' },
+          replace: { type: 'string', description: 'Replace' },
+          title: { type: 'string', description: 'Title' },
+          type: { type: 'string', description: 'Format' },
+          language: { type: 'string', description: 'Lang' },
         },
-        required: ['id', 'search', 'replace'],
+        required: ['id'],
       },
     },
   },
@@ -790,6 +797,29 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_image',
+      description:
+        'Generate an image using the configured local or cloud image backend and attach it directly to the reply.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate' },
+          negative_prompt: { type: 'string', description: 'Optional elements to avoid' },
+          aspect_ratio: {
+            type: 'string',
+            enum: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
+            description: 'Optional aspect ratio (default from settings)',
+          },
+          steps: { type: 'number', description: 'Optional sampling steps for local diffusion backends' },
+          seed: { type: 'number', description: 'Optional deterministic seed' },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
 ];
 
 export function normalizeAskUserQuestions(
@@ -902,6 +932,8 @@ export interface ActiveAgentToolsFilterOptions {
   routinesEnabled?: boolean;
   hasEnabledSkills?: boolean;
   skillsWriteEnabled?: boolean;
+  /** Opt-in image generation tool; strictly omitted (0 tokens) when false. */
+  imageGenEnabled?: boolean;
   mcpTools?: readonly McpToolDescriptor[];
 }
 
@@ -930,6 +962,7 @@ export function filterActiveAgentTools(
     routinesEnabled = false,
     hasEnabledSkills = false,
     skillsWriteEnabled = false,
+    imageGenEnabled = false,
     mcpTools = [],
   } = options;
 
@@ -937,6 +970,7 @@ export function filterActiveAgentTools(
     const fnName = tool.function.name;
     if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
     if (fnName === 'ask_user' && !allowAskUser) return false;
+    if (fnName === 'generate_image' && !imageGenEnabled) return false;
     if (fnName === 'run_python' && !pythonToolEnabled) return false;
     if (
       workspaceAccessDisabled &&
@@ -1715,11 +1749,20 @@ export function resolveWriteArtifactSpec(
     return null;
   }
 
-  const existing = rawId ? resolveArtifactVersionEntry(artifactVersions, rawId) : null;
+  const rawExisting = rawId ? resolveArtifactVersionEntry(artifactVersions, rawId) : null;
+  const GENERIC_ARTIFACT_ID_RE =
+    /^(?:artifact|untitled-artifact|main|app|default|output|document|page|chart|diagram|component|demo)$/i;
+  const existing =
+    rawExisting &&
+    rawTitle &&
+    GENERIC_ARTIFACT_ID_RE.test(rawId) &&
+    rawExisting.latest.artifact.title.trim().toLowerCase() !== rawTitle.toLowerCase()
+      ? null
+      : rawExisting;
   const title = rawTitle || existing?.latest.artifact.title || rawId || 'Untitled Artifact';
 
   let artifactId = existing?.id || '';
-  if (!artifactId && rawId) {
+  if (!artifactId && rawId && !(rawExisting && GENERIC_ARTIFACT_ID_RE.test(rawId) && rawTitle)) {
     artifactId =
       rawId
         .toLowerCase()
@@ -1968,7 +2011,7 @@ export interface ToolExecutionContext {
   onPatchArtifact?: (
     artifactId: string,
     patchedContent: string,
-    meta?: { title?: string; lineStart?: number; matchType?: string }
+    meta?: { title?: string; type?: ArtifactType; language?: string; lineStart?: number; matchType?: string }
   ) => void;
   execCommand?: (
     command: string,
@@ -2020,6 +2063,14 @@ export interface ToolExecutionContext {
     searchImages?: (query: string, maxResults?: number) => Promise<WebImageSearchApiResponse>;
     readImage?: (url: string) => Promise<ProxiedWebImageModelResult>;
   };
+  generateImage?: (params: {
+    prompt: string;
+    negativePrompt?: string;
+    aspectRatio?: string;
+    steps?: number;
+    seed?: number;
+    signal?: AbortSignal;
+  }) => Promise<import('./imageGen').ImageGenResult>;
   visionSupported?: boolean;
   sessionImages?: SessionImageAttachmentRef[];
   readImageBudget?: { used: number; max: number };
@@ -2628,13 +2679,44 @@ export async function executeWorkspaceTool(
             : `Cannot patch missing artifact: "${target || '(empty)'}" (no artifacts exist in this session yet).`,
         };
       }
+      const nextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+      const rawNextType = typeof args.type === 'string' ? args.type.trim().toLowerCase() : '';
+      const validTypes: ArtifactType[] = [
+        'react',
+        'html',
+        'svg',
+        'mermaid',
+        'latex',
+        'document',
+        'markdown',
+        'code',
+      ];
+      const nextType = validTypes.includes(rawNextType as ArtifactType)
+        ? (rawNextType as ArtifactType)
+        : undefined;
+      const nextLanguage =
+        typeof args.language === 'string' && args.language.trim() ? args.language.trim() : undefined;
+
       const rawPatchBlock = typeof args.patch === 'string' ? args.patch : '';
+      const hasSearchText = typeof args.search === 'string' && args.search.length > 0;
       const hunks =
-        rawPatchBlock && args.search === undefined
+        rawPatchBlock && !hasSearchText
           ? parseSearchReplaceHunks(rawPatchBlock)
-          : [{ search: String(args.search ?? ''), replace: String(args.replace ?? '') }];
-      if (hunks.length === 0) {
-        return { status: 'error', output: 'No valid search/replace hunk provided for patch_artifact.' };
+          : hasSearchText
+          ? [{ search: String(args.search), replace: String(args.replace ?? '') }]
+          : [];
+
+      const hasMetadataChange = Boolean(
+        nextTitle ||
+          (nextType && nextType !== resolved.latest.artifact.type) ||
+          (nextLanguage && nextLanguage !== resolved.latest.artifact.language)
+      );
+
+      if (hunks.length === 0 && !hasMetadataChange) {
+        return {
+          status: 'error',
+          output: 'Provide a search/replace hunk or a type/language/title update for patch_artifact.',
+        };
       }
 
       if (ctx.requestPatchApproval) {
@@ -2647,28 +2729,53 @@ export async function executeWorkspaceTool(
         }
       }
 
-      const res = applySurgicalPatch(resolved.latest.artifact.content, hunks);
-      if (!res.success) {
-        return {
-          status: 'error',
-          output: `Patch failed on artifact "${resolved.latest.artifact.title}" (${resolved.id}): ${
-            res.hunkResults.find((h) => !h.applied)?.error || 'No match found.'
-          }`,
-        };
+      let patchedContent = resolved.latest.artifact.content;
+      let lineStart = 1;
+      let matchType = 'metadata';
+
+      if (hunks.length > 0) {
+        const res = applySurgicalPatch(resolved.latest.artifact.content, hunks);
+        if (!res.success) {
+          const failedHunk = res.hunkResults.find((h) => !h.applied);
+          const excerpt = buildPatchMismatchExcerpt(
+            resolved.latest.artifact.content,
+            hunks[0]?.search || '',
+            12
+          );
+          return {
+            status: 'error',
+            output: `Patch failed on artifact "${resolved.latest.artifact.title}" (${resolved.id}): ${
+              failedHunk?.error || 'No match found.'
+            }\n${excerpt}\nUse read_artifact(id="${resolved.id}") if you need more context.`,
+          };
+        }
+        patchedContent = res.patchedContent;
+        lineStart = res.hunkResults[0]?.lineStart || 1;
+        matchType = res.hunkResults[0]?.matchType || 'exact';
       }
 
-      const nextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
-      const lineStart = res.hunkResults[0]?.lineStart || 1;
-      const matchType = res.hunkResults[0]?.matchType || 'exact';
-      const updatedVersions = createPatchedVersion(resolved.versions, res.patchedContent, {
+      const label =
+        hunks.length > 0
+          ? nextType
+            ? `Surgical patch · line ${lineStart} (${nextType})`
+            : `Surgical patch · line ${lineStart}`
+          : nextType
+          ? `Changed format to ${nextType}`
+          : 'Updated artifact metadata';
+
+      const updatedVersions = createPatchedVersion(resolved.versions, patchedContent, {
         title: nextTitle,
-        label: `Surgical patch · line ${lineStart}`,
+        type: nextType,
+        language: nextLanguage,
+        label,
       });
       if (ctx.artifactVersions) {
         ctx.artifactVersions[resolved.id] = updatedVersions;
       }
-      ctx.onPatchArtifact?.(resolved.id, res.patchedContent, {
+      ctx.onPatchArtifact?.(resolved.id, patchedContent, {
         title: nextTitle,
+        type: nextType,
+        language: nextLanguage,
         lineStart,
         matchType,
       });
@@ -2676,7 +2783,9 @@ export async function executeWorkspaceTool(
       const diagnostics = getImmediateArtifactDiagnostics(latestVersion.artifact);
       return {
         status: 'completed',
-        output: `Patched artifact "${latestVersion.artifact.title}" (id: ${resolved.id}, v${latestVersion.version}) at line ${lineStart} (${matchType}).${diagnostics}`,
+        output: `Patched artifact "${latestVersion.artifact.title}" (id: ${resolved.id}, type: ${latestVersion.artifact.type}, v${latestVersion.version})${
+          hunks.length > 0 ? ` at line ${lineStart} (${matchType})` : ''
+        }.${diagnostics}`,
       };
     }
 
@@ -3378,6 +3487,56 @@ export async function executeWorkspaceTool(
       };
     }
 
+    if (name === 'generate_image') {
+      if (!ctx.generateImage) {
+        return {
+          status: 'error',
+          output: 'Image generation is disabled. Enable it in Settings → Image Generation.',
+        };
+      }
+      const prompt = String(args.prompt || '').trim();
+      if (!prompt) {
+        return {
+          status: 'error',
+          output: 'Provide a non-empty prompt to generate_image.',
+        };
+      }
+      const res = await ctx.generateImage({
+        prompt,
+        negativePrompt:
+          typeof args.negative_prompt === 'string' ? args.negative_prompt.trim() : undefined,
+        aspectRatio:
+          typeof args.aspect_ratio === 'string' ? args.aspect_ratio.trim() : undefined,
+        steps: typeof args.steps === 'number' ? args.steps : undefined,
+        seed: typeof args.seed === 'number' ? args.seed : undefined,
+        signal: ctx.signal,
+      });
+      if (!res.ok || !res.dataUrl || !res.base64) {
+        return {
+          status: 'error',
+          output: `Image generation failed: ${res.error || 'Unknown image backend error.'}`,
+        };
+      }
+      const filename = res.filename || 'generated-image.png';
+      const mimeType = res.mimeType || 'image/png';
+      const approxBytes = Math.round((res.base64.length * 3) / 4);
+      ctx.onAttachFile?.({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: filename,
+        mimeType,
+        size: approxBytes,
+        kind: 'image',
+        base64: res.base64,
+        dataUrl: res.dataUrl,
+      });
+      const dims = res.width && res.height ? `${res.width}x${res.height}` : 'image';
+      const dur = typeof res.durationMs === 'number' ? ` in ${(res.durationMs / 1000).toFixed(1)}s` : '';
+      return {
+        status: 'completed',
+        output: `Generated ${filename} (${dims}, ${mimeType}) via ${res.backend || 'image backend'}${res.model ? ` (${res.model})` : ''}${dur}. The image is now attached directly to your reply for the user.`,
+      };
+    }
+
     if (name === 'read_image') {
       if (!ctx.visionSupported) {
         return {
@@ -3748,7 +3907,7 @@ export async function runLiveOllamaAgentLoop(params: {
   onPatchArtifact?: (
     artifactId: string,
     patchedContent: string,
-    meta?: { title?: string; lineStart?: number; matchType?: string }
+    meta?: { title?: string; type?: ArtifactType; language?: string; lineStart?: number; matchType?: string }
   ) => void;
   onDeleteFile?: DeleteFileHandler;
   onAttachFile?: (attachment: UploadedAttachment) => void;
@@ -3766,6 +3925,7 @@ export async function runLiveOllamaAgentLoop(params: {
   semanticSearch?: (query: string, topK?: number) => Promise<SemanticSearchHit[]>;
   memoryActions?: ToolExecutionContext['memoryActions'];
   webActions?: ToolExecutionContext['webActions'];
+  generateImage?: ToolExecutionContext['generateImage'];
   visionSupported?: boolean;
   compactContext?: ToolExecutionContext['compactContext'];
   routineActions?: ToolExecutionContext['routineActions'];
@@ -3823,6 +3983,7 @@ export async function runLiveOllamaAgentLoop(params: {
     semanticSearch,
     memoryActions,
     webActions,
+    generateImage,
     visionSupported = false,
     compactContext,
     routineActions,
@@ -4039,6 +4200,7 @@ export async function runLiveOllamaAgentLoop(params: {
           routinesEnabled: Boolean(routineActions),
           hasEnabledSkills: (skillActions ? skillActions.list() : skills || []).some((s) => s.enabled),
           skillsWriteEnabled: Boolean(skillActions),
+          imageGenEnabled: Boolean(generateImage && settings.imageGen?.enabled),
           mcpTools,
         });
     if (forcedSynthesisRequested) {
@@ -4687,6 +4849,7 @@ export async function runLiveOllamaAgentLoop(params: {
               semanticSearch,
               memoryActions,
               webActions,
+              generateImage,
               visionSupported: hasVisionCapability,
               sessionImages,
               readImageBudget,
@@ -5319,6 +5482,7 @@ export async function runLiveOllamaAgentLoop(params: {
           semanticSearch,
           memoryActions,
           webActions,
+          generateImage,
           visionSupported: hasVisionCapability,
           sessionImages,
           readImageBudget,

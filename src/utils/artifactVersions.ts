@@ -1,4 +1,4 @@
-import type { ArtifactType, ArtifactVersion, ParsedArtifact } from '../types/harness';
+import type { ArtifactType, ArtifactVersion, ParsedArtifact, StudioSession } from '../types/harness';
 import { computeLineDiff } from './workspaceTree';
 
 export interface VersionDiffSummary {
@@ -16,6 +16,49 @@ export interface ArtifactPromptSummary {
   lineCount: number;
   description: string;
   updatedAt: number;
+}
+
+export interface LibraryArtifactItem extends ArtifactPromptSummary {
+  sessionId: string;
+  sessionTitle: string;
+  versionCount: number;
+  artifact: ParsedArtifact;
+}
+
+export const ARTIFACT_FORMAT_OPTIONS: Array<{ value: ArtifactType; label: string }> = [
+  { value: 'react', label: 'React' },
+  { value: 'html', label: 'HTML' },
+  { value: 'svg', label: 'SVG' },
+  { value: 'mermaid', label: 'Mermaid' },
+  { value: 'latex', label: 'LaTeX' },
+  { value: 'document', label: 'Document' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'code', label: 'Code' },
+];
+
+export function canonicalLanguageForArtifactType(type: ArtifactType, currentLanguage?: string): string {
+  switch (type) {
+    case 'react':
+      return 'tsx';
+    case 'html':
+      return 'html';
+    case 'svg':
+      return 'svg';
+    case 'mermaid':
+      return 'mermaid';
+    case 'latex':
+      return 'latex';
+    case 'document':
+      return currentLanguage === 'html' ? 'html' : 'markdown';
+    case 'markdown':
+      return 'markdown';
+    case 'code':
+      return currentLanguage && !['markdown', 'document', 'latex', 'mermaid'].includes(currentLanguage)
+        ? currentLanguage
+        : 'txt';
+    default:
+      return currentLanguage || 'txt';
+  }
 }
 
 export function summarizeVersionDiff(prevContent: string, nextContent: string): VersionDiffSummary {
@@ -89,6 +132,38 @@ export function createEditedVersion(
 }
 
 /**
+ * Appends a format-conversion revision onto an existing artifact's version history (undoable).
+ */
+export function createFormatChangedVersion(
+  versions: ArtifactVersion[],
+  baseIndex: number,
+  nextType: ArtifactType,
+  now = Date.now()
+): ArtifactVersion[] {
+  if (baseIndex < 0 || baseIndex >= versions.length) return versions;
+  const base = versions[baseIndex];
+  if (base.artifact.type === nextType) return versions;
+
+  const nextVersionNumber = (versions[versions.length - 1]?.version ?? versions.length) + 1;
+  const nextLanguage = canonicalLanguageForArtifactType(nextType, base.artifact.language);
+  const converted: ArtifactVersion = {
+    version: nextVersionNumber,
+    timestamp: now,
+    messageId: `format-${nextType}-${nextVersionNumber}-${now}`,
+    label: `Changed format to ${nextType}`,
+    source: 'edit',
+    artifact: {
+      ...base.artifact,
+      type: nextType,
+      language: nextLanguage,
+      isStreaming: false,
+    },
+  };
+
+  return [...versions, converted];
+}
+
+/**
  * Appends a surgical patch revision onto an existing artifact's version history.
  */
 export function createPatchedVersion(
@@ -98,6 +173,8 @@ export function createPatchedVersion(
     messageId?: string;
     label?: string;
     title?: string;
+    type?: ArtifactType;
+    language?: string;
     now?: number;
   }
 ): ArtifactVersion[] {
@@ -105,6 +182,13 @@ export function createPatchedVersion(
   const base = versions[versions.length - 1];
   const now = options?.now ?? Date.now();
   const nextVersionNumber = (base.version ?? versions.length) + 1;
+  const nextType = options?.type ?? base.artifact.type;
+  const nextLanguage =
+    options?.language?.trim()
+      ? options.language.trim()
+      : options?.type && options.type !== base.artifact.type
+      ? canonicalLanguageForArtifactType(options.type, base.artifact.language)
+      : base.artifact.language;
   const patched: ArtifactVersion = {
     version: nextVersionNumber,
     timestamp: now,
@@ -114,11 +198,69 @@ export function createPatchedVersion(
     artifact: {
       ...base.artifact,
       title: options?.title?.trim() ? options.title.trim() : base.artifact.title,
+      type: nextType,
+      language: nextLanguage,
       content: patchedContent,
       isStreaming: false,
     },
   };
   return [...versions, patched];
+}
+
+/**
+ * Builds a concise line-numbered excerpt around the closest matching line when a patch hunk misses,
+ * helping the model self-correct on the next step without dumping the entire artifact.
+ */
+export function buildPatchMismatchExcerpt(
+  content: string,
+  search: string,
+  windowLines = 12
+): string {
+  const lines = (content || '').split('\n');
+  if (lines.length === 0) return '(artifact is empty)';
+
+  const searchTokens = (search || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 3);
+
+  let bestLineIdx = 0;
+  let bestScore = -1;
+
+  if (searchTokens.length > 0) {
+    const firstNeedle = searchTokens[0].toLowerCase();
+    const keywords = Array.from(
+      new Set(
+        searchTokens
+          .join(' ')
+          .toLowerCase()
+          .split(/[^a-z0-9_]+/)
+          .filter((w) => w.length >= 4)
+      )
+    ).slice(0, 8);
+
+    for (let i = 0; i < lines.length; i++) {
+      const lower = lines[i].toLowerCase();
+      let score = 0;
+      if (firstNeedle && lower.includes(firstNeedle.slice(0, 28))) score += 10;
+      for (const kw of keywords) {
+        if (lower.includes(kw)) score += 2;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestLineIdx = i;
+      }
+    }
+  }
+
+  const half = Math.floor(windowLines / 2);
+  const start = Math.max(0, Math.min(lines.length - 1, bestScore > 0 ? bestLineIdx - half : 0));
+  const end = Math.min(lines.length, start + windowLines);
+  const numbered = lines
+    .slice(start, end)
+    .map((line, offset) => `${start + offset + 1}: ${line}`)
+    .join('\n');
+  return `Nearby lines (${start + 1}-${end} of ${lines.length}):\n${numbered}`;
 }
 
 function clampDescription(text: string, maxLen = 120): string {
@@ -335,6 +477,43 @@ export function formatArtifactsForSystemPrompt(
     lines.push(`- ...and ${overflowCount} older artifact${overflowCount === 1 ? '' : 's'}`);
   }
 
-  return `<session_artifacts>\nArtifacts created in this session (prefer surgical patching via patch_artifact or <foundry_patch artifact="..."> when making targeted edits; only emit a full <artifact id="..." ...> when rewriting most of the artifact, and always reuse the same id):\n${lines.join('\n')}\n</session_artifacts>`;
+  return `<session_artifacts>\nArtifacts created in this session (reuse an existing id ONLY when updating that same artifact; choose a new unique id when creating a separate artifact; use read_artifact(id) to inspect an artifact and prefer patch_artifact for targeted edits):\n${lines.join('\n')}\n</session_artifacts>`;
+}
+
+/**
+ * Collects all latest artifacts across all chat sessions for the sidebar Artifacts Library,
+ * sorted newest-first.
+ */
+export function collectLibraryArtifacts(
+  sessions: Array<Pick<StudioSession, 'id' | 'title' | 'updatedAt' | 'artifactVersions'>>
+): LibraryArtifactItem[] {
+  const items: LibraryArtifactItem[] = [];
+  for (const sess of sessions || []) {
+    const versionsMap = sess.artifactVersions || {};
+    for (const [id, list] of Object.entries(versionsMap)) {
+      if (!list || list.length === 0) continue;
+      const latest = list[list.length - 1];
+      if (!latest?.artifact) continue;
+      const lineCount = latest.artifact.content
+        ? latest.artifact.content.split('\n').length
+        : 0;
+      items.push({
+        id: latest.artifact.id || id,
+        title: latest.artifact.title || id,
+        type: latest.artifact.type,
+        language: latest.artifact.language,
+        version: latest.version || list.length,
+        versionCount: list.length,
+        lineCount,
+        description: extractArtifactDescription(latest.artifact),
+        updatedAt: latest.timestamp || sess.updatedAt || 0,
+        sessionId: sess.id,
+        sessionTitle: sess.title || 'Untitled Chat',
+        artifact: latest.artifact,
+      });
+    }
+  }
+  items.sort((a, b) => b.updatedAt - a.updatedAt);
+  return items;
 }
 

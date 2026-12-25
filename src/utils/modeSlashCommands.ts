@@ -203,9 +203,28 @@ export interface SlashSkillLike {
   enabled?: boolean;
 }
 
+export interface ActionSlashCommand {
+  action: 'image';
+  command: string;
+  aliases: string[];
+  label: string;
+  description: string;
+}
+
+export const ACTION_SLASH_COMMANDS: ActionSlashCommand[] = [
+  {
+    action: 'image',
+    command: 'image',
+    aliases: ['img', 'imagine'],
+    label: 'Generate Image',
+    description: 'Generate an image using your configured local or cloud backend',
+  },
+];
+
 export type SlashSuggestion<TSkill extends SlashSkillLike = SlashSkillLike> =
   | { kind: 'mode'; command: ModeSlashCommand; score: number }
   | { kind: 'tier'; command: WorkspaceTierSlashCommand; score: number }
+  | { kind: 'action'; command: ActionSlashCommand; score: number }
   | { kind: 'skill'; skill: TSkill; score: number };
 
 export interface RankedSlashResult<TSkill extends SlashSkillLike = SlashSkillLike> {
@@ -251,11 +270,12 @@ function scoreSkillMatch(skill: SlashSkillLike, q: string): number {
 const SUGGESTION_KIND_PRIORITY: Record<SlashSuggestion['kind'], number> = {
   mode: 0,
   tier: 1,
-  skill: 2,
+  action: 2,
+  skill: 3,
 };
 
 /**
- * Ranks matching mode slash commands, workspace tool-tier commands, and enabled skills
+ * Ranks matching mode slash commands, workspace tool-tier commands, action commands, and enabled skills
  * into a single compact list capped to the top `limit` (default 3) suggestions.
  */
 export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
@@ -263,7 +283,8 @@ export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
   modes: ModeSlashCommand[],
   skills: TSkill[],
   limit = 3,
-  tierCommands: WorkspaceTierSlashCommand[] = []
+  tierCommands: WorkspaceTierSlashCommand[] = [],
+  actionCommands: ActionSlashCommand[] = []
 ): RankedSlashResult<TSkill> {
   const q = (query || '').trim().toLowerCase();
   const enabledSkills = skills.filter((s) => s.enabled !== false);
@@ -279,6 +300,11 @@ export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
         kind: 'tier' as const,
         command,
         score: 75 - idx,
+      })),
+      ...actionCommands.map((command, idx) => ({
+        kind: 'action' as const,
+        command,
+        score: 65 - idx,
       })),
       ...enabledSkills.map((skill, idx) => ({
         kind: 'skill' as const,
@@ -308,6 +334,13 @@ export function rankSlashSuggestions<TSkill extends SlashSkillLike>(
     const score = scoreCommandMatch(command, q);
     if (score > 0) {
       scored.push({ suggestion: { kind: 'tier', command, score }, order: order++ });
+    }
+  }
+
+  for (const command of actionCommands) {
+    const score = scoreCommandMatch(command, q);
+    if (score > 0) {
+      scored.push({ suggestion: { kind: 'action', command, score }, order: order++ });
     }
   }
 

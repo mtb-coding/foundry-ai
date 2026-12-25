@@ -85,6 +85,7 @@ import {
   classifyModelError,
   classifyStreamInterruptionRecovery,
   type ClassifiedModelError,
+  type ModelErrorContext,
 } from '../utils/modelErrorRecovery';
 import type { PythonRunResponse } from '../utils/workspaceApi';
 
@@ -138,6 +139,9 @@ interface ChatMessageCardProps {
   onOpenSettings?: () => void;
   onCompactAndRetry?: (messageId: string) => void;
   canCompactContext?: boolean;
+  errorProviderContext?: ModelErrorContext;
+  onStartLlamaCpp?: () => Promise<void> | void;
+  startingLlamaCpp?: boolean;
 }
 
 function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): boolean {
@@ -179,6 +183,7 @@ const LiveStreamStatus: React.FC<{ label: string }> = ({ label }) => {
 const ModelErrorRecoveryCard: React.FC<{
   errorText?: string;
   classified?: ClassifiedModelError;
+  errorContext?: ModelErrorContext;
   messageId: string;
   testId?: string;
   roleOverride?: 'alert' | 'status';
@@ -187,9 +192,12 @@ const ModelErrorRecoveryCard: React.FC<{
   onCompactAndRetry?: (messageId: string) => void;
   onRegenerateMessage?: (messageId: string) => void;
   onOpenSettings?: () => void;
+  onStartLlamaCpp?: () => Promise<void> | void;
+  startingLlamaCpp?: boolean;
 }> = ({
   errorText = '',
   classified: classifiedProp,
+  errorContext,
   messageId,
   testId = 'model-error-recovery-card',
   roleOverride,
@@ -198,25 +206,31 @@ const ModelErrorRecoveryCard: React.FC<{
   onCompactAndRetry,
   onRegenerateMessage,
   onOpenSettings,
+  onStartLlamaCpp,
+  startingLlamaCpp = false,
 }) => {
   const [showDetails, setShowDetails] = useState(false);
   const classified = useMemo(
-    () => classifiedProp ?? classifyModelError(errorText),
-    [classifiedProp, errorText]
+    () => classifiedProp ?? classifyModelError(errorText, errorContext),
+    [classifiedProp, errorText, errorContext]
   );
   const isRecoverableWarning =
     isWarningOverride ??
     (classified.kind === 'context_limit' ||
       classified.kind === 'stall' ||
       classified.kind === 'offline' ||
+      classified.kind === 'loading' ||
       classified.kind === 'stopped');
+  const showStartLlamaAction = Boolean(
+    classified.recommendStartLlamaCpp && onStartLlamaCpp
+  );
   const showCompactAction = Boolean(
     classified.recommendCompact && canCompactContext && onCompactAndRetry
   );
   const showRetryAction = Boolean(classified.recommendRetry && onRegenerateMessage);
   const showSettingsAction = Boolean(classified.recommendSettings && onOpenSettings);
   const hasActionsOrDetails = Boolean(
-    showCompactAction || showRetryAction || showSettingsAction || classified.rawError
+    showStartLlamaAction || showCompactAction || showRetryAction || showSettingsAction || classified.rawError
   );
 
   return (
@@ -233,6 +247,8 @@ const ModelErrorRecoveryCard: React.FC<{
       <div className="flex items-start gap-2.5">
         {classified.kind === 'stopped' ? (
           <StopCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+        ) : classified.kind === 'loading' ? (
+          <Loader2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 animate-spin" />
         ) : isRecoverableWarning ? (
           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         ) : (
@@ -247,6 +263,22 @@ const ModelErrorRecoveryCard: React.FC<{
       {hasActionsOrDetails && (
         <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
           <div className="flex flex-wrap items-center gap-1.5">
+            {showStartLlamaAction && onStartLlamaCpp && (
+              <button
+                type="button"
+                data-testid="error-card-start-llamacpp-btn"
+                disabled={startingLlamaCpp}
+                onClick={() => void onStartLlamaCpp()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {startingLlamaCpp ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{startingLlamaCpp ? 'Starting llama.cpp…' : 'Start llama.cpp'}</span>
+              </button>
+            )}
             {showCompactAction && onCompactAndRetry && (
             <button
               type="button"
@@ -264,7 +296,7 @@ const ModelErrorRecoveryCard: React.FC<{
               data-testid="error-retry-btn"
               onClick={() => onRegenerateMessage(messageId)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                showCompactAction
+                showCompactAction || showStartLlamaAction
                   ? 'border border-zinc-300/80 dark:border-white/[0.12] bg-white/80 dark:bg-white/[0.06] text-zinc-800 dark:text-zinc-100 hover:bg-white dark:hover:bg-white/[0.12]'
                   : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
               }`}
@@ -474,6 +506,9 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   onOpenSettings,
   onCompactAndRetry,
   canCompactContext = false,
+  errorProviderContext,
+  onStartLlamaCpp,
+  startingLlamaCpp = false,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
@@ -944,7 +979,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             </span>
           </>
         )}
-        {!isStreaming && message.stats && !message.stats.tokPerSec && (
+        {!isStreaming && message.stats?.isDemo && (
           <>
             <span aria-hidden="true">·</span>
             <span className="text-zinc-400 dark:text-zinc-500">Demo</span>
@@ -956,10 +991,10 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             <span className="font-mono tabular-nums">{message.stats.tokPerSec} tok/s</span>
           </>
         )}
-        {!isStreaming && message.stats?.tokPerSec && message.stats?.evalCount && (
+        {!isStreaming && !message.stats?.isDemo && Boolean(message.stats?.evalCount) && (
           <>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{message.stats.evalCount} tokens</span>
+            <span className="font-mono tabular-nums">{message.stats?.evalCount} tokens</span>
           </>
         )}
         {!isStreaming && message.stats?.ttftMs !== undefined && (
@@ -1113,11 +1148,14 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
       {message.error && !message.interruption && (
         <ModelErrorRecoveryCard
           errorText={message.error}
+          errorContext={errorProviderContext}
           messageId={message.id}
           canCompactContext={canCompactContext}
           onCompactAndRetry={onCompactAndRetry}
           onRegenerateMessage={onRegenerateMessage ? (id) => onRegenerateMessage(id) : undefined}
           onOpenSettings={onOpenSettings}
+          onStartLlamaCpp={onStartLlamaCpp}
+          startingLlamaCpp={startingLlamaCpp}
         />
       )}
 
@@ -1681,10 +1719,11 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
         const info = message.interruption;
         const isWarning =
           info.kind === 'stopped' || info.kind === 'length' || info.kind === 'max_steps';
-        const classified = classifyStreamInterruptionRecovery(info);
+        const classified = classifyStreamInterruptionRecovery(info, errorProviderContext);
         return (
           <ModelErrorRecoveryCard
             classified={classified}
+            errorContext={errorProviderContext}
             messageId={message.id}
             testId="stream-interruption-notice"
             roleOverride={isWarning ? 'status' : 'alert'}
@@ -1692,15 +1731,189 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
               isWarning ||
               classified.kind === 'context_limit' ||
               classified.kind === 'stall' ||
+              classified.kind === 'loading' ||
               classified.kind === 'offline'
             }
             canCompactContext={canCompactContext}
             onCompactAndRetry={onCompactAndRetry}
             onRegenerateMessage={onRegenerateMessage ? (id) => onRegenerateMessage(id) : undefined}
             onOpenSettings={onOpenSettings}
+            onStartLlamaCpp={onStartLlamaCpp}
+            startingLlamaCpp={startingLlamaCpp}
           />
         );
       })()}
+      {(() => {
+        // Collect artifacts created/updated/patched by this assistant turn (explicit artifactRefs + tool steps)
+        // excluding any already rendered inline as <artifact> segments inside the message body.
+        const inlineIds = new Set(parsed.artifacts.map((a) => a.id));
+        const seen = new Set<string>();
+        const cards: Array<{
+          id: string;
+          title: string;
+          type: ParsedArtifact['type'];
+          language?: string;
+          version?: number;
+          lineCount?: number;
+          actionLabel?: string;
+          resolvedArtifact?: ParsedArtifact;
+        }> = [];
+
+        const pushRef = (
+          rawId: string,
+          fallbackTitle: string,
+          fallbackType: ParsedArtifact['type'],
+          fallbackLang?: string,
+          version?: number,
+          action?: 'created' | 'updated' | 'patched'
+        ) => {
+          const cleanId = rawId.trim();
+          if (!cleanId || inlineIds.has(cleanId) || seen.has(cleanId)) return;
+          seen.add(cleanId);
+          const versions = appliedArtifacts[cleanId];
+          const latest = versions && versions.length > 0 ? versions[versions.length - 1] : null;
+          const art = latest?.artifact;
+          cards.push({
+            id: art?.id || cleanId,
+            title: art?.title || fallbackTitle || cleanId,
+            type: art?.type || fallbackType,
+            language: art?.language || fallbackLang,
+            version: latest?.version ?? version,
+            lineCount: art?.content ? art.content.split('\n').length : undefined,
+            actionLabel:
+              action === 'patched' ? 'Patched' : action === 'updated' ? 'Updated' : 'Created',
+            resolvedArtifact: art,
+          });
+        };
+
+        for (const ref of message.artifactRefs || []) {
+          pushRef(ref.id, ref.title, ref.type, ref.language, ref.version, ref.action);
+        }
+
+        // Fallback for older history turns or tool-driven turns before artifactRefs were persisted
+        for (const step of message.agentSteps || []) {
+          if (step.status !== 'completed') continue;
+          if (step.name !== 'write_artifact' && step.name !== 'patch_artifact') continue;
+          const outMatch = (step.output || '').match(/\(id:\s*([^,)]+)/i);
+          const argId = String(
+            outMatch?.[1] || step.arguments.id || step.arguments.artifact || step.arguments.artifact_id || ''
+          ).trim();
+          const titleArg = String(step.arguments.title || '').trim();
+          // Resolve by id or title against appliedArtifacts if available
+          let resolvedKey = argId;
+          if (!resolvedKey && titleArg) {
+            const matchEntry = Object.entries(appliedArtifacts).find(([, list]) => {
+              const latest = list[list.length - 1];
+              return latest?.artifact?.title?.trim().toLowerCase() === titleArg.toLowerCase();
+            });
+            if (matchEntry) resolvedKey = matchEntry[0];
+          }
+          if (!resolvedKey) continue;
+          const rawType = String(step.arguments.type || 'code').toLowerCase() as ParsedArtifact['type'];
+          pushRef(
+            resolvedKey,
+            titleArg || resolvedKey,
+            rawType,
+            typeof step.arguments.language === 'string' ? step.arguments.language : undefined,
+            undefined,
+            step.name === 'patch_artifact' ? 'patched' : 'created'
+          );
+        }
+
+        if (cards.length === 0) return null;
+
+        return (
+          <div
+            data-testid="message-attached-artifacts"
+            className="space-y-2"
+          >
+            {cards.map((card) => {
+              const isActive = activeArtifactId === card.id;
+              const isDoc =
+                card.type === 'latex' || card.type === 'document' || card.type === 'markdown';
+              const typeLabel =
+                card.type === 'react'
+                  ? 'React Component'
+                  : card.type === 'latex'
+                  ? 'LaTeX Document'
+                  : card.type === 'document'
+                  ? 'Printable Document'
+                  : card.type === 'code' && card.language
+                  ? `${card.language.toUpperCase()} Code`
+                  : card.type.toUpperCase();
+
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  data-testid={`message-artifact-card-${card.id}`}
+                  onClick={() => {
+                    if (card.resolvedArtifact) {
+                      onOpenArtifact(card.resolvedArtifact);
+                    } else {
+                      onOpenArtifactById?.(card.id);
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                    isActive
+                      ? 'border-zinc-300 dark:border-white/[0.18] bg-zinc-50 dark:bg-[#1B1B20]'
+                      : 'border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] hover:border-zinc-300 dark:hover:border-white/[0.16]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div
+                      className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+                        isActive
+                          ? 'bg-white dark:bg-white/[0.1] border-zinc-200 dark:border-white/[0.14]'
+                          : 'bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/70 dark:border-white/[0.08]'
+                      }`}
+                    >
+                      {isDoc ? (
+                        <FileText className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                      ) : (
+                        <Layers className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {card.title}
+                      </div>
+                      <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums truncate">
+                        <span>{typeLabel}</span>
+                        {card.version ? (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>v{card.version}</span>
+                          </>
+                        ) : null}
+                        {card.lineCount ? (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>
+                              {card.lineCount} {card.lineCount === 1 ? 'line' : 'lines'}
+                            </span>
+                          </>
+                        ) : null}
+                        {card.actionLabel && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>{card.actionLabel}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 whitespace-nowrap shrink-0">
+                    {isActive ? 'Viewing' : 'Open Studio'}
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
+
       {message.attachments && message.attachments.length > 0 && (
         <AssistantAttachmentList
           attachments={message.attachments}

@@ -125,6 +125,7 @@ import {
   sensitivityToVadThreshold,
 } from '../utils/voiceActivity';
 import { getBrowserSpeechVoices } from '../utils/speechSynthesis';
+import { ImageGenSettingsSection } from './ImageGenSettingsSection';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
 interface SettingsModalProps {
@@ -4107,6 +4108,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           </section>
+
+          <ImageGenSettingsSection
+            imageGen={settings.imageGen}
+            visible={isSectionVisible('settings-sec-imagegen')}
+            onChange={(nextImageGen) => onChange({ ...settings, imageGen: nextImageGen })}
+          />
 
           {/* Sampling & Context Parameters */}
           <section

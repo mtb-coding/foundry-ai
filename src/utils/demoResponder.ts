@@ -1896,6 +1896,7 @@ To preview artifacts, multi-file imports, surgical patches, or Mermaid diagrams 
   const stats: GenerationStats = {
     evalCount: estimateTokens(fullResponse),
     durationMs,
+    isDemo: true,
   };
   onChunk(fullResponse, stats, [...steps], rounds.length > 0 ? [...rounds] : undefined, {
     isThinking: false,

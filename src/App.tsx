@@ -45,6 +45,7 @@ import {
 import type {
   AgentRound,
   AgentToolStep,
+  ArtifactType,
   ArtifactVersion,
   AskUserAnswerMap,
   AskUserRequest,
@@ -53,6 +54,7 @@ import type {
   InferenceSettings,
   McpToolDescriptor,
   MemoryEntry,
+  MessageArtifactRef,
   ModelProfile,
   ModelThinkingCapability,
   OllamaModelInfo,
@@ -99,6 +101,7 @@ import {
   checkProviderHealth,
   clearThinkingSupportCache,
   extractMemoriesWithModel,
+  fetchRunningModels,
   generateChatTitleWithOllama,
   generateFollowUpsWithOllama,
   generateProviderEmbeddings,
@@ -106,17 +109,29 @@ import {
   runStudioInlineEditWithModel,
   streamOllamaChat,
   summarizeCompactionWithOllama,
+  unloadOllamaModel,
   type OllamaCachePrefix,
 } from './utils/ollamaClient';
-import { fetchLlamaCppProps } from './utils/llamaCppApi';
+import {
+  fetchLlamaCppProps,
+  fetchLlamaCppRouterModels,
+  scanLlamaCppCapabilities,
+  startLlamaCppServer,
+  unloadLlamaCppModel,
+} from './utils/llamaCppApi';
 import {
   DEFAULT_LLAMACPP_CONFIG,
   detectThinkingFromLlamaProps,
+  matchLlamaScannedCapability,
   normalizeLlamaCppConfig,
+  type LlamaCppScannedCapability,
 } from './utils/llamaCppManager';
 import {
+  applyCachedOpenAiCapabilities,
   cacheOpenAiThinkingCapability,
+  cacheOpenAiVisionCapability,
   getCachedOpenAiThinkingCapability,
+  getCachedOpenAiVisionCapability,
 } from './utils/openaiClient';
 import {
   buildDemoRoutineOutput,
@@ -213,9 +228,16 @@ import {
 } from './utils/documentExtract';
 import {
   createEditedVersion,
+  createFormatChangedVersion,
   createPatchedVersion,
   createRestoredVersion,
 } from './utils/artifactVersions';
+import {
+  normalizeImageGenSettings,
+  parseImageSlashCommand,
+} from './utils/imageGen';
+import { generateImageViaFoundry } from './utils/imageGenApi';
+import type { LoadedModelEntry } from './components/ModelSelector';
 import {
   deleteCustomProfile,
   getAllProfiles,
@@ -364,6 +386,9 @@ import { useStableCallbacks } from './utils/useStableCallbacks';
 
 const ArtifactStudio = lazy(() =>
   import('./components/ArtifactStudio').then((m) => ({ default: m.ArtifactStudio }))
+);
+const ArtifactsLibraryView = lazy(() =>
+  import('./components/ArtifactsLibraryView').then((m) => ({ default: m.ArtifactsLibraryView }))
 );
 const BackupModal = lazy(() =>
   import('./components/BackupModal').then((m) => ({ default: m.BackupModal }))
@@ -756,9 +781,13 @@ export default function App() {
       onFailuresChange: setDiskFailures,
     })
   );
-  const [activeView, setActiveView] = useState<'chat' | 'routines' | 'voice'>('chat');
-  const activeViewRef = useRef<'chat' | 'routines' | 'voice'>(activeView);
+  const [activeView, setActiveView] = useState<'chat' | 'routines' | 'voice' | 'artifacts'>('chat');
+  const activeViewRef = useRef<'chat' | 'routines' | 'voice' | 'artifacts'>(activeView);
   activeViewRef.current = activeView;
+  const activeAssistantMsgIdRef = useRef<string | null>(null);
+  const [loadedModels, setLoadedModels] = useState<Record<string, LoadedModelEntry>>({});
+  const [startingLlamaCpp, setStartingLlamaCpp] = useState(false);
+  const [historyIndexRevision, setHistoryIndexRevision] = useState(0);
   const [compacting, setCompacting] = useState(false);
   const [compactedBannerExpanded, setCompactedBannerExpanded] = useState(false);
   const [confirmCompactReset, setConfirmCompactReset] = useState(false);
@@ -1468,6 +1497,12 @@ export default function App() {
     }
   }, [sessionSearchQuery]);
 
+  // Stable primitive search key so token-by-token streaming never retriggers SQLite FTS5 queries
+  const historySearchKey = useMemo(() => {
+    const metaSig = sessions.map((s) => `${s.id}:${s.title}:${s.messages.length}`).join('|');
+    return `${historyIndexRevision}:${metaSig}`;
+  }, [sessions, historyIndexRevision]);
+
   // Full-text history search (SQLite FTS5 with local fallback)
   useEffect(() => {
     const q = sessionSearchQuery.trim();
@@ -1482,7 +1517,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sessionSearchQuery, sessions]);
+  }, [sessionSearchQuery, historySearchKey]);
 
   // Persist settings & sessions (SQLite + IndexedDB, with best-effort localStorage fallback for small metadata)
   useEffect(() => {
@@ -1620,9 +1655,10 @@ export default function App() {
 
   // Check active LLM provider health (Ollama, Cloud, or Local OpenAI-compatible)
   const testOllamaConnection = useCallback(
-    async (autoSwitchToLive = false) => {
+    async (autoSwitchToLive = false, settingsOverride?: InferenceSettings) => {
+      const effectiveSettings = settingsOverride || settings;
       setConnectionStatus((prev) => ({ ...prev, checking: true }));
-      const result = await checkProviderHealth(settings);
+      const result = await checkProviderHealth(effectiveSettings);
       setConnectionStatus({
         ok: result.ok,
         version: result.version,
@@ -1631,7 +1667,11 @@ export default function App() {
       });
       if (result.ok && result.models.length > 0) {
         clearThinkingSupportCache();
-        setLiveModels(result.models);
+        setLiveModels(
+          effectiveSettings.provider === 'openai'
+            ? applyCachedOpenAiCapabilities(effectiveSettings.openaiEndpoint, result.models)
+            : result.models
+        );
         setLiveModelsVersion((v) => v + 1);
         if (autoSwitchToLive) {
           setSettings((prev) => ({ ...prev, demoMode: false }));
@@ -1659,6 +1699,106 @@ export default function App() {
     // Run once on initial mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const configuredLlamaPort = settings.llamaCpp?.port;
+  const isLlamaCppBackend =
+    settings.provider === 'openai' &&
+    (settings.openaiPreset === 'llamacpp' ||
+      /:8080\b/.test(settings.openaiEndpoint || '') ||
+      (Boolean(configuredLlamaPort) &&
+        new RegExp(`:${configuredLlamaPort}\\b`).test(settings.openaiEndpoint || '')) ||
+      /llama/i.test(settings.openaiPreset || ''));
+
+  const refreshLoadedModels = useCallback(async () => {
+    if (settings.demoMode) {
+      setLoadedModels({});
+      return;
+    }
+    const provider = settings.provider || 'ollama';
+    try {
+      if (provider === 'ollama') {
+        const running = await fetchRunningModels(settings.endpoint, settings.transport);
+        const map: Record<string, LoadedModelEntry> = {};
+        for (const m of running) {
+          map[m.name] = {
+            status: 'loaded',
+            sizeBytes: m.sizeVramBytes || m.sizeBytes || undefined,
+          };
+        }
+        setLoadedModels(map);
+        return;
+      }
+      if (provider === 'openai' && isLlamaCppBackend) {
+        const res = await fetchLlamaCppRouterModels(settings);
+        if (res.ok) {
+          const map: Record<string, LoadedModelEntry> = {};
+          for (const m of res.models) {
+            if (m.status === 'loaded' || m.status === 'loading') {
+              map[m.id] = {
+                status: m.status === 'loading' ? 'loading' : 'loaded',
+              };
+            }
+          }
+          setLoadedModels(map);
+          return;
+        }
+      }
+      setLoadedModels({});
+    } catch {
+      setLoadedModels({});
+    }
+  }, [
+    settings.demoMode,
+    settings.provider,
+    settings.endpoint,
+    settings.transport,
+    settings.openaiEndpoint,
+    settings.openaiPreset,
+    isLlamaCppBackend,
+  ]);
+
+  const handleUnloadModel = useCallback(
+    async (modelName: string) => {
+      if (!modelName) return;
+      const provider = settings.provider || 'ollama';
+      try {
+        if (provider === 'ollama') {
+          await unloadOllamaModel(modelName, settings.endpoint, settings.transport);
+        } else if (provider === 'openai' && isLlamaCppBackend) {
+          await unloadLlamaCppModel(settings, modelName);
+        }
+      } finally {
+        await refreshLoadedModels();
+      }
+    },
+    [settings, isLlamaCppBackend, refreshLoadedModels]
+  );
+
+  const handleQuickStartLlamaCpp = useCallback(async () => {
+    if (startingLlamaCpp) return;
+    setStartingLlamaCpp(true);
+    try {
+      const res = await startLlamaCppServer(settings.llamaCpp);
+      if (res.ok) {
+        const nextEndpoint = res.status?.endpoint;
+        const nextSettings =
+          nextEndpoint && nextEndpoint !== settings.openaiEndpoint
+            ? { ...settings, openaiEndpoint: nextEndpoint }
+            : settings;
+        if (nextEndpoint && nextEndpoint !== settings.openaiEndpoint) {
+          setSettings((prev) => ({ ...prev, openaiEndpoint: nextEndpoint }));
+        }
+        await testOllamaConnection(true, nextSettings);
+        await refreshLoadedModels();
+      } else {
+        setWorkspaceNotice(res.error || 'Could not start llama.cpp with saved settings.');
+      }
+    } catch (err) {
+      setWorkspaceNotice(err instanceof Error ? err.message : 'Could not start llama.cpp.');
+    } finally {
+      setStartingLlamaCpp(false);
+    }
+  }, [startingLlamaCpp, settings, testOllamaConnection, refreshLoadedModels]);
 
   // Re-test provider whenever user switches provider, cloud provider, or leaves Demo Mode
   useEffect(() => {
@@ -1825,6 +1965,204 @@ export default function App() {
   // & vision support when connected; only overwrite Foundry's Context Window when auto-sync is enabled.
   const llamaAutoSyncEnabled = settings.llamaCpp?.autoSyncContext !== false;
   const llamaConfiguredPort = settings.llamaCpp?.port;
+  const llamaModelsDir = settings.llamaCpp?.modelsDir || '';
+
+  const applyScannedLlamaCapabilities = useCallback(
+    (entries: LlamaCppScannedCapability[], explicitModelId?: string) => {
+      if (entries.length === 0) return;
+      const endpoint = settingsRef.current.openaiEndpoint;
+      setLiveModels((prev) => {
+        if (prev.length === 0) return prev;
+        let changed = false;
+        const next = prev.map((m) => {
+          const matched =
+            explicitModelId && m.name === explicitModelId
+              ? entries[0]
+              : matchLlamaScannedCapability(m.name, entries);
+          if (!matched) return m;
+
+          const detectedThinking = matched.chatTemplate
+            ? detectThinkingFromLlamaProps({ chatTemplate: matched.chatTemplate })
+            : {};
+          const hasThinkingSignal =
+            detectedThinking.supportsThinking !== undefined ||
+            Boolean(detectedThinking.hasMultiLevelTemplate);
+          const scannedCap = hasThinkingSignal
+            ? resolveModelThinkingCapability({
+                model: m.name,
+                showSupportsThinking: detectedThinking.supportsThinking ?? null,
+                showHasMultiLevelTemplate: detectedThinking.hasMultiLevelTemplate,
+                showEffortLevels: detectedThinking.effortLevels,
+              })
+            : undefined;
+          const mergedCap = scannedCap
+            ? mergeThinkingCapabilityMonotonic(
+                m.thinkingCapability,
+                cacheOpenAiThinkingCapability(endpoint, m.name, scannedCap)
+              )
+            : m.thinkingCapability;
+          const nextVision = matched.isVision
+            ? cacheOpenAiVisionCapability(endpoint, m.name, true)
+            : m.isVision;
+          const nextThinkingBool = mergedCap ? mergedCap.mode !== 'none' : m.supportsThinking;
+          const nextSizeBytes =
+            !m.sizeBytes && matched.sizeBytes ? matched.sizeBytes : m.sizeBytes;
+          const nextCtx =
+            !m.contextLength && matched.nCtxTrain ? matched.nCtxTrain : m.contextLength;
+          const nextParam =
+            (!m.parameterSize || /openai|llamacpp|llama/i.test(m.parameterSize)) && matched.parameterSize
+              ? matched.parameterSize
+              : m.parameterSize;
+
+          if (m.name === activeModelRef.current) {
+            if (nextVision) setVisionSupported(true);
+            if (mergedCap && mergedCap.mode !== 'none') {
+              setThinkingCapability((curr) => mergeThinkingCapabilityMonotonic(curr, mergedCap));
+              setThinkingSupported(true);
+            }
+          }
+
+          const capChanged =
+            Boolean(mergedCap) &&
+            (m.supportsThinking !== nextThinkingBool ||
+              m.thinkingCapability?.mode !== mergedCap?.mode ||
+              m.thinkingCapability?.levels.join(',') !== mergedCap?.levels.join(','));
+          if (
+            nextVision === m.isVision &&
+            nextSizeBytes === m.sizeBytes &&
+            nextCtx === m.contextLength &&
+            nextParam === m.parameterSize &&
+            !capChanged
+          ) {
+            return m;
+          }
+          changed = true;
+          return {
+            ...m,
+            isVision: nextVision,
+            sizeBytes: nextSizeBytes,
+            contextLength: nextCtx,
+            parameterSize: nextParam,
+            ...(mergedCap
+              ? {
+                  supportsThinking: nextThinkingBool,
+                  thinkingCapability: mergedCap,
+                }
+              : {}),
+          };
+        });
+        return changed ? next : prev;
+      });
+    },
+    []
+  );
+
+  // Upfront zero-VRAM capability enrichment for ALL llama.cpp models in the selector:
+  // 1) router GET /models (modalities, capabilities, --mmproj args, context length)
+  // 2) direct GGUF header + sibling mmproj*.gguf scan when modelsDir is configured
+  useEffect(() => {
+    if (
+      settings.demoMode ||
+      settings.provider !== 'openai' ||
+      !connectionStatus.ok ||
+      liveModelsVersion === 0
+    ) {
+      return;
+    }
+    const endpointStr = settings.openaiEndpoint || '';
+    const looksLikeLlamaCpp =
+      settings.openaiPreset === 'llamacpp' ||
+      endpointStr.includes(':8080') ||
+      (typeof llamaConfiguredPort === 'number' &&
+        llamaConfiguredPort > 0 &&
+        endpointStr.includes(`:${llamaConfiguredPort}`));
+    if (!looksLikeLlamaCpp) return;
+
+    let cancelled = false;
+    void fetchLlamaCppRouterModels({
+      transport: settings.transport,
+      openaiEndpoint: settings.openaiEndpoint,
+    }).then((res) => {
+      if (cancelled || !res.ok || res.models.length === 0) return;
+      const routerById = new Map(res.models.map((rm) => [rm.id, rm]));
+      setLiveModels((prev) => {
+        let changed = false;
+        const next = prev.map((m) => {
+          const rm = routerById.get(m.name);
+          if (!rm) return m;
+          const nextVision =
+            rm.isVision === true
+              ? cacheOpenAiVisionCapability(settings.openaiEndpoint, m.name, true)
+              : m.isVision;
+          const routerThinkCap = rm.supportsThinking
+            ? cacheOpenAiThinkingCapability(
+                settings.openaiEndpoint,
+                m.name,
+                TOGGLE_THINKING_CAPABILITY
+              )
+            : undefined;
+          const mergedCap = routerThinkCap
+            ? mergeThinkingCapabilityMonotonic(m.thinkingCapability, routerThinkCap)
+            : m.thinkingCapability;
+          const nextThinkingBool = mergedCap ? mergedCap.mode !== 'none' : m.supportsThinking;
+          const nextCtx = !m.contextLength && rm.nCtx ? rm.nCtx : m.contextLength;
+
+          if (m.name === activeModelRef.current) {
+            if (nextVision) setVisionSupported(true);
+            if (mergedCap && mergedCap.mode !== 'none') {
+              setThinkingCapability((curr) => mergeThinkingCapabilityMonotonic(curr, mergedCap));
+              setThinkingSupported(true);
+            }
+          }
+
+          const capChanged =
+            Boolean(mergedCap) &&
+            (m.supportsThinking !== nextThinkingBool ||
+              m.thinkingCapability?.mode !== mergedCap?.mode ||
+              m.thinkingCapability?.levels.join(',') !== mergedCap?.levels.join(','));
+          if (nextVision === m.isVision && nextCtx === m.contextLength && !capChanged) {
+            return m;
+          }
+          changed = true;
+          return {
+            ...m,
+            isVision: nextVision,
+            contextLength: nextCtx,
+            ...(mergedCap
+              ? {
+                  supportsThinking: nextThinkingBool,
+                  thinkingCapability: mergedCap,
+                }
+              : {}),
+          };
+        });
+        return changed ? next : prev;
+      });
+    });
+
+    if (settings.transport === 'proxy' && llamaModelsDir.trim()) {
+      void scanLlamaCppCapabilities({ modelsDir: llamaModelsDir.trim() }).then((scan) => {
+        if (cancelled || !scan.ok || scan.entries.length === 0) return;
+        applyScannedLlamaCapabilities(scan.entries);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    settings.demoMode,
+    settings.provider,
+    settings.openaiPreset,
+    settings.openaiEndpoint,
+    settings.transport,
+    llamaConfiguredPort,
+    llamaModelsDir,
+    connectionStatus.ok,
+    liveModelsVersion,
+    applyScannedLlamaCapabilities,
+  ]);
+
   useEffect(() => {
     if (settings.demoMode || settings.provider !== 'openai' || !connectionStatus.ok) {
       return;
@@ -1884,13 +2222,21 @@ export default function App() {
         setThinkingCapability((prev) => mergeThinkingCapabilityMonotonic(prev, mergedCap));
         setThinkingSupported(mergedCap.mode !== 'none');
       }
+      if (activeModel && res.props.isVision === true) {
+        cacheOpenAiVisionCapability(settings.openaiEndpoint, activeModel, true);
+        setVisionSupported(true);
+      }
       if (activeModel && (syncedCtx || res.props.isVision !== undefined || detectedCapability)) {
         setLiveModels((prev) => {
           let changed = false;
           const next = prev.map((m) => {
             if (m.name !== activeModel) return m;
             const nextCtx = syncedCtx ?? m.contextLength;
-            const nextVision = res.props.isVision !== undefined ? res.props.isVision : m.isVision;
+            const cachedVis = getCachedOpenAiVisionCapability(settings.openaiEndpoint, activeModel);
+            const nextVision =
+              res.props.isVision === true
+                ? true
+                : Boolean(m.isVision || cachedVis === true);
             const nextCap = detectedCapability
               ? mergeThinkingCapabilityMonotonic(m.thinkingCapability, detectedCapability)
               : m.thinkingCapability;
@@ -1922,6 +2268,20 @@ export default function App() {
           return changed ? next : prev;
         });
       }
+      // Fallback for externally started llama-server (no modelsDir set): inspect the reported GGUF path + sibling mmproj on disk
+      if (
+        activeModel &&
+        settings.transport === 'proxy' &&
+        res.props.modelPath &&
+        (res.props.isVision !== true || !detectedCapability)
+      ) {
+        void scanLlamaCppCapabilities({
+          modelPaths: { [activeModel]: res.props.modelPath },
+        }).then((scan) => {
+          if (cancelled || !scan.ok || scan.entries.length === 0) return;
+          applyScannedLlamaCapabilities(scan.entries, activeModel);
+        });
+      }
     });
     return () => {
       cancelled = true;
@@ -1937,6 +2297,7 @@ export default function App() {
     connectionStatus.ok,
     activeModel,
     llamaPropsProbeNonce,
+    applyScannedLlamaCapabilities,
   ]);
 
   // Learn thinking capability from previously saved assistant messages for the active OpenAI/llama.cpp model
@@ -1992,6 +2353,11 @@ export default function App() {
       return;
     }
     if (settings.provider === 'openai') {
+      const cachedVis = getCachedOpenAiVisionCapability(settings.openaiEndpoint, activeModel);
+      const effectiveVis = Boolean(currentInfo?.isVision || cachedVis === true);
+      if (effectiveVis) {
+        setVisionSupported(true);
+      }
       const learned = getCachedOpenAiThinkingCapability(settings.openaiEndpoint, activeModel);
       const mergedExisting = learned
         ? mergeThinkingCapabilityMonotonic(currentInfo?.thinkingCapability, learned)
@@ -2003,7 +2369,8 @@ export default function App() {
           currentInfo &&
           (currentInfo.thinkingCapability?.mode !== mergedExisting.mode ||
             currentInfo.thinkingCapability?.levels.join(',') !== mergedExisting.levels.join(',') ||
-            !currentInfo.supportsThinking)
+            !currentInfo.supportsThinking ||
+            currentInfo.isVision !== effectiveVis)
         ) {
           setLiveModels((prev) => {
             const idx = prev.findIndex((m) => m.name === activeModel);
@@ -2016,6 +2383,7 @@ export default function App() {
             const next = [...prev];
             next[idx] = {
               ...target,
+              isVision: Boolean(target.isVision || effectiveVis),
               supportsThinking: nextCap.mode !== 'none',
               thinkingCapability: nextCap,
             };
@@ -2036,6 +2404,9 @@ export default function App() {
       const learned = isOpenAi
         ? getCachedOpenAiThinkingCapability(settings.openaiEndpoint, activeModel)
         : undefined;
+      const cachedVis = isOpenAi
+        ? getCachedOpenAiVisionCapability(settings.openaiEndpoint, activeModel)
+        : undefined;
       const resolvedCap = isOpenAi
         ? mergeThinkingCapabilityMonotonic(
             mergeThinkingCapabilityMonotonic(currentInfo?.thinkingCapability, learned ?? NO_THINKING_CAPABILITY),
@@ -2043,9 +2414,12 @@ export default function App() {
           )
         : caps.thinkingCapability;
       const resolvedThinking = resolvedCap.mode !== 'none';
+      const resolvedVision = isOpenAi
+        ? Boolean(currentInfo?.isVision || cachedVis === true || caps.vision)
+        : caps.vision;
       setThinkingCapability(resolvedCap);
       setThinkingSupported(resolvedThinking);
-      setVisionSupported(caps.vision);
+      setVisionSupported(resolvedVision);
       setLiveModels((prev) => {
         const idx = prev.findIndex((m) => m.name === activeModel);
         if (idx === -1) return prev;
@@ -2054,11 +2428,14 @@ export default function App() {
           ? mergeThinkingCapabilityMonotonic(target.thinkingCapability, resolvedCap)
           : resolvedCap;
         const nextThinking = nextCap.mode !== 'none';
+        const nextVision = isOpenAi
+          ? Boolean(target.isVision || cachedVis === true || resolvedVision)
+          : caps.vision;
         const sameCap =
           target.thinkingCapability?.mode === nextCap.mode &&
           target.thinkingCapability?.levels.join(',') === nextCap.levels.join(',');
         if (
-          target.isVision === caps.vision &&
+          target.isVision === nextVision &&
           target.supportsThinking === nextThinking &&
           sameCap
         ) {
@@ -2067,7 +2444,7 @@ export default function App() {
         const next = [...prev];
         next[idx] = {
           ...target,
-          isVision: caps.vision,
+          isVision: nextVision,
           supportsThinking: nextThinking,
           thinkingCapability: nextCap,
         };
@@ -2620,7 +2997,11 @@ export default function App() {
         });
         if (probe.ok && probe.models.length > 0) {
           clearThinkingSupportCache();
-          setLiveModels(probe.models);
+          setLiveModels(
+            settings.provider === 'openai'
+              ? applyCachedOpenAiCapabilities(settings.openaiEndpoint, probe.models)
+              : probe.models
+          );
           setLiveModelsVersion((v) => v + 1);
         }
       }
@@ -2853,7 +3234,14 @@ export default function App() {
               enableFindFiles: !resolvedWs.accessDisabled,
               disableRunCommand: true,
               promptOptions: routinePromptOptions,
-              visionSupported: routineCaps.vision,
+              visionSupported:
+                settings.provider === 'openai'
+                  ? Boolean(
+                      getCachedOpenAiVisionCapability(settings.openaiEndpoint, targetModel) ||
+                        liveModels.find((m) => m.name === targetModel)?.isVision ||
+                        routineCaps.vision
+                    )
+                  : routineCaps.vision,
               getApprovalRules: () => [
                 ...sessionApprovalRulesRef.current,
                 ...(settingsRef.current.approvalRules || []),
@@ -3375,11 +3763,32 @@ export default function App() {
     [scheduleIncrementalFileReindex, updateActiveSession]
   );
 
+  const attachArtifactRefToMessage = (
+    messages: ChatMessage[],
+    messageId: string | null,
+    ref: MessageArtifactRef
+  ): ChatMessage[] => {
+    if (!messageId) return messages;
+    let changed = false;
+    const next = messages.map((m) => {
+      if (m.id !== messageId) return m;
+      changed = true;
+      const existing = m.artifactRefs || [];
+      const idx = existing.findIndex((r) => r.id === ref.id);
+      const nextRefs =
+        idx >= 0
+          ? existing.map((r, i) => (i === idx ? { ...r, ...ref } : r))
+          : [...existing, ref];
+      return { ...m, artifactRefs: nextRefs };
+    });
+    return changed ? next : messages;
+  };
+
   const handlePatchArtifactTool = useCallback(
     (
       artifactId: string,
       patchedContent: string,
-      meta?: { title?: string; lineStart?: number; matchType?: string }
+      meta?: { title?: string; type?: ArtifactType; language?: string; lineStart?: number; matchType?: string }
     ) => {
       const preResolved = resolveArtifactVersionEntry(
         activeSessionRef.current.artifactVersions,
@@ -3391,11 +3800,27 @@ export default function App() {
         if (!resolved) return sess;
         const nextList = createPatchedVersion(resolved.versions, patchedContent, {
           title: meta?.title,
-          label: `Surgical patch · line ${meta?.lineStart || 1}`,
+          type: meta?.type,
+          language: meta?.language,
+          label: meta?.type
+            ? `Patched & switched format to ${meta.type}`
+            : `Surgical patch · line ${meta?.lineStart || 1}`,
         });
+        const latestVer = nextList[nextList.length - 1];
+        const nextMessages = latestVer
+          ? attachArtifactRefToMessage(sess.messages, activeAssistantMsgIdRef.current, {
+              id: resolved.id,
+              title: latestVer.artifact.title,
+              type: latestVer.artifact.type,
+              language: latestVer.artifact.language,
+              version: latestVer.version,
+              action: 'patched',
+            })
+          : sess.messages;
         return {
           ...sess,
           updatedAt: Date.now(),
+          messages: nextMessages,
           artifactVersions: {
             ...sess.artifactVersions,
             [resolved.id]: nextList,
@@ -3425,9 +3850,13 @@ export default function App() {
         );
         const now = Date.now();
         const nextList = [...prevList];
+        let finalVersion = prevList.length + 1;
+        let wasUpdate = prevList.length > 0;
         if (streamingDraftIdx >= 0) {
           const draftVersion = nextList[streamingDraftIdx].version;
           const hadPriorFinal = nextList.some((v, idx) => idx !== streamingDraftIdx);
+          finalVersion = draftVersion;
+          wasUpdate = hadPriorFinal;
           nextList[streamingDraftIdx] = {
             version: draftVersion,
             timestamp: now,
@@ -3441,6 +3870,7 @@ export default function App() {
           };
         } else {
           const nextVersionNumber = (prevList[prevList.length - 1]?.version ?? prevList.length) + 1;
+          finalVersion = nextVersionNumber;
           nextList.push({
             version: nextVersionNumber,
             timestamp: now,
@@ -3453,9 +3883,22 @@ export default function App() {
             },
           });
         }
+        const nextMessages = attachArtifactRefToMessage(
+          sess.messages,
+          activeAssistantMsgIdRef.current,
+          {
+            id: artifact.id,
+            title: artifact.title,
+            type: artifact.type,
+            language: artifact.language,
+            version: finalVersion,
+            action: wasUpdate ? 'updated' : 'created',
+          }
+        );
         return {
           ...sess,
           updatedAt: now,
+          messages: nextMessages,
           artifactVersions: {
             ...sess.artifactVersions,
             [artifact.id]: nextList,
@@ -3475,6 +3918,61 @@ export default function App() {
     },
     [settings.autoOpenArtifact, updateActiveSession]
   );
+
+  const handleChangeArtifactType = useCallback(
+    (artifactId: string, nextType: ArtifactType) => {
+      updateActiveSession((sess) => {
+        const versions = sess.artifactVersions[artifactId];
+        if (!versions || versions.length === 0) return sess;
+        const nextList = createFormatChangedVersion(versions, versions.length - 1, nextType);
+        return {
+          ...sess,
+          updatedAt: Date.now(),
+          artifactVersions: {
+            ...sess.artifactVersions,
+            [artifactId]: nextList,
+          },
+        };
+      });
+      setSelectedVersionMap((prev) => {
+        const copy = { ...prev };
+        delete copy[artifactId];
+        return copy;
+      });
+    },
+    [updateActiveSession]
+  );
+
+  const handleOpenArtifactFromLibrary = useCallback((sessionId: string, artifactId: string) => {
+    setActiveSessionId(sessionId);
+    setActiveView('chat');
+    setActiveArtifactId(artifactId);
+    setStudioTab('artifact');
+    setLayoutMode((m) => (m === 'chat' ? 'split' : m));
+    setMobileTab('studio');
+    setSelectedVersionMap((prev) => {
+      const copy = { ...prev };
+      delete copy[artifactId];
+      return copy;
+    });
+  }, []);
+
+  const handleDeleteLibraryArtifact = useCallback((sessionId: string, artifactId: string) => {
+    setSessions((prev) =>
+      prev.map((sess) => {
+        if (sess.id !== sessionId) return sess;
+        if (!sess.artifactVersions[artifactId]) return sess;
+        const nextArtifactVersions = { ...sess.artifactVersions };
+        delete nextArtifactVersions[artifactId];
+        return {
+          ...sess,
+          updatedAt: Date.now(),
+          artifactVersions: nextArtifactVersions,
+        };
+      })
+    );
+    setActiveArtifactId((prev) => (prev === artifactId ? null : prev));
+  }, []);
 
   const handleApplyPatch = useCallback(
     (patch: ParsedPatchOp, patchKey: string, messageId?: string) => {
@@ -3529,17 +4027,12 @@ export default function App() {
           messageId: messageId ? `${messageId}:patch:${patchKey}` : undefined,
           label: `Surgical patch · line ${lineStart}`,
         });
-        const newVer = nextList[nextList.length - 1]?.version || nextList.length;
+        const latestVer = nextList[nextList.length - 1];
+        const newVer = latestVer?.version || nextList.length;
         const outcome = { status: 'applied' as const, detail: `v${newVer} · line ${lineStart}` };
         appliedPatchKeysRef.current.add(patchKey);
-        updateActiveSession((sess) => ({
-          ...sess,
-          updatedAt: Date.now(),
-          artifactVersions: {
-            ...sess.artifactVersions,
-            [resolvedArt.id]: nextList,
-          },
-          messages: messageId
+        updateActiveSession((sess) => {
+          let nextMessages = messageId
             ? sess.messages.map((m) =>
                 m.id === messageId
                   ? {
@@ -3551,8 +4044,27 @@ export default function App() {
                     }
                   : m
               )
-            : sess.messages,
-        }));
+            : sess.messages;
+          if (messageId && latestVer) {
+            nextMessages = attachArtifactRefToMessage(nextMessages, messageId, {
+              id: resolvedArt.id,
+              title: latestVer.artifact.title,
+              type: latestVer.artifact.type,
+              language: latestVer.artifact.language,
+              version: latestVer.version,
+              action: 'patched',
+            });
+          }
+          return {
+            ...sess,
+            updatedAt: Date.now(),
+            artifactVersions: {
+              ...sess.artifactVersions,
+              [resolvedArt.id]: nextList,
+            },
+            messages: nextMessages,
+          };
+        });
         setAppliedPatchStatuses((prev) => ({ ...prev, [patchKey]: outcome }));
         setActiveArtifactId(resolvedArt.id);
         setStudioTab('artifact');
@@ -4128,7 +4640,7 @@ export default function App() {
         }
 
         const hasPatchUpdates = Object.keys(patchUpdates).length > 0;
-        const nextMessages = hasPatchUpdates
+        let nextMessages = hasPatchUpdates
           ? sess.messages.map((m) =>
               m.id === assistantMsgId
                 ? {
@@ -4141,6 +4653,20 @@ export default function App() {
                 : m
             )
           : sess.messages;
+
+        for (const [artId, nextList] of newlyAppliedArtifactPatches.entries()) {
+          const latestVer = nextList[nextList.length - 1];
+          if (latestVer) {
+            nextMessages = attachArtifactRefToMessage(nextMessages, assistantMsgId, {
+              id: artId,
+              title: latestVer.artifact.title,
+              type: latestVer.artifact.type,
+              language: latestVer.artifact.language,
+              version: latestVer.version,
+              action: 'patched',
+            });
+          }
+        }
 
         return {
           ...sess,
@@ -4726,6 +5252,7 @@ export default function App() {
           }
         : undefined;
 
+      activeAssistantMsgIdRef.current = assistantMsgId;
       try {
         if (settings.demoMode) {
           const result = await streamDemoResponse({
@@ -4845,7 +5372,14 @@ export default function App() {
             compactedMessageCount: effectiveCompactedCount,
             skills: skillsRef.current,
             skillActions,
-            visionSupported: turnCaps.vision,
+            visionSupported:
+              settings.provider === 'openai'
+                ? Boolean(
+                    getCachedOpenAiVisionCapability(settings.openaiEndpoint, turnModel) ||
+                      liveModels.find((m) => m.name === turnModel)?.isVision ||
+                      turnCaps.vision
+                  )
+                : turnCaps.vision,
             getApprovalRules: () => [
               ...sessionApprovalRulesRef.current,
               ...(settingsRef.current.approvalRules || []),
@@ -4964,6 +5498,20 @@ export default function App() {
                     searchWebImages(q, maxResults, controller.signal),
                   readImage: (u) => fetchProxiedWebImageForModel(u, controller.signal),
                 }
+              : undefined,
+            generateImage: settings.imageGen?.enabled
+              ? (opts) =>
+                  generateImageViaFoundry(
+                    {
+                      prompt: opts.prompt,
+                      negativePrompt: opts.negativePrompt,
+                      aspectRatio: opts.aspectRatio,
+                      steps: opts.steps,
+                      seed: opts.seed,
+                      settings: normalizeImageGenSettings(settings.imageGen),
+                    },
+                    opts.signal ?? controller.signal
+                  )
               : undefined,
             compactContext: async (opts) => {
               const keepRecent = opts?.keepRecent ?? 4;
@@ -5312,6 +5860,8 @@ export default function App() {
         ) {
           autoDrainSessionRef.current = turnSessionId;
         }
+        activeAssistantMsgIdRef.current = null;
+        setHistoryIndexRevision((r) => r + 1);
         setIsStreaming(false);
         setActiveTurnDeepResearch(false);
         synthesizeNowRequestedRef.current = false;
@@ -5444,6 +5994,148 @@ export default function App() {
         ? [...quotes]
         : [];
       if ((!rawText && pendingAttachments.length === 0 && pendingQuotes.length === 0) || isStreaming) {
+        return;
+      }
+
+      const leadingImageCommand = parseImageSlashCommand(rawText);
+      if (leadingImageCommand) {
+        const imgCfg = normalizeImageGenSettings(settings.imageGen);
+        if (!leadingImageCommand.prompt) {
+          setWorkspaceNotice('Usage: /image <prompt> (optional: --ar 16:9)');
+          return;
+        }
+        const currentSess = activeSessionRef.current;
+        const targetSessionId = currentSess.id;
+        const updateTargetSession = (updater: (sess: StudioSession) => StudioSession) => {
+          setSessions((prev) =>
+            prev.map((sess) => (sess.id === targetSessionId ? updater(sess) : sess))
+          );
+        };
+        const userMsg: ChatMessage = {
+          id: `msg-u-${Date.now()}`,
+          role: 'user',
+          content: rawText,
+          createdAt: Date.now(),
+        };
+        const assistantMsgId = `msg-a-${Date.now() + 1}`;
+        const assistantPlaceholder: ChatMessage = {
+          id: assistantMsgId,
+          role: 'assistant',
+          content: '',
+          createdAt: Date.now(),
+          model: imgCfg.model || `${imgCfg.backend} image`,
+        };
+        updateTargetSession((sess) => ({
+          ...sess,
+          title:
+            sess.messages.length === 0
+              ? `Image: ${leadingImageCommand.prompt.slice(0, 30)}`
+              : sess.title,
+          updatedAt: Date.now(),
+          messages: [...sess.messages, userMsg, assistantPlaceholder],
+        }));
+        if (isFromComposer) {
+          setPrompt('');
+          clearDraftForSession(targetSessionId);
+          setQuotes([]);
+          setAttachments([]);
+        }
+        if (!imgCfg.enabled) {
+          updateTargetSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    error:
+                      'Image generation is currently disabled. Enable it and choose a local or cloud backend in Settings → Image Generation.',
+                  }
+                : m
+            ),
+          }));
+          return;
+        }
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setIsStreaming(true);
+        try {
+          const result = await generateImageViaFoundry(
+            {
+              prompt: leadingImageCommand.prompt,
+              aspectRatio: leadingImageCommand.aspectRatio || imgCfg.aspectRatio,
+              settings: imgCfg,
+            },
+            controller.signal
+          );
+          if (result.ok && result.dataUrl && result.base64) {
+            const filename = result.filename || 'generated-image.png';
+            const mimeType = result.mimeType || 'image/png';
+            const dims =
+              result.width && result.height ? `${result.width}×${result.height}` : '';
+            const dur =
+              typeof result.durationMs === 'number'
+                ? `${(result.durationMs / 1000).toFixed(1)}s`
+                : '';
+            const att: UploadedAttachment = {
+              id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              name: filename,
+              mimeType,
+              size: Math.round((result.base64.length * 3) / 4),
+              kind: 'image',
+              base64: result.base64,
+              dataUrl: result.dataUrl,
+            };
+            const summaryMeta = [result.model || result.backend, dims, dur]
+              .filter(Boolean)
+              .join(' · ');
+            updateTargetSession((sess) => ({
+              ...sess,
+              updatedAt: Date.now(),
+              messages: sess.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: `Generated image for **${leadingImageCommand.prompt}**${
+                        summaryMeta ? ` (${summaryMeta})` : ''
+                      }.`,
+                      attachments: [att],
+                    }
+                  : m
+              ),
+            }));
+          } else {
+            updateTargetSession((sess) => ({
+              ...sess,
+              updatedAt: Date.now(),
+              messages: sess.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      error: `Image generation error: ${result.error || 'Unknown image backend error.'}`,
+                    }
+                  : m
+              ),
+            }));
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Image generation failed.';
+          updateTargetSession((sess) => ({
+            ...sess,
+            updatedAt: Date.now(),
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    error: `Image generation error: ${errMsg}`,
+                  }
+                : m
+            ),
+          }));
+        } finally {
+          setHistoryIndexRevision((r) => r + 1);
+          setIsStreaming(false);
+          abortRef.current = null;
+        }
         return;
       }
 
@@ -7099,10 +7791,22 @@ export default function App() {
                 </div>
               )}
               {filteredSessions.length === 0 ? (
-                <div className="px-2.5 py-6 text-center text-xs text-zinc-400 dark:text-zinc-500">
-                  {sessionSearchQuery.trim()
-                    ? `No chats match "${sessionSearchQuery.trim()}".`
-                    : 'No chats in this project yet.'}
+                <div className="px-2.5 py-6 text-center text-xs text-zinc-400 dark:text-zinc-500 space-y-2">
+                  <div>
+                    {sessionSearchQuery.trim()
+                      ? `No chats match "${sessionSearchQuery.trim()}".`
+                      : 'No chats in this project yet.'}
+                  </div>
+                  {sessionSearchQuery.trim() && (
+                    <button
+                      type="button"
+                      data-testid="sidebar-clear-search-btn"
+                      onClick={() => setSessionSearchQuery('')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] cursor-pointer transition-colors"
+                    >
+                      Clear search
+                    </button>
+                  )}
                 </div>
               ) : (
                 groupedSessions.map((group) => (
@@ -7331,6 +8035,31 @@ export default function App() {
           <div className="p-2.5 border-t border-zinc-200/80 dark:border-white/[0.06] space-y-1 shrink-0">
             <button
               type="button"
+              data-testid="sidebar-artifacts-btn"
+              onClick={() => {
+                setActiveView((v) => (v === 'artifacts' ? 'chat' : 'artifacts'));
+                if (window.innerWidth < 1024) setSidebarOpen(false);
+              }}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'artifacts'
+                  ? 'bg-zinc-200/80 dark:bg-white/[0.08] text-zinc-950 dark:text-white'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Layers className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
+                Artifacts
+              </span>
+              <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
+                {sessions.reduce(
+                  (sum, s) => sum + Object.keys(s.artifactVersions || {}).length,
+                  0
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
               data-testid="sidebar-routines-btn"
               onClick={() => {
                 if (activeView !== 'routines') {
@@ -7556,6 +8285,10 @@ export default function App() {
             {activeView === 'routines' ? (
               <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate max-w-[140px] sm:max-w-[260px]">
                 Scheduled Routines
+              </span>
+            ) : activeView === 'artifacts' ? (
+              <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                Artifacts Library
               </span>
             ) : activeView === 'voice' ? (
               <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
@@ -7940,6 +8673,16 @@ export default function App() {
               notificationsEnabled={routineNotificationsEnabled}
               onToggleNotifications={handleToggleRoutineNotifications}
               onMarkAllRead={handleMarkRoutinesRead}
+            />
+          </LazyPanel>
+        ) : activeView === 'artifacts' ? (
+          <LazyPanel key="artifacts" name="Artifacts Library" open>
+            <ArtifactsLibraryView
+              sessions={sessions}
+              activeSessionId={activeSession.id}
+              onOpenArtifact={handleOpenArtifactFromLibrary}
+              onDeleteArtifact={handleDeleteLibraryArtifact}
+              onBackToChat={() => setActiveView('chat')}
             />
           </LazyPanel>
         ) : activeView === 'voice' ? (
@@ -8427,6 +9170,12 @@ export default function App() {
                         highlighted={highlightedMessageId === msg.id}
                         speakingMessageId={speakingMessageId}
                         canCompactContext={contextPlan.messagesToCompact.length > 0}
+                        errorProviderContext={{
+                          provider: settings.provider || 'ollama',
+                          isLlamaCpp: isLlamaCppBackend,
+                        }}
+                        onStartLlamaCpp={isLlamaCppBackend ? handleQuickStartLlamaCpp : undefined}
+                        startingLlamaCpp={startingLlamaCpp}
                       />
                     );
                   })}
@@ -8567,6 +9316,18 @@ export default function App() {
                   canSynthesizeNow={isStreaming && activeTurnDeepResearch}
                   synthesizeNowPending={synthesizeNowRequested}
                   onSynthesizeNow={handleSynthesizeNow}
+                  loadedModels={loadedModels}
+                  onRefreshLoadedModels={refreshLoadedModels}
+                  onUnloadModel={
+                    !settings.demoMode && ((settings.provider || 'ollama') === 'ollama' || isLlamaCppBackend)
+                      ? handleUnloadModel
+                      : undefined
+                  }
+                  isLlamaOffline={Boolean(
+                    isLlamaCppBackend && !connectionStatus.ok && !settings.demoMode
+                  )}
+                  onStartLlamaCpp={isLlamaCppBackend ? handleQuickStartLlamaCpp : undefined}
+                  startingLlamaCpp={startingLlamaCpp}
                 />
 
                 {ttsNotice && (
@@ -8833,6 +9594,7 @@ export default function App() {
                   }}
                   onRestoreVersion={handleRestoreArtifactVersion}
                   onSaveArtifactEdit={handleSaveArtifactEdit}
+                  onChangeArtifactType={handleChangeArtifactType}
                   onRunInlineEdit={({ fullContent, selection, instruction, artifact: art, signal }) =>
                     runStudioInlineEditWithModel({
                       fullContent,

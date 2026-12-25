@@ -13,8 +13,12 @@ import {
   resolveOpenAiReasoningEffort,
 } from './thinkingLevels';
 import {
+  applyCachedOpenAiCapabilities,
   cacheOpenAiThinkingCapability,
+  cacheOpenAiVisionCapability,
   getCachedOpenAiThinkingCapability,
+  getCachedOpenAiVisionCapability,
+  mapRawOpenAiModel,
 } from './openaiClient';
 
 test('non-thinking models resolve to mode=none so no thinking UI or API params are emitted', () => {
@@ -301,4 +305,35 @@ test('cacheOpenAiThinkingCapability persists upgrades monotonically and resists 
   // Toggle learn after levels must NOT downgrade levels -> toggle
   cacheOpenAiThinkingCapability(endpoint, model, TOGGLE_THINKING_CAPABILITY);
   assert.equal(getCachedOpenAiThinkingCapability(endpoint, model)?.mode, 'levels');
+});
+
+test('OpenAI/llama.cpp vision cache is monotonic and mapRawOpenAiModel reads capabilities and mmproj args', () => {
+  const endpoint = 'http://127.0.0.1:8080/v1';
+  const model = 'ornith-1.5-9b-vision-test';
+
+  cacheOpenAiVisionCapability(endpoint, model, false);
+  assert.equal(getCachedOpenAiVisionCapability(endpoint, model), false);
+
+  cacheOpenAiVisionCapability(endpoint, model, true);
+  assert.equal(getCachedOpenAiVisionCapability(endpoint, model), true);
+
+  // Subsequent false (e.g. unloaded router response or name heuristic) must NOT downgrade true
+  cacheOpenAiVisionCapability(endpoint, model, false);
+  assert.equal(getCachedOpenAiVisionCapability(endpoint, model), true);
+
+  const hydrated = applyCachedOpenAiCapabilities(endpoint, [
+    mapRawOpenAiModel({ id: model, owned_by: 'llamacpp' }),
+  ]);
+  assert.equal(hydrated[0].isVision, true);
+
+  const rawFromRouter = mapRawOpenAiModel({
+    id: 'unknown-vl-free-name',
+    owned_by: 'llamacpp',
+    status: { value: 'unloaded', args: ['--mmproj', '/models/mmproj.gguf'] },
+    capabilities: ['thinking'],
+    meta: { n_ctx_train: 65536 },
+  });
+  assert.equal(rawFromRouter.isVision, true);
+  assert.equal(rawFromRouter.supportsThinking, true);
+  assert.equal(rawFromRouter.contextLength, 65536);
 });

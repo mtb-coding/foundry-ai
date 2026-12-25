@@ -30,10 +30,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { renderMermaidSafe } from '../utils/mermaidRenderer';
-import type { ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
+import type { ArtifactType, ArtifactVersion, ParsedArtifact, WorkspaceFile } from '../types/harness';
 import { computeLineDiff } from '../utils/workspaceTree';
 import { buildSideBySideDiff } from '../utils/workspaceCheckpoints';
-import { summarizeVersionDiff } from '../utils/artifactVersions';
+import { ARTIFACT_FORMAT_OPTIONS, summarizeVersionDiff } from '../utils/artifactVersions';
 import { getExtensionForArtifact } from '../utils/harnessParser';
 import { normalizeSvgMarkup } from '../utils/renderableTypes';
 import {
@@ -76,6 +76,7 @@ interface ArtifactStudioProps {
   onSelectVersion: (index: number) => void;
   onRestoreVersion?: (index: number) => void;
   onSaveArtifactEdit?: (nextContent: string) => void;
+  onChangeArtifactType?: (artifactId: string, nextType: ArtifactType) => void;
   onRunInlineEdit?: (params: {
     fullContent: string;
     selection: StudioSelectionRange;
@@ -752,6 +753,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   onSelectVersion,
   onRestoreVersion,
   onSaveArtifactEdit,
+  onChangeArtifactType,
   onRunInlineEdit,
   allArtifacts,
   onSelectArtifact,
@@ -1248,6 +1250,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           {allArtifacts.length > 1 ? (
             <select
               aria-label="Select artifact"
+              data-testid="artifact-switcher-select"
               value={artifact.id}
               onChange={(e) => onSelectArtifact(e.target.value)}
               className="text-xs font-semibold bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-1.5 text-zinc-900 dark:text-zinc-100 max-w-[180px] truncate"
@@ -1262,6 +1265,23 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate max-w-[200px]">
               {artifact.title}
             </span>
+          )}
+
+          {onChangeArtifactType && !artifact.isStreaming && (
+            <select
+              aria-label="Artifact format"
+              data-testid="artifact-format-select"
+              title="Switch artifact renderer format (creates an undoable version)"
+              value={artifact.type}
+              onChange={(e) => onChangeArtifactType(artifact.id, e.target.value as ArtifactType)}
+              className="text-xs font-mono bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.08] rounded-lg px-2 py-1 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors cursor-pointer shrink-0"
+            >
+              {ARTIFACT_FORMAT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
           )}
 
           {/* Version History Popover */}

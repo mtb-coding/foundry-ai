@@ -31,6 +31,8 @@ export interface LlamaCppServerConfig {
   jinja: boolean;
   /** Automatically sync Foundry's Context Window (numCtx) from llama-server /props when connected. */
   autoSyncContext: boolean;
+  /** Opt-in: automatically launch saved llama-server config when Foundry starts (default false). */
+  autoStartOnLaunch: boolean;
   /** Optional per-model overrides written as [model-id] sections in models.ini. */
   modelPresets: Record<string, LlamaCppModelPresetOverride>;
 }
@@ -40,6 +42,7 @@ export interface LlamaCppRouterModel {
   status: LlamaCppModelStatus;
   nCtx?: number;
   isVision?: boolean;
+  supportsThinking?: boolean;
   args?: string[];
 }
 
@@ -51,6 +54,69 @@ export interface LlamaCppPropsInfo {
   totalSlots?: number;
   chatTemplate?: string;
   chatTemplateCaps?: Record<string, boolean>;
+  capabilities?: string[];
+}
+
+export interface LlamaCppScannedCapability {
+  id: string;
+  fileName: string;
+  sizeBytes?: number;
+  isVision?: boolean;
+  hasMmproj?: boolean;
+  chatTemplate?: string;
+  nCtxTrain?: number;
+  architecture?: string;
+  parameterSize?: string;
+}
+
+function normalizeLlamaModelMatchKey(raw: string): string {
+  const base = (raw || '').split(/[\\/]/).pop() || '';
+  return base
+    .toLowerCase()
+    .replace(/\.gguf$/i, '')
+    .replace(/-\d{5}-of-\d{5}$/i, '')
+    .replace(/(?:^|[-_.])(?:model|f16|f32|bf16|q[2-8]_[a-z0-9_]+|iq[1-4]_[a-z0-9_]+|ud[-_]q[0-9a-z_]+)(?=$|[-_.])/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Matches a llama-server model ID (e.g. `ornith-1.5-9b`, `ornith-1.5-9b.gguf`,
+ * or `Author/Repo:Q4_K_M`) against entries returned by `/api/llamacpp/capabilities`.
+ */
+export function matchLlamaScannedCapability(
+  modelId: string,
+  entries: LlamaCppScannedCapability[]
+): LlamaCppScannedCapability | undefined {
+  const cleanId = (modelId || '').trim().toLowerCase();
+  if (!cleanId || entries.length === 0) return undefined;
+  const noExt = cleanId.replace(/\.gguf$/i, '');
+  const baseId = (noExt.split(/[\\/]/).pop() || noExt).replace(/:\S+$/, '');
+
+  for (const entry of entries) {
+    const idLower = entry.id.toLowerCase();
+    const idNoExt = idLower.replace(/\.gguf$/i, '');
+    const fLower = entry.fileName.toLowerCase();
+    const fNoExt = fLower.replace(/\.gguf$/i, '');
+    if (
+      idLower === cleanId ||
+      idNoExt === noExt ||
+      fLower === cleanId ||
+      fNoExt === noExt ||
+      fNoExt === baseId
+    ) {
+      return entry;
+    }
+  }
+
+  const normId = normalizeLlamaModelMatchKey(cleanId);
+  if (!normId) return undefined;
+  for (const entry of entries) {
+    if (normalizeLlamaModelMatchKey(entry.fileName) === normId) {
+      return entry;
+    }
+  }
+  return undefined;
 }
 
 export type DetectedLlamaThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high';
@@ -61,8 +127,12 @@ export interface LlamaCppThinkingDetection {
   effortLevels?: DetectedLlamaThinkingEffort[];
 }
 
+export type LlamaCppServerState = 'stopped' | 'starting' | 'running' | 'external';
+
 export interface LlamaCppManagedStatus {
   running: boolean;
+  state?: LlamaCppServerState;
+  hasSavedConfig?: boolean;
   pid: number | null;
   binary: string | null;
   detectedBinary: string | null;
@@ -87,6 +157,7 @@ export const DEFAULT_LLAMACPP_CONFIG: LlamaCppServerConfig = {
   gpuLayers: 99,
   jinja: true,
   autoSyncContext: true,
+  autoStartOnLaunch: false,
   modelPresets: {},
 };
 
@@ -155,6 +226,7 @@ export function normalizeLlamaCppConfig(
     gpuLayers: clampInt(base.gpuLayers, DEFAULT_LLAMACPP_CONFIG.gpuLayers, -1, 999),
     jinja: base.jinja !== false,
     autoSyncContext: base.autoSyncContext !== false,
+    autoStartOnLaunch: base.autoStartOnLaunch === true,
     modelPresets,
   };
 }
@@ -299,6 +371,84 @@ export function formatLlamaServerCommandPreview(binary: string, args: string[]):
   return [quoteArgForPreview(safeBin), ...args.map(quoteArgForPreview)].join(' ');
 }
 
+function stripControlChars(value: string): string {
+  return String(value || '').replace(/[\r\n\0]+/g, ' ').trim();
+}
+
+/**
+ * POSIX single-quote escaping: neutralizes `$()`, backticks, `;`, `&`, `|`, globs, and newlines.
+ */
+export function quotePosixArg(raw: string): string {
+  const clean = stripControlChars(raw);
+  return `'${clean.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Windows batch double-quote escaping: strips control chars and double quotes, escapes `%` as `%%`,
+ * and removes cmd redirection/chaining chars if ever used outside a clean path.
+ */
+export function quoteWindowsBatchArg(raw: string): string {
+  const clean = stripControlChars(raw)
+    .replace(/"/g, '')
+    .replace(/[%]/g, '%%')
+    .replace(/[&|<>^!]/g, '');
+  return `"${clean}"`;
+}
+
+export function formatLoopbackUrl(host: string, port: number, pathSuffix = '/v1'): string {
+  const cleanHost = (host || '127.0.0.1').trim();
+  const formattedHost = cleanHost.includes(':') && !cleanHost.startsWith('[') ? `[${cleanHost}]` : cleanHost;
+  return `http://${formattedHost}:${port}${pathSuffix}`;
+}
+
+export function generateLlamaLaunchScript(
+  config: LlamaCppServerConfig,
+  options: {
+    platform: 'win' | 'unix';
+    binary?: string;
+    modelsDir?: string;
+    presetPath?: string;
+  }
+): { filename: string; content: string; platform: 'win' | 'unix' } {
+  const normalized = normalizeLlamaCppConfig(config);
+  const rawBinary = stripControlChars(options.binary || normalized.binaryPath || 'llama-server') || 'llama-server';
+  const binary = isAllowedLlamaBinaryName(rawBinary) ? rawBinary : 'llama-server';
+  const modelsDir = stripControlChars(options.modelsDir ?? normalized.modelsDir);
+  const presetPath = stripControlChars(options.presetPath || '~/.foundry/llama-models.ini');
+  const args = buildLlamaServerArgs(
+    normalized,
+    modelsDir,
+    presetPath,
+    isUnifiedLlamaCliBinary(binary)
+  );
+  const endpointUrl = formatLoopbackUrl(normalized.host, normalized.port, '/v1');
+
+  if (options.platform === 'win') {
+    const cmdLine = [quoteWindowsBatchArg(binary), ...args.map(quoteWindowsBatchArg)].join(' ');
+    const content = [
+      '@echo off',
+      'setlocal',
+      'REM Generated by Foundry — start llama-server with saved settings',
+      `echo Starting llama-server on ${endpointUrl} ...`,
+      cmdLine,
+      'endlocal',
+      '',
+    ].join('\r\n');
+    return { filename: 'start-llama-server.bat', content, platform: 'win' };
+  }
+
+  const cmdLine = [quotePosixArg(binary), ...args.map(quotePosixArg)].join(' ');
+  const content = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    '# Generated by Foundry — start llama-server with saved settings',
+    `echo "Starting llama-server on ${endpointUrl} ..."`,
+    `exec ${cmdLine}`,
+    '',
+  ].join('\n');
+  return { filename: 'start-llama-server.sh', content, platform: 'unix' };
+}
+
 function extractCtxFromArgs(args: unknown): number | undefined {
   if (!Array.isArray(args)) return undefined;
   for (let i = 0; i < args.length; i++) {
@@ -314,6 +464,29 @@ function extractCtxFromArgs(args: unknown): number | undefined {
     }
   }
   return undefined;
+}
+
+function extractVisionFromArgs(args: unknown): boolean | undefined {
+  if (!Array.isArray(args)) return undefined;
+  for (let i = 0; i < args.length; i++) {
+    const token = String(args[i] ?? '').trim();
+    if (token === '--mmproj' || token === '-mm' || token === '--mmproj-url') {
+      const next = String(args[i + 1] ?? '').trim();
+      if (next && !next.startsWith('-')) return true;
+    }
+    if (/^(?:--mmproj|--mmproj-url|-mm)=.+/.test(token)) {
+      return true;
+    }
+  }
+  return undefined;
+}
+
+function normalizeCapabilitiesList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = raw
+    .map((item) => String(item ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  return list.length > 0 ? list : undefined;
 }
 
 /**
@@ -337,6 +510,23 @@ export function parseLlamaPropsResponse(raw: unknown): LlamaCppPropsInfo {
       ? (obj.modalities as Record<string, unknown>)
       : null;
 
+  const capabilities = normalizeCapabilitiesList(obj.capabilities);
+  const hasMmprojField =
+    (typeof obj.mmproj === 'string' && obj.mmproj.trim().length > 0) ||
+    (typeof obj.mmproj_path === 'string' && obj.mmproj_path.trim().length > 0) ||
+    Boolean(obj.projector_info && typeof obj.projector_info === 'object' && Object.keys(obj.projector_info as Record<string, unknown>).length > 0);
+
+  const isVision =
+    modalities && typeof modalities.vision === 'boolean'
+      ? modalities.vision
+      : modalities && typeof modalities.image === 'boolean'
+      ? modalities.image
+      : capabilities?.some((c) => c === 'vision' || c === 'multimodal')
+      ? true
+      : hasMmprojField
+      ? true
+      : undefined;
+
   const caps =
     obj.chat_template_caps && typeof obj.chat_template_caps === 'object'
       ? (obj.chat_template_caps as Record<string, boolean>)
@@ -346,9 +536,7 @@ export function parseLlamaPropsResponse(raw: unknown): LlamaCppPropsInfo {
     ...(typeof rawNCtx === 'number' && Number.isFinite(rawNCtx) && rawNCtx >= 512
       ? { nCtx: Math.round(rawNCtx) }
       : {}),
-    ...(modalities && typeof modalities.vision === 'boolean'
-      ? { isVision: modalities.vision }
-      : {}),
+    ...(isVision !== undefined ? { isVision } : {}),
     ...(typeof obj.model_alias === 'string' && obj.model_alias.trim()
       ? { modelAlias: obj.model_alias.trim() }
       : {}),
@@ -362,6 +550,7 @@ export function parseLlamaPropsResponse(raw: unknown): LlamaCppPropsInfo {
       ? { chatTemplate: obj.chat_template }
       : {}),
     ...(caps ? { chatTemplateCaps: caps } : {}),
+    ...(capabilities ? { capabilities } : {}),
   };
 }
 
@@ -491,14 +680,30 @@ export function parseLlamaRouterModelsResponse(raw: unknown): LlamaCppRouterMode
       rec.modalities && typeof rec.modalities === 'object'
         ? (rec.modalities as Record<string, unknown>)
         : null;
+    const capabilities = normalizeCapabilitiesList(rec.capabilities);
+    const argsVision = extractVisionFromArgs(workerArgs);
+    const isVision =
+      argsVision === true
+        ? true
+        : modalities && typeof modalities.vision === 'boolean'
+        ? modalities.vision
+        : modalities && typeof modalities.image === 'boolean'
+        ? modalities.image
+        : capabilities?.some((c) => c === 'vision' || c === 'multimodal')
+        ? true
+        : (typeof rec.mmproj === 'string' && rec.mmproj.trim().length > 0)
+        ? true
+        : undefined;
+    const supportsThinking = capabilities?.some((c) => c === 'thinking' || c === 'reasoning')
+      ? true
+      : undefined;
 
     out.push({
       id,
       status,
       ...(nCtx ? { nCtx } : {}),
-      ...(modalities && typeof modalities.vision === 'boolean'
-        ? { isVision: modalities.vision }
-        : {}),
+      ...(isVision !== undefined ? { isVision } : {}),
+      ...(supportsThinking ? { supportsThinking } : {}),
       ...(workerArgs ? { args: workerArgs } : {}),
     });
   }

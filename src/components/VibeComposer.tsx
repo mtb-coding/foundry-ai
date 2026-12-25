@@ -59,11 +59,13 @@ import {
   TOGGLE_THINKING_CAPABILITY,
 } from '../utils/thinkingLevels';
 import {
+  ACTION_SLASH_COMMANDS,
   MODE_SLASH_COMMANDS,
   WORKSPACE_TIER_SLASH_COMMANDS,
   rankSlashSuggestions,
   resolveActiveExecutionMode,
   stripTrailingSlashToken,
+  type ActionSlashCommand,
   type ExecutionMode,
   type ModeSlashCommand,
   type WorkspaceTierSlashCommand,
@@ -80,7 +82,7 @@ import {
   isDictationActiveOrPending,
   resolvePendingDictation,
 } from '../utils/voiceStateMachine';
-import { ModelSelector } from './ModelSelector';
+import { ModelSelector, type LoadedModelEntry } from './ModelSelector';
 
 const ThinkingDepthBars: React.FC<{ level: ThinkingEffort; className?: string }> = ({
   level,
@@ -184,6 +186,12 @@ interface VibeComposerProps {
   canSynthesizeNow?: boolean;
   synthesizeNowPending?: boolean;
   onSynthesizeNow?: () => void;
+  loadedModels?: Record<string, LoadedModelEntry>;
+  onRefreshLoadedModels?: () => void;
+  onUnloadModel?: (model: string) => Promise<void>;
+  isLlamaOffline?: boolean;
+  onStartLlamaCpp?: () => Promise<void>;
+  startingLlamaCpp?: boolean;
 }
 
 const VIBE_REFINEMENTS = [
@@ -263,6 +271,12 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   canSynthesizeNow = false,
   synthesizeNowPending = false,
   onSynthesizeNow,
+  loadedModels,
+  onRefreshLoadedModels,
+  onUnloadModel,
+  isLlamaOffline = false,
+  onStartLlamaCpp,
+  startingLlamaCpp = false,
 }) => {
   const [dragging, setDragging] = useState(false);
   const [urlBarOpen, setUrlBarOpen] = useState(false);
@@ -820,7 +834,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     if (rawSlashQuery === null || slashDismissedFor === prompt) {
       return { items: [], totalMatches: 0, remainingCount: 0 };
     }
-    return rankSlashSuggestions(rawSlashQuery, availableSlashModes, skills, 6, availableTierCommands);
+    return rankSlashSuggestions(
+      rawSlashQuery,
+      availableSlashModes,
+      skills,
+      6,
+      availableTierCommands,
+      ACTION_SLASH_COMMANDS
+    );
   }, [rawSlashQuery, slashDismissedFor, prompt, availableSlashModes, skills, availableTierCommands]);
 
   const slashMenuOpen =
@@ -909,6 +930,15 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     textareaRef.current?.focus();
   };
 
+  const handleSelectSlashAction = (cmd: ActionSlashCommand) => {
+    const replaced = prompt.replace(/(?:^|\s)\/[a-z0-9-]*$/i, (m) =>
+      m.startsWith(' ') ? ` /${cmd.command} ` : `/${cmd.command} `
+    );
+    onPromptChange(replaced);
+    setSlashDismissedFor(null);
+    textareaRef.current?.focus();
+  };
+
   const handleSelectSlashSkill = (skill: SkillEntry) => {
     const replaced = prompt.replace(/(?:^|\s)\/[a-z0-9-]*$/i, (m) =>
       m.startsWith(' ') ? ` /${skill.slug} ` : `/${skill.slug} `
@@ -969,6 +999,8 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
           handleSelectSlashMode(selected.command);
         } else if (selected?.kind === 'tier') {
           handleSelectSlashTier(selected.command);
+        } else if (selected?.kind === 'action') {
+          handleSelectSlashAction(selected.command);
         } else if (selected?.kind === 'skill') {
           handleSelectSlashSkill(selected.skill);
         }
@@ -1422,6 +1454,50 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                             ↵
                           </span>
                         ) : null}
+                      </div>
+                    </button>
+                  );
+                }
+
+                if (item.kind === 'action') {
+                  const cmd = item.command;
+                  return (
+                    <button
+                      key={`action-${cmd.action}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      data-testid={`composer-slash-action-${cmd.command}`}
+                      onMouseEnter={() => setSlashActiveIndex(idx)}
+                      onClick={() => handleSelectSlashAction(cmd)}
+                      className={`w-full px-2 py-1.5 rounded-xl text-left transition-colors duration-150 flex items-center gap-2.5 cursor-pointer ${
+                        isHighlighted
+                          ? 'bg-zinc-100 dark:bg-white/[0.08]'
+                          : 'hover:bg-zinc-100/70 dark:hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg shrink-0 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100 shrink-0">
+                            /{cmd.command}
+                          </span>
+                          <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
+                            {cmd.label}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+                          {cmd.description}
+                        </div>
+                      </div>
+                      <div className="shrink-0 pl-1 flex items-center">
+                        {isHighlighted && (
+                          <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                            ↵
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -2259,6 +2335,13 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               models={models}
               selectedModel={selectedModel}
               onSelectModel={onSelectModel}
+              loadedModels={loadedModels}
+              onRefreshLoadedModels={onRefreshLoadedModels}
+              onUnloadModel={onUnloadModel}
+              isStreaming={isStreaming}
+              isLlamaOffline={isLlamaOffline}
+              onStartLlamaCpp={onStartLlamaCpp}
+              startingLlamaCpp={startingLlamaCpp}
             />
 
             {/* Model-aware inline Thinking control: hidden when unsupported, binary toggle for toggle-only models, crisp level selector for multi-level models */}

@@ -45,7 +45,7 @@ interface CommandPaletteProps {
   activeSessionId: string;
   agentMode: boolean;
   deepResearchMode?: boolean;
-  activeView?: 'chat' | 'routines' | 'voice';
+  activeView?: 'chat' | 'routines' | 'voice' | 'artifacts';
   ttsAutoRead?: boolean;
   theme: 'dark' | 'light';
   onNewSession: () => void;

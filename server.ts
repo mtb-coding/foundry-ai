@@ -51,7 +51,8 @@ import {
 } from './networkAccess';
 import { createVoiceRouter } from './serverVoiceRoutes';
 import { createReleasesRouter } from './serverReleasesRoute';
-import { createLlamaCppRouter } from './serverLlamaCppRoutes';
+import { createLlamaCppController } from './serverLlamaCppRoutes';
+import { createImageGenRouter } from './serverImageGenRoutes';
 import {
   deleteWorkspaceFile,
   isSensitiveSystemDirectory,
@@ -1713,7 +1714,11 @@ async function startServer() {
   });
 
   // llama.cpp Router API Proxy (/props, /models, /models/load, /models/unload) & Managed Server Launcher
-  app.use('/api/llamacpp', requireFoundryToken, createLlamaCppRouter());
+  const llamaCppController = createLlamaCppController();
+  app.use('/api/llamacpp', requireFoundryToken, llamaCppController.router);
+
+  // Multi-Backend Image Generation Proxy (ComfyUI, A1111/Forge, OpenAI-compat local, Ollama, opt-in Cloud)
+  app.use('/api/images', requireFoundryToken, createImageGenRouter());
 
   // OpenAI-Compatible Local Server Proxy (LM Studio, llama.cpp, vLLM, MLX, custom local)
   app.get('/api/openai/models', requireFoundryToken, async (req, res) => {
@@ -3233,6 +3238,7 @@ async function startServer() {
   app.listen(PORT, HOST, () => {
     console.log(`Foundry server listening on http://${HOST}:${PORT}`);
     if (networkAccess) console.warn(describeNetworkAccess(networkAccess, HOST, PORT));
+    void llamaCppController.maybeAutoStartSavedLlamaCpp();
   });
 }
 

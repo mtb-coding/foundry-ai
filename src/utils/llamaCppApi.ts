@@ -8,6 +8,7 @@ import {
   type LlamaCppManagedStatus,
   type LlamaCppPropsInfo,
   type LlamaCppRouterModel,
+  type LlamaCppScannedCapability,
   type LlamaCppServerConfig,
 } from './llamaCppManager';
 
@@ -204,12 +205,17 @@ export async function saveLlamaCppPresetFile(
   }
 }
 
-export async function startLlamaCppServer(
-  config: LlamaCppServerConfig,
-  restart = false
-): Promise<{ ok: boolean; status?: LlamaCppManagedStatus; error?: string }> {
+export async function saveLlamaCppConfig(
+  config: LlamaCppServerConfig
+): Promise<{
+  ok: boolean;
+  status?: LlamaCppManagedStatus;
+  presetPath?: string;
+  commandPreview?: string;
+  error?: string;
+}> {
   try {
-    const res = await fetch(restart ? '/api/llamacpp/server/restart' : '/api/llamacpp/server/start', {
+    const res = await fetch('/api/llamacpp/server/save-config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
       body: JSON.stringify({ config }),
@@ -217,12 +223,87 @@ export async function startLlamaCppServer(
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       status?: LlamaCppManagedStatus;
+      presetPath?: string;
+      commandPreview?: string;
+      error?: string;
+    };
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      status: data.status,
+      presetPath: data.presetPath,
+      commandPreview: data.commandPreview,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to save llama.cpp settings',
+    };
+  }
+}
+
+export async function exportLlamaCppLaunchScript(
+  platform: 'win' | 'unix',
+  config?: LlamaCppServerConfig
+): Promise<{
+  ok: boolean;
+  filename?: string;
+  content?: string;
+  platform?: 'win' | 'unix';
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/llamacpp/server/export-script', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify({ platform, ...(config ? { config } : {}) }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      filename?: string;
+      content?: string;
+      platform?: 'win' | 'unix';
+      error?: string;
+    };
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: data.error || `HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      filename: data.filename,
+      content: data.content,
+      platform: data.platform,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to export launch script',
+    };
+  }
+}
+
+export async function startLlamaCppServer(
+  config?: LlamaCppServerConfig,
+  restart = false
+): Promise<{ ok: boolean; adopted?: boolean; status?: LlamaCppManagedStatus; error?: string }> {
+  try {
+    const res = await fetch(restart ? '/api/llamacpp/server/restart' : '/api/llamacpp/server/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify(config ? { config } : {}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      adopted?: boolean;
+      status?: LlamaCppManagedStatus;
       error?: string;
     };
     if (!res.ok || data.ok === false) {
       return { ok: false, status: data.status, error: data.error || `HTTP ${res.status}` };
     }
-    return { ok: true, status: data.status };
+    return { ok: true, adopted: Boolean(data.adopted), status: data.status };
   } catch (err) {
     return {
       ok: false,
@@ -255,6 +336,34 @@ export async function stopLlamaCppServer(): Promise<{
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to stop llama-server',
+    };
+  }
+}
+
+export async function scanLlamaCppCapabilities(params: {
+  modelsDir?: string;
+  modelPaths?: Record<string, string>;
+}): Promise<{ ok: boolean; entries: LlamaCppScannedCapability[]; error?: string }> {
+  try {
+    const res = await fetch('/api/llamacpp/capabilities', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...foundryAuthHeaders() },
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      entries?: LlamaCppScannedCapability[];
+      error?: string;
+    };
+    if (!res.ok || data.ok === false) {
+      return { ok: false, entries: [], error: data.error || `HTTP ${res.status}` };
+    }
+    return { ok: true, entries: Array.isArray(data.entries) ? data.entries : [] };
+  } catch (err) {
+    return {
+      ok: false,
+      entries: [],
+      error: err instanceof Error ? err.message : 'Failed to scan GGUF capabilities',
     };
   }
 }

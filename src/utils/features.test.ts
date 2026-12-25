@@ -532,6 +532,22 @@ test('OpenAI-compatible SSE parser, message converter, URL guard, and task model
   assert.equal(calls[0].function.name, 'read_file');
   assert.equal(calls[0].function.arguments, '{"path":"a.ts"}');
 
+  // llama-server emits `timings` (including cache_n and predicted_per_second) when OpenAI `usage` is absent
+  const llamaState = createOpenAiSseState();
+  applyOpenAiSseChunk(llamaState, {
+    choices: [{ delta: { content: 'Aurora' }, finish_reason: 'stop' }],
+    timings: {
+      prompt_n: 512,
+      predicted_n: 128,
+      predicted_per_second: 64.26,
+      cache_n: 384,
+    },
+  });
+  assert.equal(llamaState.promptTokens, 512);
+  assert.equal(llamaState.completionTokens, 128);
+  assert.equal(llamaState.predictedPerSecond, 64.3);
+  assert.equal(llamaState.cachedPromptTokens, 384);
+
   const wire = convertWireMessagesToOpenAi([
     { role: 'user', content: 'Look at this', images: ['AAAA'] },
   ]);

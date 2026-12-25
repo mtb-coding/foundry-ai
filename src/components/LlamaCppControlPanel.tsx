@@ -21,6 +21,7 @@ import {
   DEFAULT_LLAMACPP_CONFIG,
   buildLlamaServerArgs,
   formatLlamaServerCommandPreview,
+  formatLoopbackUrl,
   isUnifiedLlamaCliBinary,
   normalizeLlamaCppConfig,
   serializeLlamaPresetIni,
@@ -31,10 +32,12 @@ import {
   type LlamaCppServerConfig,
 } from '../utils/llamaCppManager';
 import {
+  exportLlamaCppLaunchScript,
   fetchLlamaCppProps,
   fetchLlamaCppRouterModels,
   fetchLlamaCppServerStatus,
   loadLlamaCppModel,
+  saveLlamaCppConfig,
   saveLlamaCppPresetFile,
   startLlamaCppServer,
   stopLlamaCppServer,
@@ -88,6 +91,8 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
   const [needsRestart, setNeedsRestart] = useState(false);
   const [ctxDrafts, setCtxDrafts] = useState<Record<string, string>>({});
   const [portDraft, setPortDraft] = useState<string>(String(config.port));
+  const [modelsDirDraft, setModelsDirDraft] = useState<string>(config.modelsDir);
+  const [binaryPathDraft, setBinaryPathDraft] = useState<string>(config.binaryPath);
   const mountedRef = useRef(true);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -95,6 +100,14 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
   useEffect(() => {
     setPortDraft(String(config.port));
   }, [config.port]);
+
+  useEffect(() => {
+    setModelsDirDraft(config.modelsDir);
+  }, [config.modelsDir]);
+
+  useEffect(() => {
+    setBinaryPathDraft(config.binaryPath);
+  }, [config.binaryPath]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -109,7 +122,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
     'w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-indigo-500/60 transition-colors';
 
   const updateLlamaConfig = useCallback(
-    (patch: Partial<LlamaCppServerConfig>, syncNumCtx?: number) => {
+    (patch: Partial<LlamaCppServerConfig>, syncNumCtx?: number, persistNow = false) => {
       const nextCfg = normalizeLlamaCppConfig(
         {
           ...config,
@@ -123,11 +136,18 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
         ...(syncNumCtx !== undefined ? { numCtx: syncNumCtx } : {}),
         llamaCpp: nextCfg,
       });
-      if (managedStatus?.running) {
+      if (managedStatus?.running && managedStatus.state !== 'external') {
         setNeedsRestart(true);
       }
+      if (persistNow) {
+        void saveLlamaCppConfig(nextCfg).then((res) => {
+          if (mountedRef.current && res.ok && res.status) {
+            setManagedStatus(res.status);
+          }
+        });
+      }
     },
-    [config, managedStatus?.running, onChange, settings]
+    [config, managedStatus?.running, managedStatus?.state, onChange, settings]
   );
 
   const commitModelCtxOverride = useCallback(
@@ -309,8 +329,9 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
   const handleSavePreset = async () => {
     setServerBusy('save');
     setActionNotice(null);
+    const effectiveConfig = getEffectiveConfig();
     try {
-      const res = await saveLlamaCppPresetFile(config);
+      const res = await saveLlamaCppPresetFile(effectiveConfig);
       if (!res.ok) {
         setActionNotice({ kind: 'error', text: res.error || 'Could not write models.ini.' });
       } else {
@@ -325,11 +346,29 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
     }
   };
 
+  const getEffectiveConfig = (): LlamaCppServerConfig => {
+    const parsedPort = Number(portDraft);
+    const effectivePort =
+      Number.isFinite(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
+        ? Math.round(parsedPort)
+        : config.port;
+    return normalizeLlamaCppConfig(
+      {
+        ...config,
+        port: effectivePort,
+        modelsDir: modelsDirDraft,
+        binaryPath: binaryPathDraft,
+      },
+      settings.numCtx
+    );
+  };
+
   const handleStartOrRestart = async (restart: boolean) => {
     setServerBusy(restart ? 'restart' : 'start');
     setActionNotice(null);
+    const effectiveConfig = getEffectiveConfig();
     try {
-      const res = await startLlamaCppServer(config, restart);
+      const res = await startLlamaCppServer(effectiveConfig, restart);
       if (res.status) setManagedStatus(res.status);
       if (!res.ok) {
         setActionNotice({
@@ -339,18 +378,23 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
         return;
       }
       setNeedsRestart(false);
-      const nextEndpoint = `http://${config.host}:${config.port}/v1`;
+      const nextEndpoint =
+        res.status?.endpoint || formatLoopbackUrl(effectiveConfig.host, effectiveConfig.port, '/v1');
       if (settings.openaiEndpoint !== nextEndpoint) {
         onChange({
           ...settings,
           openaiEndpoint: nextEndpoint,
-          llamaCpp: config,
+          llamaCpp: effectiveConfig,
         });
       }
       setActionNotice({
         kind: 'ok',
-        text: restart
-          ? `Restarted llama-server on ${nextEndpoint} with ${config.ctxSize.toLocaleString()} token context.`
+        text: res.adopted
+          ? `Connected to existing llama-server on ${nextEndpoint}.`
+          : restart
+          ? `Restarted llama-server on ${nextEndpoint} with ${effectiveConfig.ctxSize.toLocaleString()} token context.`
+          : res.status?.state === 'starting'
+          ? `Starting llama-server on ${nextEndpoint} — warming up router…`
           : `Started llama-server on ${nextEndpoint}.`,
       });
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
@@ -358,6 +402,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
         if (!mountedRef.current) return;
         onTestConnection();
         void refreshRouterAndProps(false);
+        void refreshManagedStatus();
       }, 900);
     } finally {
       if (mountedRef.current) setServerBusy(null);
@@ -405,6 +450,35 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
     copyTimerRef.current = setTimeout(() => {
       if (mountedRef.current) setCopiedCmd(false);
     }, 1600);
+  };
+
+  const defaultScriptPlatform: 'win' | 'unix' = useMemo(() => {
+    if (typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '')) {
+      return 'win';
+    }
+    return 'unix';
+  }, []);
+
+  const handleDownloadLaunchScript = async (platform: 'win' | 'unix') => {
+    setActionNotice(null);
+    const res = await exportLlamaCppLaunchScript(platform, getEffectiveConfig());
+    if (!res.ok || !res.content || !res.filename) {
+      setActionNotice({ kind: 'error', text: res.error || 'Could not generate launch script.' });
+      return;
+    }
+    const blob = new Blob([res.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = res.filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setActionNotice({
+      kind: 'ok',
+      text: `Downloaded ${res.filename} with your saved llama.cpp settings.`,
+    });
   };
 
   const ctxSelectValues = useMemo(() => {
@@ -591,9 +665,17 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
               Managed llama-server &amp; <code className="font-mono text-[11.5px]">models.ini</code> Preset
             </div>
             <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-              {managedStatus?.running ? (
+              {managedStatus?.state === 'external' ? (
                 <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                  Running (PID {managedStatus.pid})
+                  External server detected
+                </span>
+              ) : managedStatus?.state === 'starting' ? (
+                <span className="text-amber-600 dark:text-amber-400 font-medium">
+                  Starting… (PID {managedStatus.pid})
+                </span>
+              ) : managedStatus?.running ? (
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  Ready (PID {managedStatus.pid})
                 </span>
               ) : (
                 <span>Stopped</span>
@@ -602,7 +684,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
               <span>
                 {managedStatus?.detectedBinary
                   ? `Detected ${managedStatus.detectedBinary.split(/[\\/]/).pop()}`
-                  : 'Binary not found on PATH (manual path or copy command)'}
+                  : 'Binary not found on PATH (manual path or download script)'}
               </span>
             </div>
           </div>
@@ -619,8 +701,16 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             <input
               id="llamacpp-models-dir"
               data-testid="llamacpp-models-dir-input"
-              value={config.modelsDir}
-              onChange={(e) => updateLlamaConfig({ modelsDir: e.target.value })}
+              value={modelsDirDraft}
+              onChange={(e) => setModelsDirDraft(e.target.value)}
+              onBlur={() => {
+                const trimmed = modelsDirDraft.trim();
+                const nextVal = trimmed || DEFAULT_LLAMACPP_CONFIG.modelsDir;
+                setModelsDirDraft(nextVal);
+                if (nextVal !== config.modelsDir) {
+                  updateLlamaConfig({ modelsDir: nextVal });
+                }
+              }}
               placeholder="$env:USERPROFILE\\llama-models or ~/llama-models"
               className={`${inputClass} font-mono`}
             />
@@ -774,8 +864,16 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             </label>
             <input
               id="llamacpp-binary-path"
-              value={config.binaryPath}
-              onChange={(e) => updateLlamaConfig({ binaryPath: e.target.value })}
+              data-testid="llamacpp-binary-path-input"
+              value={binaryPathDraft}
+              onChange={(e) => setBinaryPathDraft(e.target.value)}
+              onBlur={() => {
+                const trimmed = binaryPathDraft.trim();
+                setBinaryPathDraft(trimmed);
+                if (trimmed !== config.binaryPath) {
+                  updateLlamaConfig({ binaryPath: trimmed });
+                }
+              }}
               placeholder="Auto-detect on PATH (or e.g. C:\tools\llama-server.exe)"
               className={`${inputClass} font-mono`}
             />
@@ -798,7 +896,24 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
           />
         </label>
 
-        {needsRestart && managedStatus?.running && (
+        <label
+          htmlFor="llamacpp-autostart"
+          className="flex items-center justify-between gap-3 py-0.5 cursor-pointer select-none"
+        >
+          <span className="text-xs text-zinc-700 dark:text-zinc-300">
+            Auto-start saved <code className="font-mono text-[11px]">llama-server</code> when Foundry launches
+          </span>
+          <input
+            id="llamacpp-autostart"
+            data-testid="llamacpp-autostart-toggle"
+            type="checkbox"
+            checked={config.autoStartOnLaunch}
+            onChange={(e) => updateLlamaConfig({ autoStartOnLaunch: e.target.checked }, undefined, true)}
+            className="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
+          />
+        </label>
+
+        {needsRestart && managedStatus?.running && managedStatus.state !== 'external' && (
           <div className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>Preset settings changed — click Apply &amp; Restart to reload models with the new context window.</span>
@@ -819,7 +934,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          {managedStatus?.running ? (
+          {managedStatus?.running && managedStatus.state !== 'external' ? (
             <>
               <button
                 type="button"
@@ -863,7 +978,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
               ) : (
                 <Play className="w-3.5 h-3.5" />
               )}
-              <span>Start llama-server</span>
+              <span>{managedStatus?.state === 'external' ? 'Reconnect llama-server' : 'Start llama-server'}</span>
             </button>
           )}
 
@@ -879,7 +994,18 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             ) : (
               <Save className="w-3.5 h-3.5" />
             )}
-            <span>Save models.ini</span>
+            <span>Save Settings</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="llamacpp-export-script-btn"
+            onClick={() => void handleDownloadLaunchScript(defaultScriptPlatform)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            title={`Download ${defaultScriptPlatform === 'win' ? 'start-llama-server.bat' : 'start-llama-server.sh'}`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Download Script ({defaultScriptPlatform === 'win' ? '.bat' : '.sh'})</span>
           </button>
 
           <button

@@ -108,6 +108,7 @@ export interface GenerationStats {
   tokPerSec?: number;
   ttftMs?: number;
   durationMs?: number;
+  isDemo?: boolean;
 }
 
 export interface SubAgentStepTrace {
@@ -237,11 +238,22 @@ export interface StudioProject {
   updatedAt: number;
 }
 
+export interface MessageArtifactRef {
+  id: string;
+  title: string;
+  type: ArtifactType;
+  language?: string;
+  version?: number;
+  action?: 'created' | 'updated' | 'patched';
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   attachments?: UploadedAttachment[];
+  /** Artifacts created, updated, or patched during this assistant turn (clickable cards beneath the reply). */
+  artifactRefs?: MessageArtifactRef[];
   quotes?: QuotedExcerpt[];
   createdAt: number;
   model?: string;
@@ -580,6 +592,8 @@ export interface InferenceSettings {
   modelRouting?: ModelRoutingConfig;
   /** Local voice model (TTS / STT) & live voice chat configuration. */
   voice?: VoiceSettings;
+  /** Optional local & cloud image generation backend settings. */
+  imageGen?: import('../utils/imageGen').ImageGenSettings;
   /** Configured Model Context Protocol (MCP) servers (stdio or HTTP). */
   mcpServers?: McpServerConfig[];
   demoMode: boolean;
