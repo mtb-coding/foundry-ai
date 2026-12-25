@@ -8821,7 +8821,7 @@ export default function App() {
             <div
               aria-hidden="true"
               data-testid="split-resize-overlay"
-              className="fixed inset-0 z-50 cursor-col-resize select-none bg-transparent"
+              className="fixed inset-0 z-40 cursor-col-resize select-none bg-transparent"
             />
           )}
           {/* Chat Pane */}
@@ -9469,10 +9469,10 @@ export default function App() {
                   setSplitPercent(MAX_SPLIT_PERCENT);
                 }
               }}
-              className={`hidden lg:flex items-center justify-center relative z-[51] w-px shrink-0 cursor-col-resize touch-none select-none transition-colors focus:outline-none focus-visible:bg-blue-500 before:content-[''] before:absolute before:-inset-x-2 before:inset-y-0 before:cursor-col-resize ${
+              className={`hidden lg:flex items-center justify-center relative w-px shrink-0 cursor-col-resize touch-none select-none transition-colors focus:outline-none focus-visible:bg-blue-500 before:content-[''] before:absolute before:-inset-x-2 before:inset-y-0 before:cursor-col-resize ${
                 isResizing
-                  ? 'bg-blue-500'
-                  : 'bg-zinc-200/80 dark:bg-white/[0.08] hover:bg-blue-500/80'
+                  ? 'z-[45] bg-blue-500'
+                  : 'z-10 bg-zinc-200/80 dark:bg-white/[0.08] hover:bg-blue-500/80'
               }`}
             />
           )}
