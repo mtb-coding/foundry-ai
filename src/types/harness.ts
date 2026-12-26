@@ -671,6 +671,8 @@ export interface StudioSession {
   versionGroups?: Record<string, MessageVersionGroup>;
   files: Record<string, WorkspaceFile>;
   artifactVersions: Record<string, ArtifactVersion[]>;
+  /** Artifact IDs pinned by the user in the unified Library view. */
+  pinnedArtifactIds?: string[];
 }
 
 export type RoutineCadence = 'hourly' | 'daily' | 'weekly';

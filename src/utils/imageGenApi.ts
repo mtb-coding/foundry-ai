@@ -72,6 +72,8 @@ export async function generateImageViaFoundry(
       steps: options.steps,
       seed: options.seed,
       model: options.model,
+      referenceImage: options.referenceImage,
+      strength: options.strength,
       settings: options.settings,
     }),
     signal,

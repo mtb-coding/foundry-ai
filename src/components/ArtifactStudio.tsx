@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -63,6 +64,7 @@ import {
   type PaginatedBlockItem,
 } from './PaginatedDocumentView';
 import { StudioInlineEditBar } from './StudioInlineEditBar';
+import { ArtifactVisualCompare, supportsVisualComparison } from './ArtifactVisualCompare';
 import {
   resolvePreviewSelectionToSource,
   type StudioInlineEditResult,
@@ -778,7 +780,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diffBaseIdx, setDiffBaseIdx] = useState<number>(0);
   const [diffTargetIdx, setDiffTargetIdx] = useState<number>(0);
-  const [diffLayout, setDiffLayout] = useState<'split' | 'unified'>('split');
+  const [diffLayout, setDiffLayout] = useState<'split' | 'unified' | 'visual'>('split');
+  const [diffChangesOnly, setDiffChangesOnly] = useState(false);
   const [editDraft, setEditDraft] = useState<string | null>(null);
   const [exportToast, setExportToast] = useState<'pdf' | 'docx' | null>(null);
   const [pdfExporting, setPdfExporting] = useState(false);
@@ -1943,163 +1946,263 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
           </div>
         )}
 
-        {viewTab === 'diff' && hasMultipleVersions && diffBaseVersion && diffTargetVersion && (
-          <div className="flex-1 overflow-auto bg-white dark:bg-[#0E0E11] p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2 font-mono text-zinc-600 dark:text-zinc-300">
-                <span>Compare</span>
-                <select
-                  aria-label="Diff base version"
-                  data-testid="diff-base-select"
-                  value={safeBaseIdx}
-                  onChange={(e) => setDiffBaseIdx(Number(e.target.value))}
-                  className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
-                >
-                  {versions.map((v, idx) => (
-                    <option key={`base-${v.version}`} value={idx}>
-                      v{v.version} {v.label ? `(${v.label})` : ''}
-                    </option>
-                  ))}
-                </select>
-                <span>→</span>
-                <select
-                  aria-label="Diff target version"
-                  data-testid="diff-target-select"
-                  value={safeTargetIdx}
-                  onChange={(e) => setDiffTargetIdx(Number(e.target.value))}
-                  className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
-                >
-                  {versions.map((v, idx) => (
-                    <option key={`target-${v.version}`} value={idx}>
-                      v{v.version} {v.label ? `(${v.label})` : ''}
-                    </option>
-                  ))}
-                </select>
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  +{diffSummary.added}
-                </span>
-                <span className="text-red-500 dark:text-red-400">
-                  -{diffSummary.removed}
-                </span>
+        {viewTab === 'diff' && hasMultipleVersions && diffBaseVersion && diffTargetVersion && (() => {
+          const canVisualCompare = supportsVisualComparison(artifact.type, artifact.language);
+          const effectiveDiffLayout =
+            diffLayout === 'visual' && !canVisualCompare ? 'split' : diffLayout;
+
+          const rawSplitRows =
+            effectiveDiffLayout === 'split'
+              ? buildSideBySideDiff(
+                  diffBaseVersion.artifact.content,
+                  diffTargetVersion.artifact.content
+                )
+              : [];
+          const splitRows = diffChangesOnly
+            ? rawSplitRows.filter((row, idx, arr) => {
+                const isChanged = (r: (typeof arr)[number]) =>
+                  r.leftType !== 'same' || r.rightType !== 'same';
+                for (let offset = -2; offset <= 2; offset++) {
+                  const candidate = arr[idx + offset];
+                  if (candidate && isChanged(candidate)) return true;
+                }
+                return false;
+              })
+            : rawSplitRows;
+
+          const visibleUnifiedLines = diffChangesOnly
+            ? diffLines.filter((_, idx, arr) => {
+                for (let offset = -2; offset <= 2; offset++) {
+                  const candidate = arr[idx + offset];
+                  if (candidate && candidate.type !== 'context') return true;
+                }
+                return false;
+              })
+            : diffLines;
+
+          return (
+            <div
+              className={`flex-1 min-h-0 flex flex-col bg-white dark:bg-[#0E0E11] p-4 ${
+                effectiveDiffLayout === 'visual' ? 'overflow-hidden' : 'overflow-auto'
+              }`}
+            >
+              <div className="shrink-0 mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-zinc-600 dark:text-zinc-300">
+                  <span>Compare</span>
+                  <select
+                    aria-label="Diff base version"
+                    data-testid="diff-base-select"
+                    value={safeBaseIdx}
+                    onChange={(e) => setDiffBaseIdx(Number(e.target.value))}
+                    className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {versions.map((v, idx) => (
+                      <option key={`base-${v.version}`} value={idx}>
+                        v{v.version} {v.label ? `(${v.label})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="diff-swap-btn"
+                    aria-label="Swap compared versions"
+                    title="Swap versions"
+                    onClick={() => {
+                      setDiffBaseIdx(safeTargetIdx);
+                      setDiffTargetIdx(safeBaseIdx);
+                    }}
+                    className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] cursor-pointer transition-colors"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                  </button>
+                  <select
+                    aria-label="Diff target version"
+                    data-testid="diff-target-select"
+                    value={safeTargetIdx}
+                    onChange={(e) => setDiffTargetIdx(Number(e.target.value))}
+                    className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
+                  >
+                    {versions.map((v, idx) => (
+                      <option key={`target-${v.version}`} value={idx}>
+                        v{v.version} {v.label ? `(${v.label})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    +{diffSummary.added}
+                  </span>
+                  <span className="text-red-500 dark:text-red-400 tabular-nums">
+                    -{diffSummary.removed}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex p-0.5 rounded-lg bg-zinc-200/70 dark:bg-white/[0.05]">
+                    <button
+                      type="button"
+                      data-testid="artifact-diff-split-btn"
+                      onClick={() => setDiffLayout('split')}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                        effectiveDiffLayout === 'split'
+                          ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <Columns2 className="w-3 h-3 shrink-0" />
+                      Side-by-Side
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="artifact-diff-unified-btn"
+                      onClick={() => setDiffLayout('unified')}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                        effectiveDiffLayout === 'unified'
+                          ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <List className="w-3 h-3 shrink-0" />
+                      Unified
+                    </button>
+                    {canVisualCompare && (
+                      <button
+                        type="button"
+                        data-testid="artifact-diff-visual-btn"
+                        onClick={() => setDiffLayout('visual')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                          effectiveDiffLayout === 'visual'
+                            ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                        }`}
+                      >
+                        <Eye className="w-3 h-3 shrink-0" />
+                        Visual
+                      </button>
+                    )}
+                  </div>
+
+                  {effectiveDiffLayout !== 'visual' && (
+                    <button
+                      type="button"
+                      data-testid="artifact-diff-changes-only-btn"
+                      aria-pressed={diffChangesOnly}
+                      onClick={() => setDiffChangesOnly((v) => !v)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap cursor-pointer transition-colors ${
+                        diffChangesOnly
+                          ? 'border-blue-500/40 bg-blue-500/12 text-blue-700 dark:text-blue-300'
+                          : 'border-zinc-200 dark:border-white/[0.1] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      Changes only
+                    </button>
+                  )}
+
+                  {onRestoreVersion && safeBaseIdx !== versions.length - 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onRestoreVersion(safeBaseIdx)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3 shrink-0" />
+                      Restore v{diffBaseVersion.version}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="inline-flex p-0.5 rounded-lg bg-zinc-200/70 dark:bg-white/[0.05]">
-                  <button
-                    type="button"
-                    data-testid="artifact-diff-split-btn"
-                    onClick={() => setDiffLayout('split')}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
-                      diffLayout === 'split'
-                        ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
-                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    <Columns2 className="w-3 h-3" />
-                    Side-by-Side
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="artifact-diff-unified-btn"
-                    onClick={() => setDiffLayout('unified')}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium ${
-                      diffLayout === 'unified'
-                        ? 'bg-white dark:bg-white/[0.12] text-zinc-900 dark:text-zinc-50 shadow-xs'
-                        : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
-                    }`}
-                  >
-                    <List className="w-3 h-3" />
-                    Unified
-                  </button>
-                </div>
-                {onRestoreVersion && safeBaseIdx !== versions.length - 1 && (
-                  <button
-                    type="button"
-                    onClick={() => onRestoreVersion(safeBaseIdx)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Restore v{diffBaseVersion.version}
-                  </button>
-                )}
-              </div>
-            </div>
-            {diffLayout === 'split' ? (
-              <div
-                data-testid="artifact-diff-side-by-side"
-                className="font-mono text-[12px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-x-auto"
-              >
-                <div className="min-w-[600px]">
-                  <div className="grid grid-cols-2 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#16161A] text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    <div className="px-3 py-1 border-r border-zinc-200/80 dark:border-white/[0.08]">
-                      v{diffBaseVersion.version}
-                    </div>
-                    <div className="px-3 py-1">v{diffTargetVersion.version}</div>
-                  </div>
-                  {buildSideBySideDiff(
-                    diffBaseVersion.artifact.content,
-                    diffTargetVersion.artifact.content
-                  ).map((row, i) => (
-                    <div key={i} className="grid grid-cols-2">
-                      <div
-                        className={`flex border-r border-zinc-200/80 dark:border-white/[0.07] px-2 ${
-                          row.leftType === 'remove'
-                            ? 'bg-red-500/12 text-red-700 dark:text-red-300'
-                            : row.leftType === 'empty'
-                            ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
-                            : 'text-zinc-600 dark:text-zinc-400'
-                        }`}
-                      >
-                        <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
-                          {row.leftLineNum ?? ''}
-                        </span>
-                        <span className="whitespace-pre-wrap break-all flex-1">
-                          {row.leftText || ' '}
-                        </span>
+              {effectiveDiffLayout === 'visual' ? (
+                <ArtifactVisualCompare
+                  baseVersion={diffBaseVersion}
+                  targetVersion={diffTargetVersion}
+                  workspaceFiles={flatWorkspaceFiles}
+                  theme={theme}
+                />
+              ) : effectiveDiffLayout === 'split' ? (
+                <div
+                  data-testid="artifact-diff-side-by-side"
+                  className="font-mono text-[12px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-x-auto"
+                >
+                  <div className="min-w-[600px]">
+                    <div className="grid grid-cols-2 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#16161A] text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                      <div className="px-3 py-1 border-r border-zinc-200/80 dark:border-white/[0.08]">
+                        v{diffBaseVersion.version}
                       </div>
+                      <div className="px-3 py-1">v{diffTargetVersion.version}</div>
+                    </div>
+                    {splitRows.length === 0 ? (
+                      <div className="px-4 py-6 text-center text-xs text-zinc-400">
+                        No differences between v{diffBaseVersion.version} and v{diffTargetVersion.version}.
+                      </div>
+                    ) : (
+                      splitRows.map((row, i) => (
+                        <div key={i} className="grid grid-cols-2">
+                          <div
+                            className={`flex border-r border-zinc-200/80 dark:border-white/[0.07] px-2 ${
+                              row.leftType === 'remove'
+                                ? 'bg-red-500/12 text-red-700 dark:text-red-300'
+                                : row.leftType === 'empty'
+                                ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                                : 'text-zinc-600 dark:text-zinc-400'
+                            }`}
+                          >
+                            <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
+                              {row.leftLineNum ?? ''}
+                            </span>
+                            <span className="whitespace-pre-wrap break-all flex-1">
+                              {row.leftText || ' '}
+                            </span>
+                          </div>
+                          <div
+                            className={`flex px-2 ${
+                              row.rightType === 'add'
+                                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                : row.rightType === 'empty'
+                                ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                                : 'text-zinc-600 dark:text-zinc-400'
+                            }`}
+                          >
+                            <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
+                              {row.rightLineNum ?? ''}
+                            </span>
+                            <span className="whitespace-pre-wrap break-all flex-1">
+                              {row.rightText || ' '}
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="font-mono text-[12.5px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-hidden">
+                  {visibleUnifiedLines.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-zinc-400">
+                      No differences between v{diffBaseVersion.version} and v{diffTargetVersion.version}.
+                    </div>
+                  ) : (
+                    visibleUnifiedLines.map((line, i) => (
                       <div
-                        className={`flex px-2 ${
-                          row.rightType === 'add'
+                        key={i}
+                        className={`flex px-3 ${
+                          line.type === 'add'
                             ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                            : row.rightType === 'empty'
-                            ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                            : line.type === 'remove'
+                            ? 'bg-red-500/12 text-red-700 dark:text-red-300'
                             : 'text-zinc-600 dark:text-zinc-400'
                         }`}
                       >
-                        <span className="w-8 shrink-0 select-none text-right pr-2 text-[10.5px] opacity-60 tabular-nums">
-                          {row.rightLineNum ?? ''}
+                        <span className="w-6 shrink-0 select-none opacity-60">
+                          {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
                         </span>
-                        <span className="whitespace-pre-wrap break-all flex-1">
-                          {row.rightText || ' '}
-                        </span>
+                        <span className="whitespace-pre-wrap break-all">{line.text || ' '}</span>
                       </div>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
-              </div>
-            ) : (
-              <div className="font-mono text-[12.5px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-hidden">
-                {diffLines.map((line, i) => (
-                  <div
-                    key={i}
-                    className={`flex px-3 ${
-                      line.type === 'add'
-                        ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                        : line.type === 'remove'
-                        ? 'bg-red-500/12 text-red-700 dark:text-red-300'
-                        : 'text-zinc-600 dark:text-zinc-400'
-                    }`}
-                  >
-                    <span className="w-6 shrink-0 select-none opacity-60">
-                      {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
-                    </span>
-                    <span className="whitespace-pre-wrap break-all">{line.text || ' '}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
 
         {/* Studio "Highlight to Edit" Inline Canvas Bar */}
         {inlineSelection &&

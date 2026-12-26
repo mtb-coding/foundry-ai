@@ -10,6 +10,7 @@ import { sanitizeCloudErrorMessage } from './cloudProviders';
 import { validatePublicFetchUrl } from './webTools';
 import {
   MAX_GENERATED_IMAGE_BYTES,
+  buildDefaultComfyImg2ImgWorkflow,
   buildDefaultComfyWorkflow,
   defaultEndpointForImageBackend,
   defaultModelForImageCloudProvider,
@@ -21,6 +22,7 @@ import {
   type ImageGenBackendKind,
   type ImageGenCloudProvider,
   type ImageGenSettings,
+  type ImageReferenceInput,
 } from './src/utils/imageGen';
 
 function resolveLocalImageBase(backend: ImageGenBackendKind, rawEndpoint: string): string | null {
@@ -128,6 +130,54 @@ async function readResponseBufferCapped(resp: Response, maxBytes: number): Promi
   return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)), total);
 }
 
+interface ValidatedReferenceImage {
+  buffer: Buffer;
+  base64: string;
+  mimeType: string;
+  filename: string;
+}
+
+function parseValidatedReferenceImage(
+  raw: unknown
+): { ok: true; value: ValidatedReferenceImage | undefined } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') return { ok: true, value: undefined };
+  const rec = raw as Partial<ImageReferenceInput>;
+  const rawB64 = typeof rec.base64 === 'string' ? rec.base64.trim() : '';
+  if (!rawB64) return { ok: true, value: undefined };
+
+  const cleanB64 = rawB64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '');
+  // Fast pre-check before allocating full Buffer (base64 expands ~4/3x)
+  if (cleanB64.length > Math.ceil((MAX_GENERATED_IMAGE_BYTES * 4) / 3) + 64) {
+    return {
+      ok: false,
+      error: `Reference image exceeds the ${Math.round(MAX_GENERATED_IMAGE_BYTES / (1024 * 1024))} MB safety limit.`,
+    };
+  }
+  const buffer = Buffer.from(cleanB64, 'base64');
+  const declaredMime = typeof rec.mimeType === 'string' ? rec.mimeType.trim() : 'image/png';
+  const sniffedMime = sniffImageMimeFromBytes(buffer, declaredMime);
+  const check = validateGeneratedImagePayload(sniffedMime, buffer.byteLength);
+  if (!check.ok) {
+    return { ok: false, error: `Invalid reference image: ${check.error}` };
+  }
+  const ext = extensionForImageMime(check.mimeType);
+  const rawName = typeof rec.name === 'string' ? rec.name.trim() : '';
+  const safeStem = rawName
+    .replace(/[^a-z0-9._-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/\.[a-z0-9]+$/i, '')
+    .slice(0, 40);
+  return {
+    ok: true,
+    value: {
+      buffer,
+      base64: buffer.toString('base64'),
+      mimeType: check.mimeType,
+      filename: `${safeStem || 'reference'}.${ext}`,
+    },
+  };
+}
+
 function makeSlugFilename(prompt: string, mimeType: string): string {
   const slug = (prompt || 'generated-image')
     .toLowerCase()
@@ -198,6 +248,39 @@ async function fetchComfyCheckpoints(baseUrl: string, signal: AbortSignal): Prom
   return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
 }
 
+async function uploadComfyReferenceImage(
+  baseUrl: string,
+  ref: ValidatedReferenceImage,
+  signal: AbortSignal
+): Promise<string> {
+  const form = new FormData();
+  const copy = new Uint8Array(ref.buffer.byteLength);
+  copy.set(ref.buffer);
+  form.append('image', new Blob([copy.buffer], { type: ref.mimeType }), ref.filename);
+  form.append('type', 'input');
+  form.append('overwrite', 'true');
+
+  const resp = await fetch(`${baseUrl}/upload/image`, {
+    method: 'POST',
+    body: form,
+    signal,
+    redirect: 'error',
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`ComfyUI /upload/image failed (${resp.status}): ${text.slice(0, 200)}`);
+  }
+  try {
+    const data = JSON.parse(text) as { name?: string; subfolder?: string };
+    if (data?.name) {
+      return data.subfolder ? `${data.subfolder}/${data.name}` : data.name;
+    }
+  } catch {
+    // fall back to uploaded filename
+  }
+  return ref.filename;
+}
+
 async function generateViaComfyUi(
   baseUrl: string,
   settings: ImageGenSettings,
@@ -207,7 +290,9 @@ async function generateViaComfyUi(
   height: number,
   steps: number,
   seed: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  referenceImage?: ValidatedReferenceImage,
+  strength = 0.65
 ): Promise<{ buffer: Buffer; mimeType: string; model: string }> {
   let model = settings.model.trim();
   if (!model) {
@@ -221,6 +306,11 @@ async function generateViaComfyUi(
     }
   }
 
+  let uploadedRefName: string | undefined;
+  if (referenceImage) {
+    uploadedRefName = await uploadComfyReferenceImage(baseUrl, referenceImage, signal);
+  }
+
   let workflow: Record<string, unknown>;
   if (settings.comfyWorkflowJson.trim()) {
     const injected = injectComfyWorkflowPlaceholders(settings.comfyWorkflowJson, {
@@ -231,11 +321,25 @@ async function generateViaComfyUi(
       steps,
       seed,
       model,
+      referenceImageFilename: uploadedRefName,
+      denoise: referenceImage ? strength : 1,
     });
     if (!injected.ok) {
       throw new Error(injected.error);
     }
     workflow = injected.workflow;
+  } else if (uploadedRefName) {
+    workflow = buildDefaultComfyImg2ImgWorkflow({
+      prompt,
+      negativePrompt,
+      width,
+      height,
+      steps,
+      seed,
+      model,
+      referenceImageFilename: uploadedRefName,
+      denoise: strength,
+    });
   } else {
     workflow = buildDefaultComfyWorkflow({
       prompt,
@@ -335,7 +439,9 @@ async function generateViaA1111(
   height: number,
   steps: number,
   seed: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  referenceImage?: ValidatedReferenceImage,
+  strength = 0.65
 ): Promise<{ buffer: Buffer; mimeType: string; model: string }> {
   const payload: Record<string, unknown> = {
     prompt,
@@ -345,11 +451,16 @@ async function generateViaA1111(
     steps,
     seed,
   };
+  if (referenceImage) {
+    payload.init_images = [`data:${referenceImage.mimeType};base64,${referenceImage.base64}`];
+    payload.denoising_strength = strength;
+  }
   if (settings.model.trim()) {
     payload.override_settings = { sd_model_checkpoint: settings.model.trim() };
   }
 
-  const res = await fetchJsonSafe(`${baseUrl}/sdapi/v1/txt2img`, {
+  const endpoint = referenceImage ? `${baseUrl}/sdapi/v1/img2img` : `${baseUrl}/sdapi/v1/txt2img`;
+  const res = await fetchJsonSafe(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -376,48 +487,96 @@ async function generateViaOpenAiCompatibleImages(
   size: string,
   signal: AbortSignal,
   extraHeaders: Record<string, string> = {},
-  allowRemoteImageUrl = false
+  allowRemoteImageUrl = false,
+  referenceImage?: ValidatedReferenceImage
 ): Promise<{ buffer: Buffer; mimeType: string; model: string }> {
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     ...extraHeaders,
   };
   if (apiKey) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
 
-  const body: Record<string, unknown> = {
-    model,
-    prompt,
-    n: 1,
-    size,
-    response_format: 'b64_json',
-  };
+  let res: { ok: boolean; status: number; data: unknown; errorText: string };
 
-  let res = await fetchJsonSafe(
-    `${baseUrl}/images/generations`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    },
-    apiKey
-  );
+  if (referenceImage) {
+    const buildEditForm = (includeResponseFormat: boolean): FormData => {
+      const form = new FormData();
+      const copy = new Uint8Array(referenceImage.buffer.byteLength);
+      copy.set(referenceImage.buffer);
+      form.append(
+        'image',
+        new Blob([copy.buffer], { type: referenceImage.mimeType }),
+        referenceImage.filename
+      );
+      form.append('model', model);
+      form.append('prompt', prompt);
+      form.append('n', '1');
+      form.append('size', size);
+      if (includeResponseFormat) {
+        form.append('response_format', 'b64_json');
+      }
+      return form;
+    };
 
-  // Some providers (e.g. gpt-image-1 or custom endpoints) reject response_format
-  if (!res.ok && res.status === 400 && /response_format|unknown parameter/i.test(res.errorText)) {
-    const retryBody = { model, prompt, n: 1, size };
     res = await fetchJsonSafe(
-      `${baseUrl}/images/generations`,
+      `${baseUrl}/images/edits`,
       {
         method: 'POST',
         headers,
-        body: JSON.stringify(retryBody),
+        body: buildEditForm(true),
         signal,
       },
       apiKey
     );
+
+    if (!res.ok && res.status === 400 && /response_format|unknown parameter/i.test(res.errorText)) {
+      res = await fetchJsonSafe(
+        `${baseUrl}/images/edits`,
+        {
+          method: 'POST',
+          headers,
+          body: buildEditForm(false),
+          signal,
+        },
+        apiKey
+      );
+    }
+  } else {
+    const jsonHeaders = { 'Content-Type': 'application/json', ...headers };
+    const body: Record<string, unknown> = {
+      model,
+      prompt,
+      n: 1,
+      size,
+      response_format: 'b64_json',
+    };
+
+    res = await fetchJsonSafe(
+      `${baseUrl}/images/generations`,
+      {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify(body),
+        signal,
+      },
+      apiKey
+    );
+
+    // Some providers (e.g. gpt-image-1 or custom endpoints) reject response_format
+    if (!res.ok && res.status === 400 && /response_format|unknown parameter/i.test(res.errorText)) {
+      const retryBody = { model, prompt, n: 1, size };
+      res = await fetchJsonSafe(
+        `${baseUrl}/images/generations`,
+        {
+          method: 'POST',
+          headers: jsonHeaders,
+          body: JSON.stringify(retryBody),
+          signal,
+        },
+        apiKey
+      );
+    }
   }
 
   if (!res.ok) {
@@ -467,7 +626,8 @@ async function generateViaGeminiCloud(
   apiKey: string,
   model: string,
   prompt: string,
-  aspectRatio: string
+  aspectRatio: string,
+  referenceImage?: ValidatedReferenceImage
 ): Promise<{ buffer: Buffer; mimeType: string; model: string }> {
   const ai = new GoogleGenAI({
     apiKey,
@@ -480,9 +640,23 @@ async function generateViaGeminiCloud(
   });
 
   const resolvedModel = model || 'gemini-3.1-flash-lite-image';
+  const inputPayload = referenceImage
+    ? [
+        {
+          type: 'image' as const,
+          data: referenceImage.base64,
+          mime_type: referenceImage.mimeType,
+        },
+        {
+          type: 'text' as const,
+          text: prompt,
+        },
+      ]
+    : prompt;
+
   const interaction = await ai.interactions.create({
     model: resolvedModel,
-    input: prompt,
+    input: inputPayload,
     response_format: {
       type: 'image',
       aspect_ratio: aspectRatio as '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3',
@@ -549,8 +723,21 @@ async function generateViaOpenRouterCloud(
   model: string,
   prompt: string,
   aspectRatio: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  referenceImage?: ValidatedReferenceImage
 ): Promise<{ buffer: Buffer; mimeType: string; model: string }> {
+  const userContent = referenceImage
+    ? [
+        { type: 'text', text: prompt },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:${referenceImage.mimeType};base64,${referenceImage.base64}`,
+          },
+        },
+      ]
+    : prompt;
+
   const res = await fetchJsonSafe(
     'https://openrouter.ai/api/v1/chat/completions',
     {
@@ -563,7 +750,7 @@ async function generateViaOpenRouterCloud(
       },
       body: JSON.stringify({
         model,
-        messages: [{ role: 'user', content: prompt }],
+        messages: [{ role: 'user', content: userContent }],
         modalities: ['image', 'text'],
         image_config: { aspect_ratio: aspectRatio },
       }),
@@ -850,6 +1037,19 @@ export function createImageGenRouter(): Router {
         ? Math.floor(seedRaw)
         : Math.floor(Math.random() * 2_147_483_647);
 
+    const strengthRaw = Number(req.body?.strength);
+    const strength =
+      Number.isFinite(strengthRaw) && strengthRaw > 0
+        ? Math.min(1, Math.max(0.05, strengthRaw))
+        : 0.65;
+
+    const parsedRef = parseValidatedReferenceImage(req.body?.referenceImage);
+    if (!parsedRef.ok) {
+      res.status(400).json({ ok: false, error: parsedRef.error });
+      return;
+    }
+    const referenceImage = parsedRef.value;
+
     const { controller, cleanup } = createAbortLinkedToReq(req, 180_000);
     try {
       let generated: { buffer: Buffer; mimeType: string; model: string };
@@ -868,14 +1068,21 @@ export function createImageGenRouter(): Router {
         const model = settings.model || defaultModelForImageCloudProvider(provider);
 
         if (provider === 'gemini') {
-          generated = await generateViaGeminiCloud(apiKey, model, prompt, dims.aspectRatio);
+          generated = await generateViaGeminiCloud(
+            apiKey,
+            model,
+            prompt,
+            dims.aspectRatio,
+            referenceImage
+          );
         } else if (provider === 'openrouter') {
           generated = await generateViaOpenRouterCloud(
             apiKey,
             model,
             prompt,
             dims.aspectRatio,
-            controller.signal
+            controller.signal,
+            referenceImage
           );
         } else if (provider === 'openai') {
           generated = await generateViaOpenAiCompatibleImages(
@@ -886,22 +1093,19 @@ export function createImageGenRouter(): Router {
             `${dims.width}x${dims.height}`,
             controller.signal,
             {},
-            true
+            true,
+            referenceImage
           );
-        } else if (provider === 'xai') {
+        } else if (provider === 'xai' || provider === 'together') {
+          if (referenceImage) {
+            res.status(400).json({
+              ok: false,
+              error: `${provider === 'xai' ? 'xAI' : 'Together AI'} text-to-image endpoints do not support direct reference image editing here. Switch to Gemini, OpenAI, OpenRouter, ComfyUI, or Automatic1111/Forge for image edits.`,
+            });
+            return;
+          }
           generated = await generateViaOpenAiCompatibleImages(
-            'https://api.x.ai/v1',
-            apiKey,
-            model,
-            prompt,
-            `${dims.width}x${dims.height}`,
-            controller.signal,
-            {},
-            true
-          );
-        } else if (provider === 'together') {
-          generated = await generateViaOpenAiCompatibleImages(
-            'https://api.together.xyz/v1',
+            provider === 'xai' ? 'https://api.x.ai/v1' : 'https://api.together.xyz/v1',
             apiKey,
             model,
             prompt,
@@ -928,7 +1132,8 @@ export function createImageGenRouter(): Router {
             `${dims.width}x${dims.height}`,
             controller.signal,
             {},
-            true
+            true,
+            referenceImage
           );
         }
       } else {
@@ -951,7 +1156,9 @@ export function createImageGenRouter(): Router {
             dims.height,
             steps,
             seed,
-            controller.signal
+            controller.signal,
+            referenceImage,
+            strength
           );
         } else if (settings.backend === 'a1111') {
           generated = await generateViaA1111(
@@ -963,7 +1170,9 @@ export function createImageGenRouter(): Router {
             dims.height,
             steps,
             seed,
-            controller.signal
+            controller.signal,
+            referenceImage,
+            strength
           );
         } else if (settings.backend === 'openai_local') {
           const localKey = (process.env.OPENAI_COMPAT_API_KEY || '').trim() || undefined;
@@ -975,7 +1184,8 @@ export function createImageGenRouter(): Router {
             `${dims.width}x${dims.height}`,
             controller.signal,
             {},
-            false
+            false,
+            referenceImage
           );
         } else {
           // Experimental Ollama image generation
@@ -988,7 +1198,12 @@ export function createImageGenRouter(): Router {
           const resp = await fetchJsonSafe(`${baseUrl}/api/generate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model, prompt, stream: false }),
+            body: JSON.stringify({
+              model,
+              prompt,
+              stream: false,
+              ...(referenceImage ? { images: [referenceImage.base64] } : {}),
+            }),
             signal: controller.signal,
           });
           if (!resp.ok) {

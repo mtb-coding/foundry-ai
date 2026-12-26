@@ -802,12 +802,21 @@ export const AGENT_TOOL_DEFINITIONS = [
     function: {
       name: 'generate_image',
       description:
-        'Generate an image using the configured local or cloud image backend and attach it directly to the reply.',
+        'Generate a new image or edit an existing attached/generated image using the configured local or cloud image backend.',
       parameters: {
         type: 'object',
         properties: {
-          prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate' },
+          prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate or edit' },
           negative_prompt: { type: 'string', description: 'Optional elements to avoid' },
+          source_image: {
+            type: 'string',
+            description:
+              'Optional reference image to edit ("last", an attached/generated filename, or "attachment:N")',
+          },
+          strength: {
+            type: 'number',
+            description: 'Optional edit strength (0.1 to 1.0) for local img2img backends',
+          },
           aspect_ratio: {
             type: 'string',
             enum: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
@@ -2069,6 +2078,8 @@ export interface ToolExecutionContext {
     aspectRatio?: string;
     steps?: number;
     seed?: number;
+    referenceImage?: import('./imageGen').ImageReferenceInput;
+    strength?: number;
     signal?: AbortSignal;
   }) => Promise<import('./imageGen').ImageGenResult>;
   visionSupported?: boolean;
@@ -3501,6 +3512,27 @@ export async function executeWorkspaceTool(
           output: 'Provide a non-empty prompt to generate_image.',
         };
       }
+      const rawSourceImage =
+        typeof args.source_image === 'string' ? args.source_image.trim() : '';
+      let referenceImage: import('./imageGen').ImageReferenceInput | undefined;
+      if (rawSourceImage) {
+        const sessionImgs = ctx.sessionImages || [];
+        const isLastAlias = /^(last|latest)$/i.test(rawSourceImage);
+        const matched = isLastAlias
+          ? sessionImgs[sessionImgs.length - 1] || null
+          : findSessionImageAttachment(sessionImgs, rawSourceImage);
+        if (!matched) {
+          return {
+            status: 'error',
+            output: `Could not find reference image "${rawSourceImage}" in this conversation. Attach an image or generate one first.`,
+          };
+        }
+        referenceImage = {
+          base64: matched.base64,
+          mimeType: matched.mimeType,
+          name: matched.name,
+        };
+      }
       const res = await ctx.generateImage({
         prompt,
         negativePrompt:
@@ -3509,31 +3541,47 @@ export async function executeWorkspaceTool(
           typeof args.aspect_ratio === 'string' ? args.aspect_ratio.trim() : undefined,
         steps: typeof args.steps === 'number' ? args.steps : undefined,
         seed: typeof args.seed === 'number' ? args.seed : undefined,
+        referenceImage,
+        strength: typeof args.strength === 'number' ? args.strength : undefined,
         signal: ctx.signal,
       });
       if (!res.ok || !res.dataUrl || !res.base64) {
         return {
           status: 'error',
-          output: `Image generation failed: ${res.error || 'Unknown image backend error.'}`,
+          output: `Image ${referenceImage ? 'editing' : 'generation'} failed: ${res.error || 'Unknown image backend error.'}`,
         };
       }
       const filename = res.filename || 'generated-image.png';
       const mimeType = res.mimeType || 'image/png';
       const approxBytes = Math.round((res.base64.length * 3) / 4);
+      const attachmentId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       ctx.onAttachFile?.({
-        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: attachmentId,
         name: filename,
         mimeType,
         size: approxBytes,
         kind: 'image',
         base64: res.base64,
         dataUrl: res.dataUrl,
+        source: 'model',
+        caption: prompt.slice(0, 140),
       });
+      if (ctx.sessionImages) {
+        ctx.sessionImages.push({
+          index: ctx.sessionImages.length + 1,
+          id: attachmentId,
+          name: filename,
+          mimeType,
+          size: approxBytes,
+          messageIndex: ctx.sessionImages.length,
+          base64: res.base64,
+        });
+      }
       const dims = res.width && res.height ? `${res.width}x${res.height}` : 'image';
       const dur = typeof res.durationMs === 'number' ? ` in ${(res.durationMs / 1000).toFixed(1)}s` : '';
       return {
         status: 'completed',
-        output: `Generated ${filename} (${dims}, ${mimeType}) via ${res.backend || 'image backend'}${res.model ? ` (${res.model})` : ''}${dur}. The image is now attached directly to your reply for the user.`,
+        output: `${referenceImage ? `Edited ${referenceImage.name || 'reference image'} into` : 'Generated'} ${filename} (${dims}, ${mimeType}) via ${res.backend || 'image backend'}${res.model ? ` (${res.model})` : ''}${dur}. The image is now attached directly to your reply for the user.`,
       };
     }
 

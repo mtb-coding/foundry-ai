@@ -22,6 +22,7 @@ export interface LibraryArtifactItem extends ArtifactPromptSummary {
   sessionId: string;
   sessionTitle: string;
   versionCount: number;
+  pinned: boolean;
   artifact: ParsedArtifact;
 }
 
@@ -481,24 +482,67 @@ export function formatArtifactsForSystemPrompt(
 }
 
 /**
- * Collects all latest artifacts across all chat sessions for the sidebar Artifacts Library,
- * sorted newest-first.
+ * Renames an artifact's latest revision title without altering its content or version history.
+ */
+export function renameArtifactInVersions(
+  versions: ArtifactVersion[],
+  nextTitle: string
+): ArtifactVersion[] {
+  const cleanTitle = (nextTitle || '').trim().slice(0, 120);
+  if (!cleanTitle || versions.length === 0) return versions;
+  const lastIdx = versions.length - 1;
+  const last = versions[lastIdx];
+  if (!last?.artifact || last.artifact.title === cleanTitle) return versions;
+  return versions.map((v, idx) =>
+    idx === lastIdx
+      ? {
+          ...v,
+          artifact: {
+            ...v.artifact,
+            title: cleanTitle,
+          },
+        }
+      : v
+  );
+}
+
+/**
+ * Toggles an artifact ID inside a session's pinnedArtifactIds array.
+ */
+export function togglePinnedArtifactId(
+  pinnedIds: string[] | undefined,
+  artifactId: string
+): string[] {
+  const current = Array.isArray(pinnedIds) ? pinnedIds : [];
+  if (current.includes(artifactId)) {
+    return current.filter((id) => id !== artifactId);
+  }
+  return [...current, artifactId];
+}
+
+/**
+ * Collects all latest artifacts across all chat sessions for the unified Library,
+ * sorting pinned artifacts first and newest-first within each group.
  */
 export function collectLibraryArtifacts(
-  sessions: Array<Pick<StudioSession, 'id' | 'title' | 'updatedAt' | 'artifactVersions'>>
+  sessions: Array<
+    Pick<StudioSession, 'id' | 'title' | 'updatedAt' | 'artifactVersions' | 'pinnedArtifactIds'>
+  >
 ): LibraryArtifactItem[] {
   const items: LibraryArtifactItem[] = [];
   for (const sess of sessions || []) {
     const versionsMap = sess.artifactVersions || {};
+    const pinnedSet = new Set(sess.pinnedArtifactIds || []);
     for (const [id, list] of Object.entries(versionsMap)) {
       if (!list || list.length === 0) continue;
       const latest = list[list.length - 1];
       if (!latest?.artifact) continue;
+      const resolvedId = latest.artifact.id || id;
       const lineCount = latest.artifact.content
         ? latest.artifact.content.split('\n').length
         : 0;
       items.push({
-        id: latest.artifact.id || id,
+        id: resolvedId,
         title: latest.artifact.title || id,
         type: latest.artifact.type,
         language: latest.artifact.language,
@@ -509,11 +553,15 @@ export function collectLibraryArtifacts(
         updatedAt: latest.timestamp || sess.updatedAt || 0,
         sessionId: sess.id,
         sessionTitle: sess.title || 'Untitled Chat',
+        pinned: pinnedSet.has(id) || pinnedSet.has(resolvedId),
         artifact: latest.artifact,
       });
     }
   }
-  items.sort((a, b) => b.updatedAt - a.updatedAt);
+  items.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
   return items;
 }
 

@@ -36,6 +36,7 @@ import {
   Sparkles,
   StopCircle,
   Volume2,
+  Wand2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ import type {
   ParsedPatchOp,
   ParsedPlan,
   ToolApprovalRule,
+  UploadedAttachment,
 } from '../types/harness';
 import { formatCostUsd } from '../utils/costAndCaching';
 import { parseAssistantResponse } from '../utils/harnessParser';
@@ -142,6 +144,7 @@ interface ChatMessageCardProps {
   errorProviderContext?: ModelErrorContext;
   onStartLlamaCpp?: () => Promise<void> | void;
   startingLlamaCpp?: boolean;
+  onEditImage?: (attachment: UploadedAttachment) => void;
 }
 
 function isInsideInteractiveControl(node: Node | null, boundary: HTMLElement): boolean {
@@ -509,6 +512,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   errorProviderContext,
   onStartLlamaCpp,
   startingLlamaCpp = false,
+  onEditImage,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
@@ -519,7 +523,11 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   const regenMenuRef = useRef<HTMLDivElement | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
-  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{
+    src: string;
+    name: string;
+    attachment?: UploadedAttachment;
+  } | null>(null);
   const isLightboxOpen = lightboxImage !== null;
   useEffect(() => {
     if (!isLightboxOpen) return;
@@ -694,7 +702,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   <button
                     key={att.id}
                     type="button"
-                    onClick={() => setLightboxImage({ src: att.dataUrl!, name: att.name })}
+                    onClick={() => setLightboxImage({ src: att.dataUrl!, name: att.name, attachment: att })}
                     aria-label={`Inspect image ${att.name}`}
                     className="rounded-xl overflow-hidden border border-zinc-200/80 dark:border-white/[0.1] bg-zinc-100 dark:bg-[#16161A] hover:border-zinc-400 dark:hover:border-white/[0.2] transition-colors text-left"
                   >
@@ -758,14 +766,33 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 className="relative max-w-4xl max-h-[88vh] flex flex-col items-center gap-2"
               >
-                <button
-                  type="button"
-                  onClick={() => setLightboxImage(null)}
-                  aria-label="Close image preview"
-                  className="self-end p-1.5 rounded-lg bg-zinc-900/90 text-white hover:bg-zinc-800 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="self-end flex items-center gap-1.5">
+                  {onEditImage &&
+                    lightboxImage.attachment &&
+                    lightboxImage.attachment.kind === 'image' &&
+                    lightboxImage.attachment.mimeType !== 'image/svg+xml' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const att = lightboxImage.attachment!;
+                          setLightboxImage(null);
+                          onEditImage(att);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white text-zinc-950 text-xs font-medium hover:bg-zinc-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>Edit Image</span>
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => setLightboxImage(null)}
+                    aria-label="Close image preview"
+                    className="p-1.5 rounded-lg bg-zinc-900/90 text-white hover:bg-zinc-800 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
                 <img
                   src={lightboxImage.src}
                   alt={lightboxImage.name}
@@ -1920,6 +1947,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
           appliedFiles={appliedFiles}
           onOpenFilePath={onOpenFilePath}
           onPreviewImage={(img) => setLightboxImage(img)}
+          onEditImage={onEditImage}
         />
       )}
       {!isStreaming && message.workspaceBefore && message.workspaceAfter && (() => {
@@ -2375,14 +2403,33 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="relative max-w-4xl max-h-[88vh] flex flex-col items-center gap-2"
           >
-            <button
-              type="button"
-              onClick={() => setLightboxImage(null)}
-              aria-label="Close image preview"
-              className="self-end p-1.5 rounded-lg bg-zinc-900/90 text-white hover:bg-zinc-800 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="self-end flex items-center gap-1.5">
+              {onEditImage &&
+                lightboxImage.attachment &&
+                lightboxImage.attachment.kind === 'image' &&
+                lightboxImage.attachment.mimeType !== 'image/svg+xml' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const att = lightboxImage.attachment!;
+                      setLightboxImage(null);
+                      onEditImage(att);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white text-zinc-950 text-xs font-medium hover:bg-zinc-200 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>Edit Image</span>
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Close image preview"
+                className="p-1.5 rounded-lg bg-zinc-900/90 text-white hover:bg-zinc-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             <img
               src={lightboxImage.src}
               alt={lightboxImage.name}

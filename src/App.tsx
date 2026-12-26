@@ -231,8 +231,12 @@ import {
   createFormatChangedVersion,
   createPatchedVersion,
   createRestoredVersion,
+  renameArtifactInVersions,
+  togglePinnedArtifactId,
 } from './utils/artifactVersions';
 import {
+  collectLibraryImages,
+  findLatestSessionImage,
   normalizeImageGenSettings,
   parseImageSlashCommand,
 } from './utils/imageGen';
@@ -3964,14 +3968,103 @@ export default function App() {
         if (!sess.artifactVersions[artifactId]) return sess;
         const nextArtifactVersions = { ...sess.artifactVersions };
         delete nextArtifactVersions[artifactId];
+        const nextPinned = (sess.pinnedArtifactIds || []).filter((id) => id !== artifactId);
         return {
           ...sess,
           updatedAt: Date.now(),
           artifactVersions: nextArtifactVersions,
+          pinnedArtifactIds: nextPinned.length > 0 ? nextPinned : undefined,
         };
       })
     );
     setActiveArtifactId((prev) => (prev === artifactId ? null : prev));
+  }, []);
+
+  const handleTogglePinLibraryArtifact = useCallback((sessionId: string, artifactId: string) => {
+    setSessions((prev) =>
+      prev.map((sess) => {
+        if (sess.id !== sessionId) return sess;
+        if (!sess.artifactVersions[artifactId]) return sess;
+        return {
+          ...sess,
+          pinnedArtifactIds: togglePinnedArtifactId(sess.pinnedArtifactIds, artifactId),
+        };
+      })
+    );
+  }, []);
+
+  const handleRenameLibraryArtifact = useCallback(
+    (sessionId: string, artifactId: string, nextTitle: string) => {
+      const cleaned = nextTitle.trim();
+      if (!cleaned) return;
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== sessionId) return sess;
+          const existingVersions = sess.artifactVersions[artifactId];
+          if (!existingVersions || existingVersions.length === 0) return sess;
+          const updatedVersions = renameArtifactInVersions(existingVersions, cleaned);
+          const updatedMessages = sess.messages.map((m) =>
+            m.artifactRefs && m.artifactRefs.some((r) => r.id === artifactId)
+              ? {
+                  ...m,
+                  artifactRefs: m.artifactRefs.map((r) =>
+                    r.id === artifactId ? { ...r, title: cleaned } : r
+                  ),
+                }
+              : m
+          );
+          return {
+            ...sess,
+            updatedAt: Date.now(),
+            artifactVersions: {
+              ...sess.artifactVersions,
+              [artifactId]: updatedVersions,
+            },
+            messages: updatedMessages,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleOpenImageMessageFromLibrary = useCallback(
+    (sessionId: string, messageId: string) => {
+      setActiveView('chat');
+      setActiveSessionId(sessionId);
+      setHighlightedMessageId(messageId);
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMessageId(null);
+      }, 2800);
+      window.setTimeout(() => {
+        document
+          .getElementById(`chat-msg-${messageId}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
+    },
+    []
+  );
+
+  const handleEditImageInComposer = useCallback((att: UploadedAttachment) => {
+    setActiveView('chat');
+    setAttachments((prev) => {
+      if (prev.some((existing) => existing.id === att.id)) return prev;
+      return [
+        ...prev,
+        {
+          ...att,
+          id: `edit-ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        },
+      ];
+    });
+    setPrompt((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return '/image ';
+      if (/^\/image\b/i.test(trimmed)) return prev;
+      return `/image ${trimmed}`;
+    });
+    setQuoteFocusNonce((n) => n + 1);
   }, []);
 
   const handleApplyPatch = useCallback(
@@ -5508,6 +5601,8 @@ export default function App() {
                       aspectRatio: opts.aspectRatio,
                       steps: opts.steps,
                       seed: opts.seed,
+                      referenceImage: opts.referenceImage,
+                      strength: opts.strength,
                       settings: normalizeImageGenSettings(settings.imageGen),
                     },
                     opts.signal ?? controller.signal
@@ -6001,7 +6096,9 @@ export default function App() {
       if (leadingImageCommand) {
         const imgCfg = normalizeImageGenSettings(settings.imageGen);
         if (!leadingImageCommand.prompt) {
-          setWorkspaceNotice('Usage: /image <prompt> (optional: --ar 16:9)');
+          setWorkspaceNotice(
+            'Usage: /image <prompt> (optional: --ar 16:9, --edit, --ref last|<file>, --strength 0.65)'
+          );
           return;
         }
         const currentSess = activeSessionRef.current;
@@ -6011,11 +6108,41 @@ export default function App() {
             prev.map((sess) => (sess.id === targetSessionId ? updater(sess) : sess))
           );
         };
+
+        // Resolve optional reference image for image-to-image editing:
+        // 1) attached raster image in composer, or 2) --edit / --ref targeting an earlier chat image
+        const attachedRasterImage = pendingAttachments.find(
+          (a) => a.kind === 'image' && a.mimeType !== 'image/svg+xml' && (a.base64 || a.dataUrl)
+        );
+        const explicitRefRequested = Boolean(
+          leadingImageCommand.editLatest || leadingImageCommand.refTarget
+        );
+        let referenceImage: { base64: string; mimeType: string; name?: string } | undefined;
+        if (attachedRasterImage) {
+          const refBase64 =
+            attachedRasterImage.base64 ||
+            attachedRasterImage.dataUrl?.match(/^data:[^;]+;base64,(.+)$/i)?.[1] ||
+            '';
+          if (refBase64) {
+            referenceImage = {
+              base64: refBase64,
+              mimeType: attachedRasterImage.mimeType || 'image/png',
+              name: attachedRasterImage.name,
+            };
+          }
+        } else if (explicitRefRequested) {
+          const found = findLatestSessionImage(currentSess.messages, leadingImageCommand.refTarget);
+          if (found) {
+            referenceImage = found;
+          }
+        }
+
         const userMsg: ChatMessage = {
           id: `msg-u-${Date.now()}`,
           role: 'user',
           content: rawText,
           createdAt: Date.now(),
+          ...(pendingAttachments.length > 0 ? { attachments: pendingAttachments } : {}),
         };
         const assistantMsgId = `msg-a-${Date.now() + 1}`;
         const assistantPlaceholder: ChatMessage = {
@@ -6055,6 +6182,23 @@ export default function App() {
           }));
           return;
         }
+        if (explicitRefRequested && !referenceImage) {
+          updateTargetSession((sess) => ({
+            ...sess,
+            messages: sess.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    error: leadingImageCommand.refTarget
+                      ? `Could not find an image matching "${leadingImageCommand.refTarget}" in this chat. Attach an image or generate one first.`
+                      : 'No previous image found in this chat to edit. Attach an image or generate one first.',
+                  }
+                : m
+            ),
+          }));
+          return;
+        }
+
         const controller = new AbortController();
         abortRef.current = controller;
         setIsStreaming(true);
@@ -6063,6 +6207,8 @@ export default function App() {
             {
               prompt: leadingImageCommand.prompt,
               aspectRatio: leadingImageCommand.aspectRatio || imgCfg.aspectRatio,
+              referenceImage,
+              strength: leadingImageCommand.strength,
               settings: imgCfg,
             },
             controller.signal
@@ -6084,10 +6230,13 @@ export default function App() {
               kind: 'image',
               base64: result.base64,
               dataUrl: result.dataUrl,
+              source: 'model',
+              caption: leadingImageCommand.prompt.slice(0, 140),
             };
             const summaryMeta = [result.model || result.backend, dims, dur]
               .filter(Boolean)
               .join(' · ');
+            const verb = referenceImage ? 'Edited image' : 'Generated image';
             updateTargetSession((sess) => ({
               ...sess,
               updatedAt: Date.now(),
@@ -6095,7 +6244,7 @@ export default function App() {
                 m.id === assistantMsgId
                   ? {
                       ...m,
-                      content: `Generated image for **${leadingImageCommand.prompt}**${
+                      content: `${verb} for **${leadingImageCommand.prompt}**${
                         summaryMeta ? ` (${summaryMeta})` : ''
                       }.`,
                       attachments: [att],
@@ -7579,7 +7728,17 @@ export default function App() {
     onRunPythonCode: handleRunPythonCodeBlock,
     onOpenSettings: () => setSettingsOpen(true),
     onCompactAndRetry: handleCompactAndRetry,
+    onEditImage: handleEditImageInComposer,
   });
+
+  const totalLibraryCount = useMemo(() => {
+    const artifactTotal = sessions.reduce(
+      (sum, s) => sum + Object.keys(s.artifactVersions || {}).length,
+      0
+    );
+    const imageTotal = collectLibraryImages(sessions).length;
+    return artifactTotal + imageTotal;
+  }, [sessions]);
 
   const workspaceFileCount = Object.keys(activeSession.files).length;
   const lastSessionMessage = activeSession.messages[activeSession.messages.length - 1];
@@ -8048,13 +8207,10 @@ export default function App() {
             >
               <span className="inline-flex items-center gap-2">
                 <Layers className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
-                Artifacts
+                Library
               </span>
               <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
-                {sessions.reduce(
-                  (sum, s) => sum + Object.keys(s.artifactVersions || {}).length,
-                  0
-                )}
+                {totalLibraryCount}
               </span>
             </button>
 
@@ -8288,7 +8444,7 @@ export default function App() {
               </span>
             ) : activeView === 'artifacts' ? (
               <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
-                Artifacts Library
+                Library
               </span>
             ) : activeView === 'voice' ? (
               <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200 truncate">
@@ -8676,12 +8832,16 @@ export default function App() {
             />
           </LazyPanel>
         ) : activeView === 'artifacts' ? (
-          <LazyPanel key="artifacts" name="Artifacts Library" open>
+          <LazyPanel key="artifacts" name="Library" open>
             <ArtifactsLibraryView
               sessions={sessions}
               activeSessionId={activeSession.id}
               onOpenArtifact={handleOpenArtifactFromLibrary}
               onDeleteArtifact={handleDeleteLibraryArtifact}
+              onPinArtifact={handleTogglePinLibraryArtifact}
+              onRenameArtifact={handleRenameLibraryArtifact}
+              onOpenImageMessage={handleOpenImageMessageFromLibrary}
+              onEditImage={handleEditImageInComposer}
               onBackToChat={() => setActiveView('chat')}
             />
           </LazyPanel>

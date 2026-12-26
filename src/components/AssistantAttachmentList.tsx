@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   Paperclip,
   Table2,
+  Wand2,
 } from 'lucide-react';
 import type { UploadedAttachment } from '../types/harness';
 import {
@@ -28,7 +29,8 @@ interface AssistantAttachmentListProps {
   attachments: UploadedAttachment[];
   appliedFiles?: Record<string, { content: string; previousContent?: string }>;
   onOpenFilePath?: (path: string) => void;
-  onPreviewImage?: (image: { src: string; name: string }) => void;
+  onPreviewImage?: (image: { src: string; name: string; attachment?: UploadedAttachment }) => void;
+  onEditImage?: (attachment: UploadedAttachment) => void;
 }
 
 function isSpreadsheetFile(name: string, mimeType: string): boolean {
@@ -124,6 +126,7 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
   appliedFiles,
   onOpenFilePath,
   onPreviewImage,
+  onEditImage,
 }) => {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [viewModeById, setViewModeById] = useState<Record<string, 'table' | 'raw'>>({});
@@ -213,37 +216,49 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
                 data-attachment-visual="true"
                 className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 py-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
+                  <div className="flex items-center gap-1.5 min-w-[140px] flex-1 overflow-hidden text-xs">
                     <ImageIcon className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
                     <span className="font-mono font-medium text-zinc-800 dark:text-zinc-100 truncate">
                       {att.name}
                     </span>
-                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 hidden sm:inline tabular-nums">
+                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 hidden xl:inline tabular-nums">
                       · {extLabel} · {formatAttachmentSize(att.size)}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1 shrink-0">
+                    {onEditImage && att.kind === 'image' && att.mimeType !== 'image/svg+xml' && (
+                      <button
+                        type="button"
+                        data-testid="attachment-edit-image-btn"
+                        onClick={() => onEditImage(att)}
+                        aria-label={`Edit image ${att.name}`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      >
+                        <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Edit</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid="attachment-copy-image-btn"
                       onClick={() => void handleCopyImage(att, visualSrc)}
                       aria-label={`Copy image ${att.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     >
                       {isCopied ? (
                         <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                       ) : (
                         <Copy className="w-3.5 h-3.5 shrink-0" />
                       )}
-                      <span>{isCopied ? 'Copied' : 'Copy Image'}</span>
+                      <span>{isCopied ? 'Copied' : 'Copy'}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name })}
+                      onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name, attachment: att })}
                       aria-label={`Inspect ${att.name}`}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     >
                       <Eye className="w-3.5 h-3.5 shrink-0" />
                       <span>Zoom</span>
@@ -263,7 +278,7 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
 
                 <button
                   type="button"
-                  onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name })}
+                  onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name, attachment: att })}
                   aria-label={`Inspect image ${att.name}`}
                   className="group/img w-full flex items-center justify-center p-3 bg-white dark:bg-[#0E0E12] hover:opacity-95 cursor-zoom-in transition-opacity"
                 >
