@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { extractPdfFromBase64, extractPdfFromBytes, isPdfMagicHeader } from './documentExtractor';
-import { generatePdfBytes } from './src/utils/documentExport';
+import { generatePdfBytes } from '../../src/utils/documentExport';
 
 test('isPdfMagicHeader validates %PDF- header and rejects non-PDF bytes', () => {
   assert.equal(isPdfMagicHeader(new TextEncoder().encode('%PDF-1.7\n...')), true);

@@ -3,8 +3,8 @@ import express from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { buildSafeSubprocessEnv, normalizeSafeOpenAiBase } from './localSecurity';
-import { isSensitiveSystemDirectory } from './workspacePaths';
+import { buildSafeSubprocessEnv, normalizeSafeOpenAiBase } from '../lib/localSecurity';
+import { isSensitiveSystemDirectory } from '../lib/workspacePaths';
 import {
   buildLlamaServerArgs,
   deriveLlamaServerOrigin,
@@ -19,12 +19,12 @@ import {
   type LlamaCppScannedCapability,
   type LlamaCppServerConfig,
   type LlamaCppServerState,
-} from './src/utils/llamaCppManager';
+} from '../../src/utils/llamaCppManager';
 import {
   findMatchingMmprojFile,
   isMmprojFilename,
   readGgufHeaderFromFile,
-} from './src/utils/ggufMetadata';
+} from '../../src/utils/ggufMetadata';
 
 const MAX_LOG_LINES = 80;
 

@@ -28,7 +28,7 @@ import {
   listCloudProviderStatuses,
   sanitizeCloudErrorMessage,
   type CloudProviderId,
-} from './cloudProviders';
+} from './lib/cloudProviders';
 import {
   buildSafeSubprocessEnv,
   generateFoundryToken,
@@ -41,24 +41,24 @@ import {
   normalizeSafeOllamaBase,
   normalizeSafeOpenAiBase,
   tokensMatch,
-} from './localSecurity';
-import { detectPythonRuntime, runPythonScript } from './pythonRunner';
+} from './lib/localSecurity';
+import { detectPythonRuntime, runPythonScript } from './lib/pythonRunner';
 import {
   ACCESS_FORM_PATH,
   createNetworkAccess,
   describeNetworkAccess,
   renderAccessPage,
-} from './networkAccess';
-import { createVoiceRouter } from './serverVoiceRoutes';
-import { createReleasesRouter } from './serverReleasesRoute';
-import { createLlamaCppController } from './serverLlamaCppRoutes';
-import { createImageGenRouter } from './serverImageGenRoutes';
+} from './lib/networkAccess';
+import { createVoiceRouter } from './routes/voice';
+import { createReleasesRouter } from './routes/releases';
+import { createLlamaCppController } from './routes/llamaCpp';
+import { createImageGenRouter } from './routes/imageGen';
 import {
   deleteWorkspaceFile,
   isSensitiveSystemDirectory,
   resolveSafeWritePath,
-} from './workspacePaths';
-import { BINARY_EXTS, readWorkspaceText, syncWorkspace } from './workspaceScan';
+} from './lib/workspacePaths';
+import { BINARY_EXTS, readWorkspaceText, syncWorkspace } from './lib/workspaceScan';
 import {
   ensureNodeSystemCaCertificates,
   fetchPublicUrlAsMarkdown,
@@ -66,35 +66,35 @@ import {
   searchWebFree,
   searchWebImagesFree,
   validatePublicFetchUrl,
-} from './webTools';
+} from './lib/webTools';
 
 ensureNodeSystemCaCertificates();
-import { compileLatexLocal } from './latexCompiler';
-import { extractPdfFromBase64 } from './documentExtractor';
+import { compileLatexLocal } from './lib/latexCompiler';
+import { extractPdfFromBase64 } from './lib/documentExtractor';
 import {
   computeNextRoutineRunAt,
   FoundrySqliteStore,
   type StoredRoutineLike,
-} from './sqliteStore';
+} from './lib/sqliteStore';
 import {
   McpClientManager,
   validateMcpServerConfig,
   type McpServerConfig,
-} from './mcpBridge';
+} from './lib/mcpBridge';
 import {
   buildSandboxedSpawnSpec,
   detectSandboxCapabilities,
   normalizeSandboxMode,
   type SandboxConfig,
-} from './commandSandbox';
-import { TerminalManager } from './terminalManager';
+} from './lib/commandSandbox';
+import { TerminalManager } from './lib/terminalManager';
 import {
   buildRepoSymbolMap,
   findSymbolDefinition,
   findSymbolReferences,
   runWorkspaceDiagnostics,
-} from './codeIntel';
-import { inspectWebPage, isBrowserInspectorAvailable } from './browserInspector';
+} from './lib/codeIntel';
+import { inspectWebPage, isBrowserInspectorAvailable } from './lib/browserInspector';
 import {
   commitGitChanges,
   discardGitFile,
@@ -103,14 +103,15 @@ import {
   stageGitFiles,
   switchGitBranch,
   unstageGitFiles,
-} from './gitManager';
+} from './lib/gitManager';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const APP_ROOT = path.resolve(__dirname, '..');
 
 function readFoundryAppVersion(): string {
   try {
-    const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const raw = fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8');
     const parsed = JSON.parse(raw) as { version?: string };
     if (typeof parsed.version === 'string' && parsed.version.trim() && parsed.version.trim() !== '0.0.0') {
       return parsed.version.trim();
@@ -1891,7 +1892,7 @@ async function startServer() {
       requireFoundryToken,
       fetchWithBoundedTimeout,
       currentVersion: FOUNDRY_APP_VERSION,
-      appRoot: __dirname,
+      appRoot: APP_ROOT,
       onShutdownForUpdate: () => {
         setTimeout(() => {
           process.exit(42);
@@ -3202,6 +3203,7 @@ async function startServer() {
       next();
     });
     const vite = await createViteServer({
+      root: APP_ROOT,
       server: { middlewareMode: true },
       appType: 'spa',
       plugins: [
@@ -3219,7 +3221,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = path.resolve(APP_ROOT, 'dist');
     const indexPath = path.join(distPath, 'index.html');
     app.get(['/', '/index.html'], (_req, res) => {
       sendIndexedHtml(res, indexPath);

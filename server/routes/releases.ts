@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
-import type { FetchWithBoundedTimeout } from './serverVoiceRoutes';
+import type { FetchWithBoundedTimeout } from './voice';
 import {
   FOUNDRY_GITHUB_REPO,
   FOUNDRY_RELEASES_URL,
@@ -12,7 +12,7 @@ import {
   pickLatestRelease,
   type AppReleasesPayload,
   type GitHubReleaseEntry,
-} from './src/utils/appVersion';
+} from '../../src/utils/appVersion';
 
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${FOUNDRY_GITHUB_REPO}/releases?per_page=20`;
 export const DEFAULT_RELEASES_CACHE_TTL_MS = 15 * 60 * 1000;

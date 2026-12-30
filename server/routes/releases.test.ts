@@ -11,8 +11,8 @@ import {
   createReleasesRouter,
   resolveTrustedUpdaterScript,
   type UpdaterLaunchSpec,
-} from './serverReleasesRoute';
-import type { FetchWithBoundedTimeout } from './serverVoiceRoutes';
+} from './releases';
+import type { FetchWithBoundedTimeout } from './voice';
 
 const TEST_TOKEN = 'test-foundry-token-releases-123';
 

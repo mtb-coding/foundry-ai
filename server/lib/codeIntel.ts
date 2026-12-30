@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { transform } from 'esbuild';
 import { buildSafeSubprocessEnv } from './localSecurity';
-import { allowsJsonComments } from './src/utils/jsonComments';
+import { allowsJsonComments } from '../../src/utils/jsonComments';
 import { killChildTree } from './terminalManager';
 import { resolveSafeWritePath } from './workspacePaths';
 

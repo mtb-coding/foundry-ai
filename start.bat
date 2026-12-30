@@ -109,9 +109,9 @@ echo.
 start "" /b cmd /q /c "for /l %%i in (1,1,15) do if exist "!OPEN_FLAG!" (ping -n 2 127.0.0.1 >nul & if exist "!OPEN_FLAG!" (curl -s -o nul http://!OPEN_HOST!:!PORT!/ && (del /f /q "!OPEN_FLAG!" >nul 2>nul & start http://!OPEN_HOST!:!PORT! & exit)))"
 
 if exist "node_modules\.bin\tsx.cmd" (
-    call "node_modules\.bin\tsx.cmd" server.ts
+    call "node_modules\.bin\tsx.cmd" server\index.ts
 ) else (
-    node "node_modules\tsx\dist\cli.mjs" server.ts
+    node "node_modules\tsx\dist\cli.mjs" server\index.ts
 )
 set "SERVER_RC=!ERRORLEVEL!"
 del /f /q "!OPEN_FLAG!" >nul 2>nul

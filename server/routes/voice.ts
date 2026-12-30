@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction, Router } from 'express';
 import {
   isVoiceApiKeyAllowedForTarget,
   normalizeSafeVoiceBase,
-} from './localSecurity';
+} from '../lib/localSecurity';
 
 export const ALLOWED_TTS_FORMATS = new Set(['mp3', 'wav', 'opus', 'ogg', 'flac', 'aac']);
 

@@ -16,7 +16,7 @@ import {
   generateDocxBytes,
   generatePdfBytes,
 } from './documentExport';
-import { compileLatexLocal, MAX_LATEX_SOURCE_BYTES } from '../../latexCompiler';
+import { compileLatexLocal, MAX_LATEX_SOURCE_BYTES } from '../../server/lib/latexCompiler';
 
 const SAMPLE_LATEX = `\\documentclass[11pt]{article}
 \\usepackage{amsmath,booktabs,hyperref}

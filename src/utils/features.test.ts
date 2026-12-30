@@ -8,7 +8,7 @@ import {
   shouldApplyInlineWorkspaceMutation,
 } from './harnessParser';
 import { normalizeFollowUpList, parseFollowUpSuggestions } from './followUps';
-import { ensureNodeSystemCaCertificates, formatNetworkOrTlsError } from '../../webTools';
+import { ensureNodeSystemCaCertificates, formatNetworkOrTlsError } from '../../server/lib/webTools';
 import {
   buildMultiLineToolOutputDigest,
   computeContextBudget,
@@ -41,8 +41,8 @@ import {
   finalizeOpenAiToolCalls,
 } from './openaiClient';
 import { inferTurnRoutingTask, resolveRoutedModel } from './modelRouting';
-import { normalizeSafeOpenAiBase } from '../../localSecurity';
-import { FoundrySqliteStore } from '../../sqliteStore';
+import { normalizeSafeOpenAiBase } from '../../server/lib/localSecurity';
+import { FoundrySqliteStore } from '../../server/lib/sqliteStore';
 import { searchSessionsLocally } from './persistence';
 import { normalizeFilePath } from './workspaceTree';
 import {
@@ -56,7 +56,7 @@ import {
   formatMcpCallResult,
   isMcpToolName,
   validateMcpServerConfig,
-} from '../../mcpBridge';
+} from '../../server/lib/mcpBridge';
 import { mcpToolToSchemaDefinition } from './mcpClient';
 
 const BASE_SETTINGS: InferenceSettings = {

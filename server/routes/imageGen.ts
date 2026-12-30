@@ -5,9 +5,9 @@ import {
   normalizeSafeOllamaBase,
   normalizeSafeOpenAiBase,
   normalizeSafeVoiceBase,
-} from './localSecurity';
-import { sanitizeCloudErrorMessage } from './cloudProviders';
-import { validatePublicFetchUrl } from './webTools';
+} from '../lib/localSecurity';
+import { sanitizeCloudErrorMessage } from '../lib/cloudProviders';
+import { validatePublicFetchUrl } from '../lib/webTools';
 import {
   MAX_GENERATED_IMAGE_BYTES,
   buildDefaultComfyImg2ImgWorkflow,
@@ -23,7 +23,7 @@ import {
   type ImageGenCloudProvider,
   type ImageGenSettings,
   type ImageReferenceInput,
-} from './src/utils/imageGen';
+} from '../../src/utils/imageGen';
 
 function resolveLocalImageBase(backend: ImageGenBackendKind, rawEndpoint: string): string | null {
   const fallback = defaultEndpointForImageBackend(backend);
@@ -927,7 +927,7 @@ export function createImageGenRouter(): Router {
     const { controller, cleanup } = createAbortLinkedToReq(req, 10_000);
     try {
       if (settings.backend === 'cloud') {
-        const { IMAGE_GEN_CLOUD_PROVIDERS } = await import('./src/utils/imageGen');
+        const { IMAGE_GEN_CLOUD_PROVIDERS } = await import('../../src/utils/imageGen');
         const entry = IMAGE_GEN_CLOUD_PROVIDERS.find((p) => p.id === settings.cloudProvider);
         res.json({ ok: true, models: entry ? [...entry.models] : [] });
         return;

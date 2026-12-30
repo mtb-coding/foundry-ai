@@ -8,7 +8,7 @@ import {
   createVoiceRouter,
   sanitizeSttLanguageParam,
   type FetchWithBoundedTimeout,
-} from './serverVoiceRoutes';
+} from './voice';
 
 const TEST_TOKEN = 'foundry-test-secret-token';
 

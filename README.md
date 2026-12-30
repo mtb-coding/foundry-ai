@@ -7,7 +7,7 @@ Foundry is a local-first AI coding studio and model harness built for **Ollama**
 ## Prerequisites
 
 - **[Ollama](https://ollama.com/)** installed and running locally (`ollama serve`)
-- **Node.js (LTS)** (runs the `server.ts` backend and builds the frontend)
+- **Node.js (LTS)** (runs the `server/index.ts` backend and builds the frontend)
 
 Recommended local models:
 ```bash
@@ -28,7 +28,7 @@ ollama pull nomic-embed-text
 1. Make sure Ollama is running (`ollama serve`).
 2. Double-click **`start.bat`** inside the project folder.
 
-On first launch, `start.bat` automatically runs `npm install --legacy-peer-deps`, builds the production frontend into `dist\`, starts the Node.js backend (`server.ts`) in production mode on `http://127.0.0.1:3000`, and opens your browser. Subsequent launches skip the build and start immediately.
+On first launch, `start.bat` automatically runs `npm install --legacy-peer-deps`, builds the production frontend into `dist\`, starts the Node.js backend (`server/index.ts`) in production mode on `http://127.0.0.1:3000`, and opens your browser. Subsequent launches skip the build and start immediately.
 
 > **Rebuilding after pulling updates:** Delete the `dist\` folder (or run `npm run build` in Command Prompt) before running `start.bat` again.
 
@@ -143,7 +143,7 @@ Open the **Files** tab in the Studio pane to manage project files:
 
 ## Using Foundry from Another Device
 
-Foundry accepts connections only from this computer by default. To allow other devices on your network, set `HOST=0.0.0.0` before you start `server.ts`, then open the link it prints:
+Foundry accepts connections only from this computer by default. To allow other devices on your network, set `HOST=0.0.0.0` before you start `server/index.ts`, then open the link it prints:
 
 ```
 http://192.168.1.5:3000/?key=...
@@ -160,9 +160,14 @@ http://192.168.1.5:3000/?key=...
 
 ## Running Tests
 
-Frontend TypeScript tests (parser, tree/diff utils, surgical patching, agent tool runner, renderables, embeddings, context compaction, persistent memory):
+Run the full TypeScript test suite (server and frontend):
 ```bash
-npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts localSecurity.test.ts workspacePaths.test.ts
+npm test
+```
+
+Or run targeted test files (parser, tree/diff utils, surgical patching, agent tool runner, renderables, embeddings, context compaction, persistent memory, security, workspace paths):
+```bash
+npx --yes tsx --test src/utils/harnessParser.test.ts src/utils/workspaceTree.test.ts src/utils/surgicalPatch.test.ts src/utils/agentRunner.test.ts src/utils/renderableTypes.test.ts src/utils/embeddings.test.ts src/utils/contextCompaction.test.ts src/utils/memoryStore.test.ts server/lib/localSecurity.test.ts server/lib/workspacePaths.test.ts
 ```
 
 Archived legacy Python backend tests (kept in `archive/legacy-python-backend/` for reference):
@@ -176,5 +181,5 @@ PYTHONPATH=archive/legacy-python-backend python3 -m unittest -v backend_test
 
 - **Ollama shows "Unreachable"**: Ensure `ollama serve` is running on `127.0.0.1:11434`. Use **Server Proxy (`/api/ollama`)** transport (default) so you don't hit browser CORS blocks.
 - **`ERESOLVE` during `npm install`**: Included `.npmrc` sets `legacy-peer-deps=true`; if installing manually, pass `--legacy-peer-deps`.
-- **Blank page on Windows**: Always open the app via `http://127.0.0.1:3000` served by `server.ts` (never double-click `dist\index.html` directly as a `file://` URL).
-- **Local server bind**: `server.ts` listens on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. To open Foundry from other devices, see [Using Foundry from Another Device](#using-foundry-from-another-device).
+- **Blank page on Windows**: Always open the app via `http://127.0.0.1:3000` served by `server/index.ts` (never double-click `dist\index.html` directly as a `file://` URL).
+- **Local server bind**: `server/index.ts` listens on `127.0.0.1` by default. Workspace and model-management routes require a per-launch `X-Foundry-Token` header, which the server injects into the served page. To open Foundry from other devices, see [Using Foundry from Another Device](#using-foundry-from-another-device).
