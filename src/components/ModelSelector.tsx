@@ -8,6 +8,7 @@ import {
   getModelThinkingCapability,
   splitModelName,
 } from '../utils/modelSelector';
+import { getModelFamilyMeta } from '../utils/studioTheme';
 
 export interface LoadedModelEntry {
   status: 'loaded' | 'loading';
@@ -63,6 +64,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   );
 
   const selectedParts = useMemo(() => splitModelName(selectedModel), [selectedModel]);
+  const selectedFamily = useMemo(() => getModelFamilyMeta(selectedModel), [selectedModel]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,11 +172,19 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             : 'text-zinc-700 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
         }`}
       >
-        <span className="truncate min-w-0 text-left">
-          <span className="text-zinc-800 dark:text-zinc-200">{selectedParts.base || selectedModel}</span>
-          {selectedParts.tag && (
-            <span className="text-zinc-400 dark:text-zinc-500">:{selectedParts.tag}</span>
-          )}
+        <span className="inline-flex items-center gap-1.5 min-w-0 flex-1">
+          <span
+            aria-hidden="true"
+            className={`w-[18px] h-[18px] rounded-[5px] border text-[9px] font-semibold font-sans tracking-tight inline-flex items-center justify-center shrink-0 ${selectedFamily.badgeClass}`}
+          >
+            {selectedFamily.monogram}
+          </span>
+          <span className="truncate min-w-0 text-left">
+            <span className="text-zinc-800 dark:text-zinc-200">{selectedParts.base || selectedModel}</span>
+            {selectedParts.tag && (
+              <span className="text-zinc-400 dark:text-zinc-500">:{selectedParts.tag}</span>
+            )}
+          </span>
         </span>
         <ChevronDown
           className={`w-3 h-3 text-zinc-400 dark:text-zinc-500 shrink-0 transition-transform ${
@@ -191,7 +201,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           onKeyDown={handleListKeyDown}
           className={`absolute ${
             menuPlacement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
-          } left-0 w-[332px] sm:w-[368px] max-w-[min(92vw,380px)] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 overflow-hidden z-40`}
+          } left-0 w-[332px] sm:w-[368px] max-w-[min(92vw,380px)] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 overflow-hidden z-40`}
         >
           {/* Search & count header */}
           <div className="px-3 py-2 border-b border-zinc-200/75 dark:border-white/[0.07] flex items-center gap-2">
@@ -308,34 +318,44 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                       onClick={() => handleSelect(model.name)}
                       className="flex-1 min-w-0 text-left px-2.5 py-2 space-y-1 cursor-pointer focus:outline-none"
                     >
-                      {/* Top row: model name + capability glyphs + active check */}
+                      {/* Top row: family monogram + model name + capability glyphs + active check */}
                       <div className="flex items-center justify-between gap-2 min-w-0">
-                        <span className="truncate font-mono text-[12px] leading-tight min-w-0">
-                          {parts.prefix && (
-                            <span className="text-zinc-400 dark:text-zinc-500">
-                              {parts.prefix}/
-                            </span>
-                          )}
+                        <span className="inline-flex items-center gap-2 min-w-0">
                           <span
-                            className={`font-medium ${
-                              isSelected
-                                ? 'text-blue-700 dark:text-blue-300'
-                                : 'text-zinc-900 dark:text-zinc-100'
+                            aria-hidden="true"
+                            className={`w-5 h-5 rounded-md border text-[9.5px] font-semibold font-sans tracking-tight inline-flex items-center justify-center shrink-0 ${
+                              getModelFamilyMeta(model.name).badgeClass
                             }`}
                           >
-                            {parts.base}
+                            {getModelFamilyMeta(model.name).monogram}
                           </span>
-                          {parts.tag && (
+                          <span className="truncate font-mono text-[12px] leading-tight min-w-0">
+                            {parts.prefix && (
+                              <span className="text-zinc-400 dark:text-zinc-500">
+                                {parts.prefix}/
+                              </span>
+                            )}
                             <span
-                              className={
+                              className={`font-medium ${
                                 isSelected
-                                  ? 'text-blue-600/75 dark:text-blue-300/70'
-                                  : 'text-zinc-400 dark:text-zinc-500'
-                              }
+                                  ? 'text-blue-700 dark:text-blue-300'
+                                  : 'text-zinc-900 dark:text-zinc-100'
+                              }`}
                             >
-                              :{parts.tag}
+                              {parts.base}
                             </span>
-                          )}
+                            {parts.tag && (
+                              <span
+                                className={
+                                  isSelected
+                                    ? 'text-blue-600/75 dark:text-blue-300/70'
+                                    : 'text-zinc-400 dark:text-zinc-500'
+                                }
+                              >
+                                :{parts.tag}
+                              </span>
+                            )}
+                          </span>
                         </span>
 
                         <div className="flex items-center gap-1.5 shrink-0">

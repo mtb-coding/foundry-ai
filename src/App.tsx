@@ -87,6 +87,13 @@ import {
   type WorkspaceToolTier,
 } from './utils/modeSlashCommands';
 import { getEmptyStateContent } from './utils/emptyStateContent';
+import {
+  resolveStudioThemePreset,
+  STORAGE_THEME_PRESET_KEY,
+  type StudioThemePresetId,
+} from './utils/studioTheme';
+import { ThemePresetPopover } from './components/ThemePresetPopover';
+import { EmptyChatWelcome } from './components/EmptyChatWelcome';
 import { removeApprovalRule, upsertApprovalRule } from './utils/approvalRules';
 import {
   buildHarnessSystemPrompt,
@@ -590,6 +597,14 @@ export default function App() {
       return saved === 'light' ? 'light' : 'dark';
     } catch {
       return 'dark';
+    }
+  });
+
+  const [themePreset, setThemePreset] = useState<StudioThemePresetId>(() => {
+    try {
+      return resolveStudioThemePreset(localStorage.getItem(STORAGE_THEME_PRESET_KEY));
+    } catch {
+      return 'warm';
     }
   });
 
@@ -1208,7 +1223,7 @@ export default function App() {
     };
   }, []);
 
-  // Sync theme class on <html>
+  // Sync theme class & Studio Theme Preset attribute on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -1216,12 +1231,18 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    root.dataset.themePreset = themePreset;
     try {
       localStorage.setItem(STORAGE_THEME_KEY, theme);
+      localStorage.setItem(STORAGE_THEME_PRESET_KEY, themePreset);
     } catch {
       // ignore
     }
-  }, [theme]);
+    if (storageHydratedRef.current) {
+      void persistKv(PERSISTENCE_KEYS.theme, theme);
+      void persistKv(PERSISTENCE_KEYS.themePreset, themePreset);
+    }
+  }, [theme, themePreset]);
 
   // Global Ctrl+K / Cmd+K command palette + Cmd/Ctrl+Shift+F in-chat search shortcuts
   useEffect(() => {
@@ -1418,6 +1439,9 @@ export default function App() {
       if (hydrated.routines) setRoutines(hydrated.routines);
       if (hydrated.routineRuns) setRoutineRuns(hydrated.routineRuns);
       if (hydrated.theme) setTheme(hydrated.theme);
+      if (hydrated.themePreset) {
+        setThemePreset(resolveStudioThemePreset(hydrated.themePreset));
+      }
       storageHydratedRef.current = true;
     });
     return () => {
@@ -7755,7 +7779,7 @@ export default function App() {
   );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#FAFAFA] dark:bg-[#111113] text-zinc-900 dark:text-[#EDEDEF]">
+    <div className="h-screen w-screen overflow-hidden flex bg-[var(--surface-canvas)] text-[var(--ink-primary)] transition-colors duration-200">
       {/* Mobile backdrop when sidebar drawer is open */}
       {sidebarOpen && (
         <div
@@ -7767,7 +7791,7 @@ export default function App() {
 
       {/* Left Collapsible Sessions Sidebar */}
       {sidebarOpen && (
-        <aside className="fixed inset-y-0 left-0 z-40 lg:static w-[264px] shrink-0 border-r border-zinc-200/80 dark:border-white/[0.06] bg-[#F4F4F5] dark:bg-[#0B0B0D] flex flex-col">
+        <aside className="fixed inset-y-0 left-0 z-40 lg:static w-[264px] shrink-0 border-r border-zinc-200/80 dark:border-white/[0.06] bg-[var(--surface-sidebar)] flex flex-col transition-colors duration-200">
           <div className="h-14 px-3.5 flex items-center justify-between gap-2 shrink-0">
             <span className="text-[15px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0 pl-1">
               Foundry
@@ -8326,15 +8350,12 @@ export default function App() {
                 <HardDriveDownload className="w-3.5 h-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                aria-label="Toggle theme"
-                title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                className="p-1.5 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors shrink-0"
-              >
-                {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              </button>
+              <ThemePresetPopover
+                theme={theme}
+                preset={themePreset}
+                onChangeTheme={setTheme}
+                onChangePreset={setThemePreset}
+              />
             </div>
 
             <button
@@ -8381,7 +8402,7 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar (airy 3-zone header) */}
         <header
-          className={`relative z-30 h-14 shrink-0 px-4 sm:px-5 bg-[#FAFAFA]/85 dark:bg-[#111113]/85 backdrop-blur-md flex items-center justify-between gap-4 border-b transition-colors ${
+          className={`relative z-30 h-14 shrink-0 px-4 sm:px-5 bg-[var(--surface-canvas)]/85 backdrop-blur-md flex items-center justify-between gap-4 border-b transition-colors ${
             (layoutMode === 'chat' && activeView === 'chat' && activeSession.messages.length === 0) ||
             (activeView === 'voice' && activeSession.messages.length === 0)
               ? 'border-transparent'
@@ -9122,117 +9143,28 @@ export default function App() {
                 autoFollowRef.current = next.autoFollow;
                 setUserScrolledUp(next.showJumpButton);
               }}
-              className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
+              className={`flex-1 overflow-y-auto px-4 sm:px-8 py-6 ${
+                activeSession.messages.length === 0 ? 'studio-ambient-bg' : ''
+              }`}
             >
               {activeSession.messages.length === 0 ? (
-                (() => {
-                  const modeEmpty = getStarterCardsForMode({
-                    agentMode: settings.agentMode,
-                    planMode,
-                    deepResearchMode,
-                    workspaceToolsEnabled: activeSessionWorkspaceToolsEnabled,
-                  });
-                  const isEverydayEmpty =
-                    !deepResearchMode && !planMode && !activeSessionWorkspaceToolsEnabled;
-                  return (
-                    <div
-                      data-testid="empty-state-hero"
-                      className="min-h-full max-w-[740px] mx-auto flex flex-col justify-center space-y-7 py-8"
-                    >
-                      <div className="space-y-2.5 text-center sm:text-left">
-                        {activeSession.incognito ? (
-                          <>
-                            <div className="text-[13px] font-medium tracking-[-0.01em] text-violet-600 dark:text-violet-400">
-                              Incognito
-                            </div>
-                            <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
-                              Temporary Chat
-                            </h1>
-                            <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
-                              This session stays in memory only and is excluded from local history, backups, and saved Memory.
-                            </p>
-                          </>
-                        ) : (
-                          <>
-                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
-                              {activeSessionProject && (
-                                <div className="inline-flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                                  <span
-                                    className={`w-2.5 h-2.5 rounded-full ${
-                                      PROJECT_COLOR_DOT_CLASSES[activeSessionProject.color]
-                                    }`}
-                                  />
-                                  <span>{activeSessionProject.name}</span>
-                                  {Object.keys(activeSessionProject.files).length > 0 && (
-                                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums">
-                                      · {Object.keys(activeSessionProject.files).length} shared files
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                              <div
-                                data-testid="empty-state-mode-badge"
-                                className={`inline-flex items-center gap-1.5 text-[12px] font-medium tracking-[-0.01em] ${
-                                  deepResearchMode
-                                    ? 'text-cyan-600 dark:text-cyan-400'
-                                    : planMode
-                                    ? 'text-indigo-600 dark:text-indigo-400'
-                                    : isEverydayEmpty
-                                    ? 'text-zinc-500 dark:text-zinc-400'
-                                    : settings.agentMode
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-zinc-500 dark:text-zinc-400'
-                                }`}
-                              >
-                                {deepResearchMode ? (
-                                  <Compass className="w-3.5 h-3.5" />
-                                ) : planMode ? (
-                                  <ClipboardList className="w-3.5 h-3.5" />
-                                ) : isEverydayEmpty ? (
-                                  <Sparkles className="w-3.5 h-3.5" />
-                                ) : settings.agentMode ? (
-                                  <Bot className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Sparkles className="w-3.5 h-3.5" />
-                                )}
-                                <span>{modeEmpty.eyebrow}</span>
-                              </div>
-                            </div>
-                            <h1 className="text-3xl sm:text-[34px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 text-balance leading-tight">
-                              {modeEmpty.headline}
-                            </h1>
-                            <p className="text-sm sm:text-[15px] text-zinc-500 dark:text-zinc-400 leading-relaxed max-w-xl">
-                              {modeEmpty.description}
-                            </p>
-                          </>
-                        )}
-                      </div>
-
-                      <div
-                        className={`grid grid-cols-1 gap-3 ${
-                          modeEmpty.gridCols === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
-                        }`}
-                      >
-                        {modeEmpty.cards.map((card) => (
-                          <button
-                            key={card.title}
-                            type="button"
-                            data-testid="empty-starter-card"
-                            onClick={() => handleSubmit(card.prompt)}
-                            className="group text-left p-4 rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.025] hover:bg-zinc-50 dark:hover:bg-white/[0.055] hover:border-zinc-300 dark:hover:border-white/[0.15] transition-all space-y-1.5 cursor-pointer"
-                          >
-                            <div className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-zinc-950 dark:group-hover:text-white">
-                              {card.title}
-                            </div>
-                            <div className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                              {card.subtitle}
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()
+                <EmptyChatWelcome
+                  incognito={Boolean(activeSession.incognito)}
+                  activeProject={activeSessionProject}
+                  projectDotClass={
+                    activeSessionProject
+                      ? PROJECT_COLOR_DOT_CLASSES[activeSessionProject.color]
+                      : undefined
+                  }
+                  agentMode={settings.agentMode}
+                  planMode={planMode}
+                  deepResearchMode={deepResearchMode}
+                  workspaceToolsEnabled={activeSessionWorkspaceToolsEnabled}
+                  sessions={sessions}
+                  onSelectPrompt={(promptText) => handleSubmit(promptText)}
+                  onOpenArtifact={handleOpenArtifactFromLibrary}
+                  onOpenLibrary={() => setActiveView('artifacts')}
+                />
               ) : (
                 <div className="max-w-[780px] mx-auto space-y-8 pb-16">
                   {activeSession.compactedSummary && (
@@ -9344,10 +9276,10 @@ export default function App() {
               )}
             </div>
 
-            <div className="relative shrink-0 px-4 sm:px-8 pb-3.5 pt-1 bg-[#FAFAFA] dark:bg-[#111113]">
+            <div className="relative shrink-0 px-4 sm:px-8 pb-3.5 pt-1 bg-[var(--surface-canvas)] transition-colors duration-200">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-full h-10 bg-gradient-to-t from-[#FAFAFA] dark:from-[#111113] to-transparent"
+                className="pointer-events-none absolute inset-x-0 bottom-full h-10 bg-gradient-to-t from-[var(--surface-canvas)] to-transparent"
               />
               {userScrolledUp && activeSession.messages.length > 0 && (
                 <div className="pointer-events-none absolute right-4 sm:right-6 bottom-full mb-3 z-20">
@@ -9898,6 +9830,10 @@ export default function App() {
               setPythonPackages(py.available ? py.packages : []);
             }
           }}
+          theme={theme}
+          themePreset={themePreset}
+          onChangeTheme={setTheme}
+          onChangeThemePreset={setThemePreset}
         />
       </LazyPanel>
 

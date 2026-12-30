@@ -53,6 +53,8 @@ import type {
   UploadedAttachment,
 } from '../types/harness';
 import { formatCostUsd } from '../utils/costAndCaching';
+import { getModelFamilyMeta } from '../utils/studioTheme';
+import { ArtifactPreviewThumbnail } from './ArtifactPreviewThumbnail';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { stripStepTags } from '../utils/deepResearchTimeline';
 import { normalizeQuotedText } from '../utils/messageQuotes';
@@ -838,7 +840,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             </form>
           ) : (
             <>
-              <div className="rounded-[20px] rounded-tr-md px-4 py-3 bg-zinc-100 dark:bg-[#222227] border border-zinc-200/70 dark:border-white/[0.06] text-zinc-900 dark:text-zinc-100 text-[15px] leading-relaxed space-y-2">
+              <div className="rounded-[20px] rounded-tr-md px-4 py-3 bg-[var(--surface-subtle)] dark:bg-[var(--surface-elevated)] border border-zinc-200/80 dark:border-white/[0.07] text-zinc-900 dark:text-zinc-100 text-[15px] leading-relaxed space-y-2">
                 {message.quotes && message.quotes.length > 0 && (
                   <div className="space-y-1.5">
                     {message.quotes.map((q) => (
@@ -953,14 +955,29 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   return (
     <div
       id={`chat-msg-${message.id}`}
-      className={`space-y-3 group scroll-mt-6 transition-all duration-300 ${
+      className={`space-y-3 group scroll-mt-6 animate-msg-enter transition-all duration-300 ${
         highlighted ? 'rounded-2xl ring-2 ring-blue-500/60 bg-blue-500/5 p-2.5 -m-2.5' : ''
       }`}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400 dark:text-zinc-500">
-        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-          {message.model || 'Ollama Model'}
-        </span>
+        {(() => {
+          const familyMeta = getModelFamilyMeta(message.model);
+          return (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                data-testid="message-model-monogram"
+                title={familyMeta.family}
+                className={`w-5 h-5 rounded-md border text-[9.5px] font-semibold tracking-tight inline-flex items-center justify-center shrink-0 ${familyMeta.badgeClass}`}
+              >
+                {familyMeta.monogram}
+              </span>
+              <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                {message.model || 'Ollama Model'}
+              </span>
+            </span>
+          );
+        })()}
         {message.routingMeta &&
           (message.routingMeta.targetModel !== message.routingMeta.activeModel ||
             message.routingMeta.wasAmbiguous) && (
@@ -988,9 +1005,16 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
         {isStreaming && (
           <>
             <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1 text-blue-500 font-medium">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              Generating
+            <span
+              className="inline-flex items-center gap-1.5 font-medium"
+              style={{ color: 'var(--accent-hex)' }}
+            >
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full animate-studio-breathe shrink-0"
+                style={{ backgroundColor: 'var(--accent-hex)' }}
+              />
+              <span>Generating</span>
             </span>
           </>
         )}
@@ -1234,33 +1258,56 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             return (
               <div
                 key={`${art.id}-${i}`}
-                className={`rounded-2xl border overflow-hidden transition-all ${
+                className={`group/art rounded-2xl border overflow-hidden transition-all duration-150 ${
                   isActive
-                    ? 'border-zinc-300 dark:border-white/[0.18] bg-zinc-50 dark:bg-[#1B1B20]'
-                    : 'border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] hover:border-zinc-300 dark:hover:border-white/[0.15]'
+                    ? 'border-[var(--accent-border)] bg-[var(--surface-panel)]'
+                    : 'border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] hover:border-zinc-300 dark:hover:border-white/[0.16]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 p-3.5">
+                <div className="flex items-center justify-between gap-2.5 p-3">
                   <button
                     type="button"
                     onClick={() => onOpenArtifact(art)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
                   >
-                    <div
-                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
-                        isActive
-                          ? 'bg-white dark:bg-white/[0.1] border-zinc-200 dark:border-white/[0.14]'
-                          : 'bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/70 dark:border-white/[0.08]'
-                      }`}
-                    >
-                      {art.isStreaming ? (
-                        <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
-                      ) : art.type === 'latex' || art.type === 'document' || art.type === 'markdown' ? (
-                        <FileText className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
-                      ) : (
-                        <Layers className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
-                      )}
-                    </div>
+                    {!art.isStreaming && art.content ? (
+                      <div className="w-[76px] h-[50px] rounded-xl border border-zinc-200/80 dark:border-white/[0.08] overflow-hidden shrink-0">
+                        <ArtifactPreviewThumbnail
+                          compact
+                          item={{
+                            id: art.id,
+                            title: art.title,
+                            type: art.type,
+                            language: art.language,
+                            version: 1,
+                            versionCount: 1,
+                            updatedAt: message.createdAt || 0,
+                            lineCount,
+                            description: '',
+                            sessionId: '',
+                            sessionTitle: '',
+                            pinned: false,
+                            artifact: art,
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                          isActive
+                            ? 'bg-white dark:bg-white/[0.1] border-zinc-200 dark:border-white/[0.14]'
+                            : 'bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/70 dark:border-white/[0.08]'
+                        }`}
+                      >
+                        {art.isStreaming ? (
+                          <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
+                        ) : art.type === 'latex' || art.type === 'document' || art.type === 'markdown' ? (
+                          <FileText className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                        ) : (
+                          <Layers className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                        )}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                         {art.title}
@@ -1881,26 +1928,49 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                       onOpenArtifactById?.(card.id);
                     }
                   }}
-                  className={`w-full flex items-center justify-between gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  className={`group/art w-full flex items-center justify-between gap-3 p-2.5 pr-3.5 rounded-2xl border text-left transition-all duration-150 hover:-translate-y-0.5 cursor-pointer ${
                     isActive
-                      ? 'border-zinc-300 dark:border-white/[0.18] bg-zinc-50 dark:bg-[#1B1B20]'
-                      : 'border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] hover:border-zinc-300 dark:hover:border-white/[0.16]'
+                      ? 'border-[var(--accent-border)] bg-[var(--surface-panel)]'
+                      : 'border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] hover:border-zinc-300 dark:hover:border-white/[0.16]'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div
-                      className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
-                        isActive
-                          ? 'bg-white dark:bg-white/[0.1] border-zinc-200 dark:border-white/[0.14]'
-                          : 'bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/70 dark:border-white/[0.08]'
-                      }`}
-                    >
-                      {isDoc ? (
-                        <FileText className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
-                      ) : (
-                        <Layers className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
-                      )}
-                    </div>
+                    {card.resolvedArtifact ? (
+                      <div className="w-[82px] h-[54px] rounded-xl border border-zinc-200/80 dark:border-white/[0.08] overflow-hidden shrink-0">
+                        <ArtifactPreviewThumbnail
+                          compact
+                          item={{
+                            id: card.id,
+                            title: card.title,
+                            type: card.type,
+                            language: card.language || card.resolvedArtifact.language,
+                            version: card.version || 1,
+                            versionCount: 1,
+                            updatedAt: message.createdAt || 0,
+                            lineCount: card.lineCount || 0,
+                            description: '',
+                            sessionId: '',
+                            sessionTitle: '',
+                            pinned: false,
+                            artifact: card.resolvedArtifact,
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                          isActive
+                            ? 'bg-white dark:bg-white/[0.1] border-zinc-200 dark:border-white/[0.14]'
+                            : 'bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/70 dark:border-white/[0.08]'
+                        }`}
+                      >
+                        {isDoc ? (
+                          <FileText className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                        ) : (
+                          <Layers className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                        )}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                         {card.title}

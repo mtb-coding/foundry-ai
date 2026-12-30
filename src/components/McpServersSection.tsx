@@ -209,7 +209,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
       {adding && (
         <div
           data-testid="mcp-add-form"
-          className="p-3.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#101014] space-y-3"
+          className="p-3.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-card)] space-y-3"
         >
           <div className="flex items-center gap-1 p-0.5 rounded-lg bg-zinc-200/70 dark:bg-white/[0.06] w-fit">
             <button
@@ -220,7 +220,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
               }}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
                 transport === 'http'
-                  ? 'bg-white dark:bg-[#1E1E24] text-zinc-900 dark:text-zinc-100 shadow-sm'
+                  ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100 shadow-sm'
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
@@ -234,7 +234,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
               }}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
                 transport === 'stdio'
-                  ? 'bg-white dark:bg-[#1E1E24] text-zinc-900 dark:text-zinc-100 shadow-sm'
+                  ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100 shadow-sm'
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
@@ -256,7 +256,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
                   setFormError(null);
                 }}
                 placeholder="e.g. GitHub, Notion, Local Tools"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181C] text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
               />
             </div>
 
@@ -274,7 +274,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
                     setFormError(null);
                   }}
                   placeholder="http://127.0.0.1:8081/mcp"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181C] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
                 />
               </div>
             ) : (
@@ -291,7 +291,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
                     setFormError(null);
                   }}
                   placeholder="npx, node, python3, uvx"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181C] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
                 />
               </div>
             )}
@@ -308,7 +308,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
                 value={authHeader}
                 onChange={(e) => setAuthHeader(e.target.value)}
                 placeholder="Bearer your-token (optional)"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181C] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
               />
             </div>
           ) : (
@@ -322,7 +322,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
                 value={argsText}
                 onChange={(e) => setArgsText(e.target.value)}
                 placeholder="-y @modelcontextprotocol/server-filesystem /path/to/dir"
-                className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181C] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
               />
             </div>
           )}
@@ -381,7 +381,7 @@ export const McpServersSection: React.FC<McpServersSectionProps> = ({
               <div
                 key={srv.id}
                 data-testid="mcp-server-row"
-                className="p-3 bg-white dark:bg-[#141418] space-y-2"
+                className="p-3 bg-[var(--surface-card)] space-y-2"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">

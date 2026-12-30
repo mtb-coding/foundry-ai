@@ -39,6 +39,7 @@ export interface HydratedPersistenceState {
   profiles?: ModelProfile[];
   activeSessionId?: string;
   theme?: 'dark' | 'light';
+  themePreset?: string;
 }
 
 const IDB_NAME = 'foundry-studio-db';
@@ -175,6 +176,7 @@ export const PERSISTENCE_KEYS = {
   skills: 'foundry.skills.v1',
   profiles: 'foundry.customProfiles.v1',
   theme: 'foundry_theme_v1',
+  themePreset: 'foundry_theme_preset_v1',
   activeModel: 'foundry-active-model',
 } as const;
 
@@ -277,6 +279,10 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
           theme:
             kv[PERSISTENCE_KEYS.theme] === 'light' || kv[PERSISTENCE_KEYS.theme] === 'dark'
               ? (kv[PERSISTENCE_KEYS.theme] as 'light' | 'dark')
+              : undefined,
+          themePreset:
+            typeof kv[PERSISTENCE_KEYS.themePreset] === 'string'
+              ? (kv[PERSISTENCE_KEYS.themePreset] as string)
               : undefined,
         };
       }

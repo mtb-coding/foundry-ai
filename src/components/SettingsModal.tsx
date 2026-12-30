@@ -13,6 +13,8 @@ import {
   GitFork,
   KeyRound,
   Mic,
+  Moon,
+  Palette,
   Pencil,
   Play,
   Plus,
@@ -22,6 +24,7 @@ import {
   Server,
   Shield,
   Square,
+  Sun,
   Trash2,
   Volume2,
   X,
@@ -126,6 +129,10 @@ import {
 } from '../utils/voiceActivity';
 import { getBrowserSpeechVoices } from '../utils/speechSynthesis';
 import { ImageGenSettingsSection } from './ImageGenSettingsSection';
+import {
+  STUDIO_THEME_PRESETS,
+  type StudioThemePresetId,
+} from '../utils/studioTheme';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
 interface SettingsModalProps {
@@ -160,6 +167,10 @@ interface SettingsModalProps {
   pythonPackages?: string[];
   onPythonStatusUpdated?: (status: PythonRuntimeStatus) => void;
   initialSection?: string;
+  theme?: 'dark' | 'light';
+  themePreset?: StudioThemePresetId;
+  onChangeTheme?: (theme: 'dark' | 'light') => void;
+  onChangeThemePreset?: (preset: StudioThemePresetId) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -189,6 +200,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   pythonPackages,
   onPythonStatusUpdated,
   initialSection,
+  theme = 'dark',
+  themePreset = 'warm',
+  onChangeTheme,
+  onChangeThemePreset,
 }) => {
   const [pullName, setPullName] = useState('');
   const [pulling, setPulling] = useState(false);
@@ -808,9 +823,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const cardClass =
-    'p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]';
+    'p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]';
   const inputClass =
-    'w-full px-3 py-2 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
+    'w-full px-3 py-2 text-xs bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
 
   return (
     <div
@@ -824,7 +839,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Ollama & Harness Settings"
-        className="w-full max-w-4xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-elevated)] shadow-2xl overflow-hidden"
+        className="w-full max-w-4xl max-h-[86vh] flex flex-col rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-[var(--surface-canvas)] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -872,7 +887,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <nav
           aria-label="Settings sections (mobile)"
           data-testid="settings-mobile-nav"
-          className="flex sm:hidden items-center gap-1 overflow-x-auto px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] shrink-0"
+          className="flex sm:hidden items-center gap-1 overflow-x-auto px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-sidebar)] shrink-0"
         >
           {visibleNavSections.map((sec) => {
             const active = activeNavSection === sec.id;
@@ -897,7 +912,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <nav
             aria-label="Settings sections"
             data-testid="settings-section-nav"
-            className="hidden sm:flex flex-col w-48 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#121216] p-3 space-y-4 overflow-y-auto"
+            className="hidden sm:flex flex-col w-48 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-sidebar)] p-3 space-y-4 overflow-y-auto"
           >
             {filteredSettings.everyday.length > 0 && (
               <div className="space-y-0.5">
@@ -913,7 +928,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => scrollToSettingsSection(sec.id)}
                       className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                         active
-                          ? 'bg-white dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                          ? 'bg-[var(--surface-panel)] text-zinc-950 dark:text-zinc-50 border border-zinc-200/70 dark:border-white/[0.08] shadow-2xs dark:shadow-none'
                           : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
                       }`}
                     >
@@ -938,7 +953,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => scrollToSettingsSection(sec.id)}
                       className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap truncate cursor-pointer ${
                         active
-                          ? 'bg-white dark:bg-white/[0.08] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                          ? 'bg-[var(--surface-panel)] text-zinc-950 dark:text-zinc-50 border border-zinc-200/70 dark:border-white/[0.08] shadow-2xs dark:shadow-none'
                           : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
                       }`}
                     >
@@ -1012,14 +1027,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Connect to local Ollama, local OpenAI-compatible servers (LM Studio, llama.cpp, vLLM, MLX), or Demo Mode{cloudEnabled ? ', or server-authenticated Cloud APIs' : ''}.
                 </p>
               </div>
-              <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
+              <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
                 <button
                   type="button"
                   data-testid="provider-ollama-btn"
                   onClick={() => onChange({ ...settings, demoMode: false, provider: 'ollama' })}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     !settings.demoMode && (settings.provider || 'ollama') === 'ollama'
-                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -1039,7 +1054,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                       !settings.demoMode && settings.provider === 'cloud'
-                        ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                        ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
                   >
@@ -1062,7 +1077,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     !settings.demoMode && settings.provider === 'openai'
-                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -1074,7 +1089,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => update('demoMode', true)}
                   className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
                     settings.demoMode
-                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -1085,7 +1100,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Cloud Providers Opt-In Toggle (Off by default) */}
             <div
-              className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]"
+              className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]"
               data-testid="cloud-opt-in-row"
             >
               <div className="min-w-0">
@@ -1181,7 +1196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left border transition-colors ${
                               active
                                 ? 'border-blue-500/45 bg-blue-500/10 text-zinc-950 dark:text-white'
-                                : 'border-zinc-200/90 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-white/[0.18]'
+                                : 'border-zinc-200/90 dark:border-white/[0.08] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-white/[0.18]'
                             }`}
                           >
                             <div className="min-w-0">
@@ -1205,7 +1220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {/* Server-side API key guidance (keys never enter browser UI) */}
-                  <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] text-xs">
+                  <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl bg-[var(--surface-panel)] border border-zinc-200/80 dark:border-white/[0.07] text-xs">
                     <KeyRound
                       className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
                         isConfigured ? 'text-emerald-500' : 'text-amber-500'
@@ -1337,7 +1352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         refreshCloudProviders();
                         onTestConnection();
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-panel)] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`}
@@ -1374,7 +1389,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
                             active
                               ? 'border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
-                              : 'border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-white/[0.18]'
+                              : 'border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-panel)] text-zinc-600 dark:text-zinc-300 hover:border-zinc-300 dark:hover:border-white/[0.18]'
                           }`}
                         >
                           {preset.label}
@@ -1420,7 +1435,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] rounded-xl px-3 py-2">
+                <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 bg-[var(--surface-panel)] border border-zinc-200/80 dark:border-white/[0.07] rounded-xl px-3 py-2">
                   Local servers usually need no key. If yours requires bearer auth, set{' '}
                   <code className="font-mono text-zinc-700 dark:text-zinc-200">
                     OPENAI_COMPAT_API_KEY
@@ -1447,7 +1462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onTestConnection}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-panel)] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`} />
                     Test &amp; Refresh Models
@@ -1527,7 +1542,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onTestConnection();
                       refreshRunning();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-panel)] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${connectionStatus.checking ? 'animate-spin' : ''}`} />
                     Test &amp; Refresh Models
@@ -1535,7 +1550,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {!connectionStatus.ok && (
-                  <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] rounded-xl p-3 space-y-1">
+                  <div className="text-[11.5px] text-zinc-500 dark:text-zinc-400 bg-[var(--surface-panel)] border border-zinc-200/80 dark:border-white/[0.07] rounded-xl p-3 space-y-1">
                     <div>
                       Run Ollama locally with CORS enabled when connecting directly from a browser:
                     </div>
@@ -1570,7 +1585,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {runningModels.map((rm) => (
                         <div
                           key={rm.name}
-                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#16161A] text-xs"
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-panel)] text-xs"
                         >
                           <div className="min-w-0">
                             <div className="font-mono font-medium text-zinc-900 dark:text-zinc-100 truncate">
@@ -1604,7 +1619,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {models.map((m) => (
                         <div
                           key={m.name}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] text-xs"
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[var(--surface-panel)] border border-zinc-200/80 dark:border-white/[0.07] text-xs"
                         >
                           <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
                             {m.name} · {m.parameterSize} · {formatBytes(m.sizeBytes)}
@@ -1659,7 +1674,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={pullName}
                       onChange={(e) => setPullName(e.target.value)}
                       placeholder="e.g. qwen2.5-coder:7b or deepseek-r1:8b"
-                      className="flex-1 px-3 py-1.5 text-xs font-mono bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24]"
+                      className="flex-1 px-3 py-1.5 text-xs font-mono bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24]"
                     />
                     <button
                       type="submit"
@@ -1680,10 +1695,2267 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </section>
 
+          {/* Local Voice & Voice Chat */}
+          <section
+            id="settings-sec-voice"
+            data-testid="settings-voice-section"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-voice') ? '' : 'hidden'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Local Voice &amp; Voice Chat
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Read model replies aloud with Ollama voice models (lfm3-audio, Phonon) or local OpenAI-compatible servers (Kokoro, Speaches, Orpheus, Piper, MLX-Audio).
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-voice-preview-btn"
+                onClick={handleToggleVoicePreview}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 ${
+                  previewSpeaking
+                    ? 'border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
+                    : 'border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                {previewSpeaking ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" />
+                    Stop Preview
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 fill-current" />
+                    Preview Voice
+                  </>
+                )}
+              </button>
+            </div>
+
+            {previewNotice && (
+              <p
+                data-testid="settings-voice-preview-notice"
+                role="status"
+                aria-live="polite"
+                className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03]"
+              >
+                {previewNotice}
+              </p>
+            )}
+
+            {/* Speech Output (TTS) */}
+            <div className={`${cardClass} space-y-3`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Volume2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                  Speech Output (Text-to-Speech)
+                </div>
+                <SettingsSelect
+                  ariaLabel="Speech output engine"
+                  testId="settings-voice-tts-provider"
+                  compact
+                  value={voiceConfig.ttsProvider}
+                  onChange={(val) => {
+                    setTtsHealth(null);
+                    setPreviewNotice(null);
+                    updateVoice({ ttsProvider: val as VoiceTtsProvider });
+                  }}
+                  className="w-56 shrink-0"
+                  options={[
+                    {
+                      value: 'local',
+                      label: 'Local Voice Server',
+                      description: 'OpenAI-compatible /v1/audio/speech',
+                    },
+                    {
+                      value: 'browser',
+                      label: 'Browser Speech (Built-in)',
+                      description: 'Uses system Web Speech voices',
+                    },
+                  ]}
+                />
+              </div>
+
+              {voiceConfig.ttsProvider === 'local' ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        Voice Server Preset
+                      </label>
+                      <SettingsSelect
+                        ariaLabel="Local TTS server preset"
+                        testId="settings-voice-tts-preset"
+                        compact
+                        value={voiceConfig.ttsPreset}
+                        onChange={(val) => {
+                          const presetKey = val as LocalTtsPreset;
+                          const preset = LOCAL_TTS_PRESETS[presetKey];
+                          setTtsHealth(null);
+                          setPreviewNotice(null);
+                          updateVoice({
+                            ttsPreset: presetKey,
+                            ttsEndpoint:
+                              presetKey === 'ollama'
+                                ? deriveOllamaVoiceEndpoint(settings.endpoint)
+                                : preset.defaultEndpoint,
+                            ttsModel: preset.defaultModel,
+                            ttsVoice: preset.defaultVoice,
+                          });
+                        }}
+                        options={(Object.keys(LOCAL_TTS_PRESETS) as LocalTtsPreset[]).map((key) => ({
+                          value: key,
+                          label: LOCAL_TTS_PRESETS[key].label,
+                          description: LOCAL_TTS_PRESETS[key].description,
+                        }))}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        Server Endpoint
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          aria-label="Local TTS endpoint URL"
+                          data-testid="settings-voice-tts-endpoint"
+                          value={voiceConfig.ttsEndpoint}
+                          onChange={(e) => {
+                            setTtsHealth(null);
+                            updateVoice({ ttsEndpoint: e.target.value });
+                          }}
+                          placeholder="http://127.0.0.1:8880/v1"
+                          className={`${inputClass} font-mono`}
+                        />
+                        <button
+                          type="button"
+                          data-testid="settings-voice-check-tts-btn"
+                          disabled={checkingTtsHealth}
+                          onClick={handleCheckTtsServer}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingTtsHealth ? 'animate-spin' : ''}`} />
+                          Check
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {ttsHealth && (
+                    <div
+                      data-testid="settings-voice-tts-health"
+                      role="status"
+                      aria-live="polite"
+                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                        ttsHealth.ok && ttsHealth.hasVoiceModels !== false
+                          ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {ttsHealth.ok
+                        ? ttsHealth.warning ||
+                          `Connected · ${ttsHealth.voices.length} voice${ttsHealth.voices.length === 1 ? '' : 's'}, ${ttsHealth.models.length} model${ttsHealth.models.length === 1 ? '' : 's'} discovered`
+                        : ttsHealth.error || 'Voice server unreachable'}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        Voice
+                      </label>
+                      <SettingsSelect
+                        ariaLabel="Local TTS voice"
+                        testId="settings-voice-tts-voice"
+                        mono
+                        compact
+                        searchable
+                        allowCustom
+                        searchPlaceholder="Filter or enter voice ID…"
+                        customLabelPrefix="Use voice"
+                        value={voiceConfig.ttsVoice}
+                        onChange={(val) => updateVoice({ ttsVoice: val })}
+                        options={(() => {
+                          const presetVoices =
+                            LOCAL_TTS_PRESETS[voiceConfig.ttsPreset]?.suggestedVoices || [];
+                          const seen = new Set<string>();
+                          const merged: SettingsSelectOption[] = [];
+                          for (const v of ttsHealth?.voices || []) {
+                            if (seen.has(v)) continue;
+                            seen.add(v);
+                            merged.push({ value: v, label: v, group: 'Server Voices' });
+                          }
+                          for (const pv of presetVoices) {
+                            if (seen.has(pv.value)) continue;
+                            seen.add(pv.value);
+                            merged.push({
+                              value: pv.value,
+                              label: pv.label,
+                              meta: pv.value,
+                              description: pv.description,
+                              group: 'Preset Voices',
+                            });
+                          }
+                          if (voiceConfig.ttsVoice && !seen.has(voiceConfig.ttsVoice)) {
+                            merged.unshift({
+                              value: voiceConfig.ttsVoice,
+                              label: voiceConfig.ttsVoice,
+                              group: 'Current',
+                            });
+                          }
+                          return merged;
+                        })()}
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                          Model ID
+                        </label>
+                        {voiceConfig.ttsPreset === 'ollama' &&
+                          !settings.demoMode &&
+                          connectionStatus.ok &&
+                          !models.some((m) => isLikelyOllamaVoiceModel(m.name)) && (
+                            <button
+                              type="button"
+                              disabled={pulling}
+                              onClick={() => void runPullModel('lfm3-audio')}
+                              className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline underline-offset-2 disabled:opacity-50"
+                            >
+                              {pulling ? 'Pulling…' : 'Pull lfm3-audio'}
+                            </button>
+                          )}
+                      </div>
+                      <SettingsSelect
+                        ariaLabel="Local TTS model"
+                        testId="settings-voice-tts-model"
+                        mono
+                        compact
+                        searchable
+                        allowCustom
+                        searchPlaceholder="Filter or enter model ID (e.g. lfm3-audio)…"
+                        customLabelPrefix="Use model"
+                        value={voiceConfig.ttsModel}
+                        onChange={(val) => updateVoice({ ttsModel: val })}
+                        options={(() => {
+                          const seen = new Set<string>();
+                          const merged: SettingsSelectOption[] = [];
+                          if (voiceConfig.ttsPreset === 'ollama') {
+                            for (const m of models) {
+                              if (!isLikelyOllamaVoiceModel(m.name) || seen.has(m.name)) continue;
+                              seen.add(m.name);
+                              merged.push({
+                                value: m.name,
+                                label: m.name,
+                                group: 'Installed Ollama Voice Models',
+                              });
+                            }
+                            for (const rec of RECOMMENDED_OLLAMA_VOICE_MODELS) {
+                              if (seen.has(rec)) continue;
+                              seen.add(rec);
+                              merged.push({
+                                value: rec,
+                                label: rec,
+                                description:
+                                  rec === 'lfm3-audio'
+                                    ? 'Liquid AI multimodal audio/voice model in Ollama'
+                                    : rec === 'phonon'
+                                    ? 'Ollama native fast neural TTS model'
+                                    : 'Liquid AI LFM2.5-Audio model in Ollama',
+                                group: 'Recommended Ollama Voice Models',
+                              });
+                            }
+                          }
+                          for (const m of ttsHealth?.models || []) {
+                            if (seen.has(m)) continue;
+                            seen.add(m);
+                            merged.push({ value: m, label: m, group: 'Server Models' });
+                          }
+                          const presetDefault =
+                            LOCAL_TTS_PRESETS[voiceConfig.ttsPreset]?.defaultModel;
+                          if (presetDefault && !seen.has(presetDefault)) {
+                            seen.add(presetDefault);
+                            merged.push({
+                              value: presetDefault,
+                              label: presetDefault,
+                              group: 'Preset Default',
+                            });
+                          }
+                          if (voiceConfig.ttsModel && !seen.has(voiceConfig.ttsModel)) {
+                            merged.unshift({
+                              value: voiceConfig.ttsModel,
+                              label: voiceConfig.ttsModel,
+                              group: 'Current',
+                            });
+                          }
+                          return merged;
+                        })()}
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between cursor-pointer pt-1">
+                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Fall back to Browser Speech if the local voice server is offline
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-voice-fallback-toggle"
+                      checked={voiceConfig.fallbackToBrowserTts}
+                      onChange={(e) => updateVoice({ fallbackToBrowserTts: e.target.checked })}
+                      className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                    Browser Voice
+                  </label>
+                  <SettingsSelect
+                    ariaLabel="Browser speech voice"
+                    testId="settings-voice-browser-voice"
+                    compact
+                    searchable
+                    searchPlaceholder="Filter system voices…"
+                    value={voiceConfig.browserVoiceName ?? ''}
+                    onChange={(val) => updateVoice({ browserVoiceName: val })}
+                    options={[
+                      { value: '', label: 'System Default Voice' },
+                      ...browserVoices.map((v) => ({
+                        value: v.name,
+                        label: v.name,
+                        meta: v.lang,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
+
+              {/* Speaking Speed */}
+              <div className="pt-1">
+                <div className="flex items-center justify-between text-xs mb-1">
+                  <label htmlFor="voice-tts-speed" className="text-zinc-600 dark:text-zinc-300">
+                    Speaking Speed
+                  </label>
+                  <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                    {voiceConfig.ttsSpeed.toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  id="voice-tts-speed"
+                  data-testid="settings-voice-speed"
+                  type="range"
+                  min="0.75"
+                  max="1.5"
+                  step="0.05"
+                  value={voiceConfig.ttsSpeed}
+                  onChange={(e) => updateVoice({ ttsSpeed: parseFloat(e.target.value) })}
+                  className="w-full accent-zinc-900 dark:accent-zinc-100"
+                />
+              </div>
+            </div>
+
+            {/* Speech Input (STT) & Voice Chat Behavior */}
+            <div className={`${cardClass} space-y-3`}>
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Mic className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                  Voice Chat Input (Speech-to-Text)
+                </div>
+                <SettingsSelect
+                  ariaLabel="Speech input engine"
+                  testId="settings-voice-stt-provider"
+                  compact
+                  value={voiceConfig.sttProvider}
+                  onChange={(val) => {
+                    setSttHealth(null);
+                    updateVoice({ sttProvider: val as VoiceSttProvider });
+                  }}
+                  className="w-56 shrink-0"
+                  options={[
+                    {
+                      value: 'browser',
+                      label: 'Browser Web Speech',
+                      description: 'Instant built-in mic recognition',
+                    },
+                    {
+                      value: 'local',
+                      label: 'Local Whisper / STT Server',
+                      description: 'OpenAI-compatible /v1/audio/transcriptions',
+                    },
+                  ]}
+                />
+              </div>
+
+              {voiceConfig.sttProvider === 'local' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        STT Server Preset
+                      </label>
+                      <SettingsSelect
+                        ariaLabel="Local STT server preset"
+                        testId="settings-voice-stt-preset"
+                        compact
+                        value={voiceConfig.sttPreset}
+                        onChange={(val) => {
+                          const presetKey = val as LocalSttPreset;
+                          const preset = LOCAL_STT_PRESETS[presetKey];
+                          setSttHealth(null);
+                          updateVoice({
+                            sttPreset: presetKey,
+                            sttEndpoint:
+                              presetKey === 'ollama'
+                                ? deriveOllamaVoiceEndpoint(settings.endpoint)
+                                : preset.defaultEndpoint,
+                            sttModel: preset.defaultModel,
+                          });
+                        }}
+                        options={(Object.keys(LOCAL_STT_PRESETS) as LocalSttPreset[]).map((key) => ({
+                          value: key,
+                          label: LOCAL_STT_PRESETS[key].label,
+                          description: LOCAL_STT_PRESETS[key].description,
+                        }))}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                        STT Endpoint
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          aria-label="Local STT endpoint URL"
+                          data-testid="settings-voice-stt-endpoint"
+                          value={voiceConfig.sttEndpoint}
+                          onChange={(e) => {
+                            setSttHealth(null);
+                            updateVoice({ sttEndpoint: e.target.value });
+                          }}
+                          placeholder="http://127.0.0.1:8000/v1"
+                          className={`${inputClass} font-mono`}
+                        />
+                        <button
+                          type="button"
+                          data-testid="settings-voice-check-stt-btn"
+                          disabled={checkingSttHealth}
+                          onClick={handleCheckSttServer}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingSttHealth ? 'animate-spin' : ''}`} />
+                          Check
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {sttHealth && (
+                    <div
+                      data-testid="settings-voice-stt-health"
+                      role="status"
+                      aria-live="polite"
+                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                        sttHealth.ok && sttHealth.hasVoiceModels !== false
+                          ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {sttHealth.ok
+                        ? sttHealth.warning ||
+                          `Connected · ${sttHealth.models.length} model${sttHealth.models.length === 1 ? '' : 's'} discovered`
+                        : sttHealth.error || 'STT server unreachable'}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                      Whisper / STT Model
+                    </label>
+                    <SettingsSelect
+                      ariaLabel="Local STT model"
+                      testId="settings-voice-stt-model"
+                      mono
+                      compact
+                      searchable
+                      allowCustom
+                      searchPlaceholder="Filter or enter STT model ID (e.g. Systran/faster-whisper-small)…"
+                      customLabelPrefix="Use model"
+                      value={voiceConfig.sttModel}
+                      onChange={(val) => updateVoice({ sttModel: val })}
+                      options={(() => {
+                        const seen = new Set<string>();
+                        const merged: SettingsSelectOption[] = [];
+                        if (voiceConfig.sttPreset === 'ollama') {
+                          for (const m of models) {
+                            if (!isLikelyOllamaVoiceModel(m.name) || seen.has(m.name)) continue;
+                            seen.add(m.name);
+                            merged.push({
+                              value: m.name,
+                              label: m.name,
+                              group: 'Installed Ollama Audio Models',
+                            });
+                          }
+                        }
+                        for (const m of sttHealth?.models || []) {
+                          if (seen.has(m)) continue;
+                          seen.add(m);
+                          merged.push({ value: m, label: m, group: 'Server Models' });
+                        }
+                        const presetDefault =
+                          LOCAL_STT_PRESETS[voiceConfig.sttPreset]?.defaultModel;
+                        if (presetDefault && !seen.has(presetDefault)) {
+                          seen.add(presetDefault);
+                          merged.push({
+                            value: presetDefault,
+                            label: presetDefault,
+                            group: 'Preset Default',
+                          });
+                        }
+                        if (voiceConfig.sttModel && !seen.has(voiceConfig.sttModel)) {
+                          merged.unshift({
+                            value: voiceConfig.sttModel,
+                            label: voiceConfig.sttModel,
+                            group: 'Current',
+                          });
+                        }
+                        return merged;
+                      })()}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* STT Language & Capture Mode (shared by Browser Web Speech & Local Whisper) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                    Speech Input Language
+                  </label>
+                  <SettingsSelect
+                    ariaLabel="Speech input language"
+                    testId="settings-voice-stt-language"
+                    compact
+                    searchable
+                    allowCustom
+                    searchPlaceholder="Filter or enter ISO language code (e.g. en, es, ja, pt-BR)…"
+                    customLabelPrefix="Use language"
+                    value={voiceConfig.sttLanguage}
+                    onChange={(val) => updateVoice({ sttLanguage: normalizeSttLanguage(val) })}
+                    options={(() => {
+                      const base: SettingsSelectOption[] = STT_LANGUAGE_OPTIONS.map((opt) => ({
+                        value: opt.value,
+                        label: opt.label,
+                        description:
+                          opt.value === 'auto'
+                            ? 'Uses browser locale or Whisper auto-detection'
+                            : `Browser ${opt.browserLocale} · Whisper "${opt.value}"`,
+                      }));
+                      if (
+                        voiceConfig.sttLanguage &&
+                        !base.some((o) => o.value === voiceConfig.sttLanguage)
+                      ) {
+                        base.unshift({
+                          value: voiceConfig.sttLanguage,
+                          label: `Custom (${voiceConfig.sttLanguage})`,
+                        });
+                      }
+                      return base;
+                    })()}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                    Voice Chat Capture Mode
+                  </label>
+                  <SettingsSelect
+                    ariaLabel="Voice chat capture mode"
+                    testId="settings-voice-input-mode"
+                    compact
+                    value={voiceConfig.voiceChatInputMode}
+                    onChange={(val) =>
+                      updateVoice({ voiceChatInputMode: val === 'ptt' ? 'ptt' : 'vad' })
+                    }
+                    options={[
+                      {
+                        value: 'vad',
+                        label: 'Hands-free (VAD)',
+                        description: 'Open mic with automatic pause detection',
+                      },
+                      {
+                        value: 'ptt',
+                        label: 'Push-to-Talk (Hold Space)',
+                        description: 'Hold Space or mic button to speak; ideal for noisy rooms',
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              {/* Audio Input & Output Devices */}
+              <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    Audio Devices
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-voice-refresh-devices-btn"
+                    disabled={loadingAudioDevices}
+                    onClick={() => void refreshAudioDevices()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${loadingAudioDevices ? 'animate-spin' : ''}`}
+                    />
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                      Input Microphone
+                    </label>
+                    <SettingsSelect
+                      ariaLabel="Input microphone device"
+                      testId="settings-voice-input-device"
+                      compact
+                      value={voiceConfig.inputDeviceId || ''}
+                      onChange={(val) => {
+                        updateVoice({ inputDeviceId: val });
+                        if (micCalibrating) {
+                          stopMicCalibration();
+                        }
+                      }}
+                      options={(() => {
+                        const opts: SettingsSelectOption[] = [
+                          {
+                            value: '',
+                            label: 'System default microphone',
+                            description: 'Follow OS audio input device',
+                          },
+                          ...audioInputDevices.map((dev, idx) => ({
+                            value: dev.deviceId,
+                            label: dev.label || `Microphone ${idx + 1}`,
+                          })),
+                        ];
+                        if (
+                          voiceConfig.inputDeviceId &&
+                          !opts.some((o) => o.value === voiceConfig.inputDeviceId)
+                        ) {
+                          opts.push({
+                            value: voiceConfig.inputDeviceId,
+                            label: 'Saved microphone (disconnected)',
+                          });
+                        }
+                        return opts;
+                      })()}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
+                      Speaker Output
+                    </label>
+                    <SettingsSelect
+                      ariaLabel="Speaker output device"
+                      testId="settings-voice-output-device"
+                      compact
+                      disabled={!audioOutputSupported}
+                      value={voiceConfig.outputDeviceId || ''}
+                      onChange={(val) => updateVoice({ outputDeviceId: val })}
+                      options={(() => {
+                        const opts: SettingsSelectOption[] = [
+                          {
+                            value: '',
+                            label: audioOutputSupported
+                              ? 'System default speaker'
+                              : 'System default (browser controlled)',
+                            description: audioOutputSupported
+                              ? 'Follow OS output device (applies to local TTS audio)'
+                              : 'This browser does not expose setSinkId output switching',
+                          },
+                          ...audioOutputDevices.map((dev, idx) => ({
+                            value: dev.deviceId,
+                            label: dev.label || `Speaker ${idx + 1}`,
+                          })),
+                        ];
+                        if (
+                          voiceConfig.outputDeviceId &&
+                          !opts.some((o) => o.value === voiceConfig.outputDeviceId)
+                        ) {
+                          opts.push({
+                            value: voiceConfig.outputDeviceId,
+                            label: 'Saved speaker (disconnected)',
+                          });
+                        }
+                        return opts;
+                      })()}
+                    />
+                  </div>
+                </div>
+
+                {audioDeviceNotice && (
+                  <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                    {audioDeviceNotice}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Real-time barge-in (interrupt speech when you talk)
+                    </div>
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                      Uses echo-cancelled mic monitoring to immediately cut TTS when you speak.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-bargein-toggle"
+                    checked={voiceConfig.voiceChatBargeIn}
+                    onChange={(e) => updateVoice({ voiceChatBargeIn: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                      VAD auto-send on natural pause
+                    </div>
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                      Automatically detects when you stop speaking and sends your turn
+                      {voiceConfig.voiceChatInputMode === 'ptt'
+                        ? ' (paused while Push-to-Talk is active).'
+                        : '.'}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-vad-toggle"
+                    checked={voiceConfig.voiceChatVadAutoSend}
+                    onChange={(e) => updateVoice({ voiceChatVadAutoSend: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                {(voiceConfig.voiceChatVadAutoSend || voiceConfig.voiceChatBargeIn) && (() => {
+                  const thresholds = sensitivityToVadThreshold(voiceConfig.voiceChatVadSensitivity);
+                  const speechMarkerPct = Math.min(98, Math.max(2, (thresholds.speechThreshold / 0.16) * 100));
+                  const bargeInMarkerPct = Math.min(98, Math.max(4, (thresholds.bargeInThreshold / 0.16) * 100));
+                  return (
+                    <div className="space-y-3 pl-2.5 border-l-2 border-zinc-200/80 dark:border-white/[0.08]">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {voiceConfig.voiceChatVadAutoSend && (
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] mb-1">
+                              <label
+                                htmlFor="settings-voice-vad-silence"
+                                className="text-zinc-600 dark:text-zinc-300"
+                              >
+                                Silence pause before send
+                              </label>
+                              <span className="font-mono text-zinc-500 tabular-nums">
+                                {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
+                              </span>
+                            </div>
+                            <input
+                              id="settings-voice-vad-silence"
+                              data-testid="settings-voice-vad-silence"
+                              type="range"
+                              min={600}
+                              max={3000}
+                              step={50}
+                              value={voiceConfig.voiceChatVadSilenceMs}
+                              onChange={(e) =>
+                                updateVoice({ voiceChatVadSilenceMs: Number(e.target.value) })
+                              }
+                              className="w-full accent-zinc-900 dark:accent-zinc-100"
+                            />
+                          </div>
+                        )}
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] mb-1">
+                            <label
+                              htmlFor="settings-voice-vad-sensitivity"
+                              className="text-zinc-600 dark:text-zinc-300"
+                            >
+                              Mic VAD sensitivity
+                            </label>
+                            <span className="font-mono text-zinc-500 tabular-nums">
+                              {Math.round(voiceConfig.voiceChatVadSensitivity * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id="settings-voice-vad-sensitivity"
+                            data-testid="settings-voice-vad-sensitivity"
+                            type="range"
+                            min={0.1}
+                            max={1.0}
+                            step={0.05}
+                            value={voiceConfig.voiceChatVadSensitivity}
+                            onChange={(e) =>
+                              updateVoice({ voiceChatVadSensitivity: Number(e.target.value) })
+                            }
+                            className="w-full accent-zinc-900 dark:accent-zinc-100"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Real-time Mic / VAD Calibration Meter */}
+                      <div
+                        data-testid="settings-voice-vad-calibration-meter"
+                        className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] p-2.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="settings-voice-test-mic-btn"
+                              onClick={() => void handleToggleMicCalibration()}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                                micCalibrating
+                                  ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
+                                  : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
+                              }`}
+                            >
+                              {micCalibrating ? (
+                                <>
+                                  <Square className="w-2.5 h-2.5 fill-current" />
+                                  Stop Mic Test
+                                </>
+                              ) : (
+                                <>
+                                  <Mic className="w-3 h-3" />
+                                  Test Mic &amp; Calibrate
+                                </>
+                              )}
+                            </button>
+                            {micCalibrating && (
+                              <span
+                                data-testid="settings-voice-mic-speech-status"
+                                className={`text-[11px] font-medium ${
+                                  micSpeechDetected
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-zinc-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                {micSpeechDetected ? 'Speech detected' : 'Ambient room level'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                            <span>
+                              RMS <span ref={micMeterRmsRef}>0.000</span>
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>VAD {thresholds.speechThreshold.toFixed(3)}</span>
+                          </div>
+                        </div>
+
+                        <div
+                          className="relative h-2.5 w-full rounded-full bg-zinc-200/90 dark:bg-white/[0.08] overflow-visible"
+                          aria-label="Live microphone RMS calibration level"
+                        >
+                          <div className="absolute inset-0 rounded-full overflow-hidden">
+                            <div
+                              ref={micMeterFillRef}
+                              className={`h-full rounded-full transition-[background-color] duration-100 ${
+                                micSpeechDetected
+                                  ? 'bg-emerald-500 dark:bg-emerald-400'
+                                  : 'bg-sky-500/80 dark:bg-sky-400/80'
+                              }`}
+                              style={{ width: '0%' }}
+                            />
+                          </div>
+                          <div
+                            data-testid="settings-voice-vad-threshold-marker"
+                            title={`Speech VAD threshold (${thresholds.speechThreshold.toFixed(3)} RMS)`}
+                            className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-zinc-900 dark:bg-white rounded-full"
+                            style={{ left: `${speechMarkerPct}%` }}
+                          />
+                          <div
+                            data-testid="settings-voice-bargein-threshold-marker"
+                            title={`Barge-in interrupt threshold (${thresholds.bargeInThreshold.toFixed(3)} RMS)`}
+                            className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-amber-500 dark:bg-amber-400 rounded-full"
+                            style={{ left: `${bargeInMarkerPct}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                          <span className="inline-flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="inline-block w-1.5 h-2.5 rounded-full bg-zinc-900 dark:bg-white" />
+                              Speech threshold
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="inline-block w-1.5 h-2.5 rounded-full bg-amber-500 dark:bg-amber-400" />
+                              Barge-in ({thresholds.bargeInThreshold.toFixed(3)})
+                            </span>
+                          </span>
+                          <span>Keep room noise left of the marker</span>
+                        </div>
+
+                        {micCalibrationError && (
+                          <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                            {micCalibrationError}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Hands-free auto-listen after assistant finishes speaking
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-autolisten-toggle"
+                    checked={voiceConfig.voiceChatAutoListen}
+                    onChange={(e) => updateVoice({ voiceChatAutoListen: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Save voice conversations directly to chat history
+                    </div>
+                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                      When off, voice chats stay temporary until you click Save to chat.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-save-history-toggle"
+                    checked={voiceConfig.voiceChatSaveToHistory}
+                    onChange={(e) => updateVoice({ voiceChatSaveToHistory: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Keep Voice Chat replies concise and conversational
+                  </span>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-voice-concise-toggle"
+                    checked={voiceConfig.voiceChatConciseReplies}
+                    onChange={(e) => updateVoice({ voiceChatConciseReplies: e.target.checked })}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <ImageGenSettingsSection
+            imageGen={settings.imageGen}
+            visible={isSectionVisible('settings-sec-imagegen')}
+            onChange={(nextImageGen) => onChange({ ...settings, imageGen: nextImageGen })}
+          />
+
+          {/* Context Compaction & Persistent Memory */}
+          <section
+            id="settings-sec-memory"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-memory') ? '' : 'hidden'
+            }`}
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Context Compaction &amp; Persistent Memory
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Keep long coding sessions within num_ctx and allow models to recall project conventions.
+              </p>
+            </div>
+
+            <div className={`${cardClass} space-y-3`}>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Auto-compact older conversation turns when approaching context limit
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.autoCompact}
+                  onChange={(e) => update('autoCompact', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+
+              {settings.autoCompact && (
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="compact-threshold-select"
+                    className="text-xs text-zinc-600 dark:text-zinc-400"
+                  >
+                    Auto-compaction threshold
+                  </label>
+                  <SettingsSelect
+                    id="compact-threshold-select"
+                    ariaLabel="Auto-compaction threshold"
+                    mono
+                    compact
+                    value={String(settings.compactThresholdRatio)}
+                    onChange={(val) => update('compactThresholdRatio', Number(val))}
+                    className="w-52 shrink-0"
+                    options={[
+                      { value: '0.6', label: '60% of num_ctx' },
+                      { value: '0.72', label: '72% of num_ctx (Recommended)' },
+                      { value: '0.85', label: '85% of num_ctx' },
+                    ]}
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center justify-between cursor-pointer pt-2.5 border-t border-zinc-200/80 dark:border-white/[0.07]">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Enable Persistent Model Memory (inject saved memories + memory tools)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.memoryEnabled}
+                  onChange={(e) => update('memoryEnabled', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+            </div>
+          </section>
+
+          {/* Model Profiles & System Instructions */}
+          <section
+            id="settings-sec-profiles"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-profiles') ? '' : 'hidden'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Model Profiles &amp; Prompt Presets
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Switch reusable setups combining instructions, temperature, agent tools, and preferred model.
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5">
+                {onSaveCustomProfile && (
+                  <button
+                    type="button"
+                    data-testid="settings-new-profile-btn"
+                    onClick={openNewProfileForm}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    New Profile
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPromptPreview((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white transition-colors"
+                >
+                  {showPromptPreview ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                  Prompt Preview
+                </button>
+              </div>
+            </div>
+
+            {profiles.length > 0 && onSelectProfile && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {profiles.map((prof) => {
+                  const isActive = prof.id === activeProfileId;
+                  return (
+                    <div
+                      key={prof.id}
+                      data-testid={`settings-profile-card-${prof.id}`}
+                      className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
+                        isActive
+                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
+                          : 'border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] hover:border-zinc-300 dark:hover:border-white/[0.14]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectProfile(prof.id)}
+                        className="text-left w-full"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                            {prof.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
+                            T={prof.temperature}
+                          </span>
+                        </div>
+                        {prof.description && (
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
+                            {prof.description}
+                          </div>
+                        )}
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/60 dark:border-white/[0.06] text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                        <span className="truncate">
+                          {prof.defaultModel ? prof.defaultModel : prof.agentMode ? 'Agent On' : 'Chat Only'}
+                        </span>
+                        {!prof.builtIn && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Edit profile ${prof.name}`}
+                              onClick={() => openEditProfileForm(prof)}
+                              className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {onDeleteCustomProfile && (
+                              confirmDeleteProfileId === prof.id ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteProfileId(null);
+                                      onDeleteCustomProfile(prof.id);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 transition-colors cursor-pointer"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteProfileId(null)}
+                                    className="px-1 py-0.5 rounded text-[10.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={`Delete profile ${prof.name}`}
+                                  onClick={() => setConfirmDeleteProfileId(prof.id)}
+                                  className="p-1 rounded text-zinc-400 hover:text-red-500 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {profileFormOpen && onSaveCustomProfile && (
+              <form
+                onSubmit={handleSaveProfileForm}
+                data-testid="settings-profile-form"
+                className={`${cardClass} space-y-3`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    {editingProfileId ? 'Edit Custom Profile' : 'Create Custom Profile'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setProfileFormOpen(false)}
+                    aria-label="Cancel profile editor"
+                    className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="profile-name-input"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Profile Name
+                    </label>
+                    <input
+                      id="profile-name-input"
+                      data-testid="profile-name-input"
+                      type="text"
+                      required
+                      value={profileName}
+                      onChange={(e) => setProfileName(e.target.value)}
+                      placeholder="e.g. Grant Proposal Writer"
+                      className={`${inputClass} py-1.5`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="profile-model-select"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Default Model (Optional)
+                    </label>
+                    <SettingsSelect
+                      id="profile-model-select"
+                      ariaLabel="Profile default model"
+                      mono
+                      compact
+                      searchable
+                      clearable
+                      clearLabel="Keep current session model"
+                      placeholder="Keep current session model"
+                      value={profileModel}
+                      onChange={(val) => setProfileModel(val)}
+                      options={nonEmbeddingModels.map((m) => ({
+                        value: m.name,
+                        label: m.name,
+                        meta: m.parameterSize || undefined,
+                        badge: m.isVision ? 'vision' : m.isReasoning ? 'reasoning' : undefined,
+                      }))}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="profile-desc-input"
+                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  >
+                    Short Description
+                  </label>
+                  <input
+                    id="profile-desc-input"
+                    type="text"
+                    value={profileDesc}
+                    onChange={(e) => setProfileDesc(e.target.value)}
+                    placeholder="What this profile specializes in..."
+                    className={`${inputClass} py-1.5`}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="profile-instructions-input"
+                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                  >
+                    System Instructions
+                  </label>
+                  <textarea
+                    id="profile-instructions-input"
+                    data-testid="profile-instructions-input"
+                    rows={3}
+                    value={profileInstructions}
+                    onChange={(e) => setProfileInstructions(e.target.value)}
+                    placeholder="Instructions layered on top of Foundry's workspace tools and formats..."
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-4 text-xs text-zinc-700 dark:text-zinc-300">
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>Temp:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={1.5}
+                        step={0.05}
+                        value={profileTemp}
+                        onChange={(e) => setProfileTemp(Number(e.target.value))}
+                        className="w-16 px-2 py-1 text-xs font-mono bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.1] rounded-lg"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={profileAgent}
+                        onChange={(e) => setProfileAgent(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                      <span>Agent Tools</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={profileThink}
+                        onChange={(e) => setProfileThink(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
+                      />
+                      <span>Thinking</span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setProfileFormOpen(false)}
+                      className="px-2.5 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="save-profile-submit"
+                      className="px-3 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
+                    >
+                      Save Profile
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            <label className="flex items-center justify-between cursor-pointer pt-1">
+              <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                Append extra custom instructions on top of active profile
+              </span>
+              <input
+                type="checkbox"
+                checked={isCustomPromptMode}
+                onChange={(e) => update('systemPreset', e.target.checked ? 'custom' : 'standard')}
+                className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+              />
+            </label>
+
+            {isCustomPromptMode && (
+              <textarea
+                aria-label="Custom system prompt"
+                rows={3}
+                value={settings.customSystemPrompt}
+                onChange={(e) => update('customSystemPrompt', e.target.value)}
+                placeholder="Add custom instructions layered on top of Foundry's active profile and workspace context..."
+                className={`${inputClass} font-mono bg-[var(--surface-subtle)]`}
+              />
+            )}
+
+            {showPromptPreview && (
+              <pre className="max-h-52 overflow-y-auto p-3.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-subtle)] text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed">
+                {effectivePromptPreview}
+              </pre>
+            )}
+          </section>
+
+          {/* Appearance & Studio Theme Presets */}
+          <section
+            id="settings-sec-appearance"
+            data-testid="settings-appearance-section"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-appearance') ? '' : 'hidden'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                  <Palette className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
+                  Appearance &amp; Theme
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Choose your color mode and Studio theme preset across chat, Library, and Studio.
+                </p>
+              </div>
+              {onChangeTheme && (
+                <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
+                  <button
+                    type="button"
+                    data-testid="settings-theme-mode-dark"
+                    aria-pressed={theme === 'dark'}
+                    onClick={() => onChangeTheme('dark')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      theme === 'dark'
+                        ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-theme-mode-light"
+                    aria-pressed={theme === 'light'}
+                    onClick={() => onChangeTheme('light')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      theme === 'light'
+                        ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>Light</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {STUDIO_THEME_PRESETS.map((item) => {
+                const isSelected = themePreset === item.id;
+                const swatches = theme === 'dark' ? item.darkSwatches : item.lightSwatches;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`settings-theme-preset-${item.id}`}
+                    aria-pressed={isSelected}
+                    onClick={() => onChangeThemePreset?.(item.id)}
+                    className={`p-3 rounded-xl border text-left transition-colors flex items-center gap-3 cursor-pointer ${
+                      isSelected
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
+                        : 'border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] hover:border-zinc-300 dark:hover:border-white/[0.14]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="flex items-center shrink-0 rounded-lg overflow-hidden border border-black/10 dark:border-white/[0.14] w-11 h-7"
+                    >
+                      <span className="w-1/3 h-full" style={{ backgroundColor: swatches[0] }} />
+                      <span className="w-1/3 h-full" style={{ backgroundColor: swatches[1] }} />
+                      <span className="w-1/3 h-full" style={{ backgroundColor: swatches[2] }} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {item.name}
+                      </span>
+                      <span className="block text-[11px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                        {item.tagline}
+                      </span>
+                    </span>
+                    {isSelected && (
+                      <Check
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--accent-hex)' }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Agent & Surgical Patching */}
+          <section
+            id="settings-sec-agent"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-agent') ? '' : 'hidden'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Agentic Tools &amp; Surgical Patching
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Allow models to inspect files, search code, run commands, and apply surgical diffs.
+                </p>
+              </div>
+              <SettingsSelect
+                ariaLabel="Max agent steps"
+                testId="settings-max-agent-steps"
+                mono
+                compact
+                value={String(settings.maxAgentSteps)}
+                onChange={(val) => update('maxAgentSteps', Number(val))}
+                className="w-52 shrink-0"
+                options={[
+                  { value: '3', label: 'Max 3 steps' },
+                  { value: '6', label: 'Max 6 steps' },
+                  { value: '10', label: 'Max 10 steps' },
+                  { value: '20', label: 'Max 20 steps' },
+                  { value: '0', label: 'Endless (until done)' },
+                ]}
+              />
+            </div>
+
+            {settings.maxAgentSteps === 0 && (
+              <p
+                data-testid="settings-endless-steps-note"
+                className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03] leading-relaxed"
+              >
+                Endless steps enabled — the agent keeps iterating until the task finishes cleanly or you click Stop. Loop protection remains active to break out of repetitive tool calls.
+              </p>
+            )}
+
+            <div className="space-y-2.5">
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Enable Autonomous Agent Mode (files, artifacts, search, patch, commands, compaction)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.agentMode}
+                  onChange={(e) => update('agentMode', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Enable Free Web Search &amp; Docs URL Fetch (web_search, fetch_url)
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.webToolsEnabled}
+                  onChange={(e) => update('webToolsEnabled', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+
+              <div className="space-y-1.5">
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div className="min-w-0">
+                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Auto-run Python scripts (computation &amp; charts)
+                    </span>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Runs isolated math, data, and graphing scripts automatically via{' '}
+                      <code className="font-mono">run_python</code> without shell approval prompts. Uploaded CSV and JSON files are staged automatically.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-python-tool-toggle"
+                    checked={settings.pythonToolEnabled !== false}
+                    onChange={(e) => update('pythonToolEnabled', e.target.checked)}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pl-0.5">
+                  <span
+                    data-testid="settings-python-status-line"
+                    className="font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400 min-w-0 break-words"
+                  >
+                    {recheckingPython
+                      ? 'Checking Python runtime...'
+                      : pythonStatus
+                      ? pythonStatus.available
+                        ? `Python ${pythonStatus.version}${
+                            pythonStatus.packages.length > 0
+                              ? ` · ${pythonStatus.packages.join(', ')}`
+                              : ' · stdlib + SVG charts'
+                          }`
+                        : pythonStatus.error || 'Python 3 not detected on PATH'
+                      : 'Detecting Python 3...'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="settings-recheck-python-btn"
+                    disabled={recheckingPython}
+                    onClick={async () => {
+                      setRecheckingPython(true);
+                      try {
+                        const refreshed = await getPythonRuntimeStatus({ refresh: true });
+                        if (mountedRef.current) {
+                          setPythonStatus(refreshed);
+                        }
+                        if (refreshed.ok) {
+                          onPythonStatusUpdated?.(refreshed);
+                        }
+                      } finally {
+                        if (mountedRef.current) {
+                          setRecheckingPython(false);
+                        }
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 shrink-0 ${recheckingPython ? 'animate-spin' : ''}`}
+                    />
+                    <span>{recheckingPython ? 'Checking...' : 'Re-check Python'}</span>
+                  </button>
+                </div>
+
+                {pythonStatus?.available &&
+                  (() => {
+                    const installInfo = buildPythonInstallCommand(pythonStatus.packages);
+                    if (!installInfo.command) return null;
+                    return (
+                      <div
+                        data-testid="settings-python-pip-hint"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/70 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-white/[0.025] px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                            Install scientific &amp; plotting libraries, then click Re-check Python:
+                          </div>
+                          <code className="block font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
+                            {installInfo.command}
+                          </code>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="settings-copy-pip-btn"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(installInfo.command!);
+                              setCopiedPipCmd(true);
+                              window.setTimeout(() => {
+                                if (mountedRef.current) setCopiedPipCmd(false);
+                              }, 1600);
+                            } catch {
+                              // ignore clipboard error
+                            }
+                          }}
+                          aria-label="Copy pip install command"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        >
+                          {copiedPipCmd ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3 shrink-0" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })()}
+              </div>
+
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div className="min-w-0">
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Lean Everyday Mode in general chats
+                  </span>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Keeps prompts compact and faster for local models when no folder or workspace files are attached; unlocks coding and shell tools automatically once a workspace is active.
+                    <span className="block mt-0.5 font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                      Current chat: {workspaceToolsEnabled ? 'Workspace tools active' : 'Everyday mode (lean prompt)'}
+                    </span>
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="settings-everyday-mode-toggle"
+                  checked={settings.autoLeanEverydayMode !== false}
+                  onChange={(e) => update('autoLeanEverydayMode', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Require approval before executing shell commands
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.requireCommandApproval}
+                  onChange={(e) => update('requireCommandApproval', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                  Require approval before deleting workspace files
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.requireDeleteApproval}
+                  onChange={(e) => update('requireDeleteApproval', e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                    Auto-approve surgical patches (files &amp; artifacts)
+                  </span>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Apply <code className="font-mono">patch_file</code> and{' '}
+                    <code className="font-mono">patch_artifact</code> diffs automatically without prompting.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="settings-auto-approve-patches"
+                  checked={!settings.requirePatchApproval}
+                  onChange={(e) => {
+                    const autoApprove = e.target.checked;
+                    onChange({
+                      ...settings,
+                      autoApprovePatches: autoApprove,
+                      requirePatchApproval: !autoApprove,
+                    });
+                  }}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
+                />
+              </label>
+
+              {/* Fine-Grained Tool Approval Rules */}
+              <div className={`mt-3 ${cardClass} space-y-3`} data-testid="approval-rules-card">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      <Shield className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                      Tool Approval Rules
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                      Auto-allow or always-deny matching commands, file patches, deletes, MCP tools, or browser URLs. Deny rules always take priority, and chained shell commands never inherit allow rules.
+                    </p>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = rulePatternDraft.trim();
+                    if (!trimmed) return;
+                    const nextRules = upsertApprovalRule(settings.approvalRules || [], {
+                      tool: ruleToolDraft,
+                      pattern: trimmed,
+                      action: ruleActionDraft,
+                      scope: 'persistent',
+                    });
+                    onChange({ ...settings, approvalRules: nextRules });
+                    setRulePatternDraft('');
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-[110px_92px_1fr_auto] gap-2 items-end"
+                >
+                  <div>
+                    <label
+                      htmlFor="approval-rule-tool"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Tool
+                    </label>
+                    <SettingsSelect
+                      id="approval-rule-tool"
+                      testId="approval-rule-tool-select"
+                      ariaLabel="Approval rule tool"
+                      value={ruleToolDraft}
+                      onChange={(val) => setRuleToolDraft(val as ApprovalRuleTool)}
+                      options={[
+                        { value: 'command', label: 'Command' },
+                        { value: 'patch', label: 'Patch' },
+                        { value: 'delete', label: 'Delete' },
+                        { value: 'mcp', label: 'MCP Tool' },
+                        { value: 'browser', label: 'Browser' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="approval-rule-action"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Action
+                    </label>
+                    <SettingsSelect
+                      id="approval-rule-action"
+                      testId="approval-rule-action-select"
+                      ariaLabel="Approval rule action"
+                      value={ruleActionDraft}
+                      onChange={(val) => setRuleActionDraft(val as ApprovalRuleAction)}
+                      options={[
+                        { value: 'allow', label: 'Allow' },
+                        { value: 'deny', label: 'Deny' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="approval-rule-pattern"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Pattern (* wildcard)
+                    </label>
+                    <input
+                      id="approval-rule-pattern"
+                      data-testid="approval-rule-pattern-input"
+                      type="text"
+                      value={rulePatternDraft}
+                      onChange={(e) => setRulePatternDraft(e.target.value)}
+                      placeholder="e.g. npm test*, git status*, src/*"
+                      className={inputClass}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    data-testid="approval-rule-add-btn"
+                    disabled={!rulePatternDraft.trim()}
+                    className="inline-flex items-center justify-center gap-1 h-[34px] px-3 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add Rule
+                  </button>
+                </form>
+
+                {(settings.approvalRules || []).length > 0 ? (
+                  <div className="space-y-1.5" data-testid="persistent-approval-rules-list">
+                    {(settings.approvalRules || []).map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-panel)] text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
+                              rule.action === 'deny'
+                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {rule.action === 'deny' ? 'Deny' : 'Allow'}
+                          </span>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                            {formatApprovalToolLabel(rule.tool)}
+                          </span>
+                          <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
+                            {rule.pattern}
+                          </code>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Delete rule ${rule.action} ${rule.pattern}`}
+                          onClick={() =>
+                            onChange({
+                              ...settings,
+                              approvalRules: removeApprovalRule(settings.approvalRules || [], rule.id),
+                            })
+                          }
+                          className="p-1 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    No saved rules yet. Add a pattern above or save one directly from any approval prompt.
+                  </p>
+                )}
+
+                {sessionApprovalRules.length > 0 && (
+                  <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.07] space-y-1.5" data-testid="session-approval-rules-list">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                        Active Session Rules ({sessionApprovalRules.length})
+                      </span>
+                      {onClearSessionApprovalRules && (
+                        <button
+                          type="button"
+                          onClick={onClearSessionApprovalRules}
+                          className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white underline"
+                        >
+                          Clear session rules
+                        </button>
+                      )}
+                    </div>
+                    {sessionApprovalRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/60 dark:border-white/[0.06] bg-zinc-50/70 dark:bg-white/[0.02] text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
+                              rule.action === 'deny'
+                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {rule.action === 'deny' ? 'Deny' : 'Allow'}
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
+                            Session
+                          </span>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                            {formatApprovalToolLabel(rule.tool)}
+                          </span>
+                          <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
+                            {rule.pattern}
+                          </code>
+                        </div>
+                        {onRemoveSessionApprovalRule && (
+                          <button
+                            type="button"
+                            aria-label={`Delete session rule ${rule.pattern}`}
+                            onClick={() => onRemoveSessionApprovalRule(rule.id)}
+                            className="p-1 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* OS-Level Command Sandbox */}
+              <div className={`mt-3 ${cardClass} space-y-3`} data-testid="sandbox-settings-card">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      <Shield className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
+                      OS-Level Command Sandbox
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                      Isolate shell commands and persistent terminals with OS sandboxing when available.
+                    </p>
+                  </div>
+                  {sandboxCaps && (
+                    <span
+                      data-testid="sandbox-backend-label"
+                      className="text-[10px] font-mono px-2 py-0.5 rounded-md border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-600 dark:text-zinc-300 shrink-0"
+                    >
+                      {sandboxCaps.recommendedBackend}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <div>
+                    <label
+                      htmlFor="sandbox-mode-select"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Sandbox Mode
+                    </label>
+                    <SettingsSelect
+                      id="sandbox-mode-select"
+                      testId="sandbox-mode-select"
+                      ariaLabel="Sandbox mode"
+                      compact
+                      value={settings.sandboxMode || 'off'}
+                      onChange={(val) => update('sandboxMode', val as SandboxMode)}
+                      options={[
+                        { value: 'off', label: 'Off (host workspace directory)' },
+                        { value: 'workspace-write', label: 'Workspace-Write (isolated outside repo)' },
+                        { value: 'read-only', label: 'Read-Only (blocks writes)' },
+                      ]}
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 cursor-pointer pt-4 sm:pt-5">
+                    <input
+                      type="checkbox"
+                      data-testid="sandbox-network-toggle"
+                      disabled={(settings.sandboxMode || 'off') === 'off'}
+                      checked={Boolean(settings.sandboxAllowNetwork)}
+                      onChange={(e) => update('sandboxAllowNetwork', e.target.checked)}
+                      className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded disabled:opacity-40"
+                    />
+                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
+                      Allow outbound network in sandbox
+                    </span>
+                  </label>
+                </div>
+
+                {sandboxCaps?.notes && (
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                    {sandboxCaps.notes}
+                  </p>
+                )}
+              </div>
+
+              {/* Auto-Verify & Auto-Fix Loop */}
+              <div className={`mt-3 ${cardClass} space-y-3`}>
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Auto-Verify &amp; Auto-Fix After Edits
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      Automatically verify changes after code edits and feed errors back to auto-fix.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-autoverify-toggle"
+                    checked={settings.autoVerifyEnabled}
+                    onChange={(e) => update('autoVerifyEnabled', e.target.checked)}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="auto-verify-command"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Verification Command
+                    </label>
+                    <input
+                      id="auto-verify-command"
+                      data-testid="settings-autoverify-command"
+                      value={settings.autoVerifyCommand}
+                      onChange={(e) => update('autoVerifyCommand', e.target.value)}
+                      placeholder="auto, npm test, npx tsc --noEmit, pytest"
+                      className={`${inputClass} font-mono py-1.5`}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="auto-verify-retries"
+                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Max Auto-Fix Retries
+                    </label>
+                    <SettingsSelect
+                      id="auto-verify-retries"
+                      testId="settings-autoverify-retries"
+                      ariaLabel="Max auto-fix retries"
+                      mono
+                      compact
+                      value={String(settings.autoVerifyMaxRetries)}
+                      onChange={(val) => update('autoVerifyMaxRetries', Number(val))}
+                      options={[
+                        { value: '1', label: '1 retry' },
+                        { value: '2', label: '2 retries' },
+                        { value: '3', label: '3 retries' },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400 mr-1">
+                    Presets:
+                  </span>
+                  {(
+                    [
+                      { label: 'auto', command: 'auto' },
+                      { label: 'npm test', command: 'npm test' },
+                      { label: 'npx tsc --noEmit', command: 'npx tsc --noEmit' },
+                      { label: 'npm run build', command: 'npm run build' },
+                      { label: 'pytest', command: 'pytest' },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.command}
+                      type="button"
+                      onClick={() => update('autoVerifyCommand', preset.command)}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
+                        settings.autoVerifyCommand.trim().toLowerCase() === preset.command
+                          ? 'border-zinc-400 dark:border-white/[0.24] bg-zinc-200/70 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
+                          : 'border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-panel)] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {/* MCP Servers */}
+              <div className="mt-3">
+                <McpServersSection
+                  servers={settings.mcpServers || []}
+                  discoveredTools={mcpTools}
+                  onChangeServers={(next) => update('mcpServers', next)}
+                  onRefreshTools={onRefreshMcpTools}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Sampling & Context Parameters */}
+          <section
+            id="settings-sec-inference"
+            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
+              isSectionVisible('settings-sec-inference') ? '' : 'hidden'
+            }`}
+          >
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Inference Parameters
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <label htmlFor="param-temp" className="text-zinc-600 dark:text-zinc-300">
+                    Temperature
+                  </label>
+                  <span className="font-mono text-zinc-500 tabular-nums">{settings.temperature}</span>
+                </div>
+                <input
+                  id="param-temp"
+                  type="range"
+                  min={0}
+                  max={1.5}
+                  step={0.05}
+                  value={settings.temperature}
+                  onChange={(e) => update('temperature', Number(e.target.value))}
+                  className="w-full accent-zinc-900 dark:accent-zinc-100"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <label htmlFor="param-top-p" className="text-zinc-600 dark:text-zinc-300">
+                    Top P
+                  </label>
+                  <span className="font-mono text-zinc-500 tabular-nums">{settings.topP}</span>
+                </div>
+                <input
+                  id="param-top-p"
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={settings.topP}
+                  onChange={(e) => update('topP', Number(e.target.value))}
+                  className="w-full accent-zinc-900 dark:accent-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="param-ctx"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                >
+                  Context Window (num_ctx)
+                </label>
+                <SettingsSelect
+                  id="param-ctx"
+                  ariaLabel="Context window"
+                  mono
+                  value={String(settings.numCtx)}
+                  onChange={(val) => {
+                    const nextCtx = Number(val);
+                    onChange({
+                      ...settings,
+                      numCtx: nextCtx,
+                      ...(settings.llamaCpp
+                        ? {
+                            llamaCpp: normalizeLlamaCppConfig(
+                              { ...DEFAULT_LLAMACPP_CONFIG, ...settings.llamaCpp, ctxSize: nextCtx },
+                              nextCtx
+                            ),
+                          }
+                        : {}),
+                    });
+                  }}
+                  options={(() => {
+                    const base = [4096, 8192, 16384, 32768, 65536, 131072];
+                    if (!base.includes(settings.numCtx) && settings.numCtx >= 512) {
+                      base.push(settings.numCtx);
+                      base.sort((a, b) => a - b);
+                    }
+                    return base.map((n) => ({
+                      value: String(n),
+                      label: `${n.toLocaleString()} tokens`,
+                    }));
+                  })()}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="param-max-tokens"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                >
+                  Max Output Tokens
+                </label>
+                <SettingsSelect
+                  id="param-max-tokens"
+                  ariaLabel="Max output tokens"
+                  mono
+                  value={String(settings.maxTokens)}
+                  onChange={(val) => update('maxTokens', Number(val))}
+                  options={[
+                    { value: '2048', label: '2,048 tokens' },
+                    { value: '4096', label: '4,096 tokens' },
+                    { value: '8192', label: '8,192 tokens' },
+                    { value: '16384', label: '16,384 tokens' },
+                  ]}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="param-max-thinking"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                >
+                  Max Thinking Tokens
+                </label>
+                <SettingsSelect
+                  id="param-max-thinking"
+                  ariaLabel="Max thinking tokens"
+                  mono
+                  value={String(settings.maxThinkingTokens)}
+                  onChange={(val) => update('maxThinkingTokens', Number(val))}
+                  options={[
+                    { value: '0', label: 'Unlimited' },
+                    { value: '256', label: '256 tokens' },
+                    { value: '512', label: '512 tokens' },
+                    { value: '1024', label: '1,024 tokens' },
+                    { value: '2048', label: '2,048 tokens' },
+                  ]}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="param-thinking-level"
+                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                >
+                  Default Thinking Effort
+                </label>
+                <SettingsSelect
+                  id="param-thinking-level"
+                  testId="settings-thinking-level-select"
+                  ariaLabel="Default thinking effort"
+                  mono
+                  value={settings.thinkingLevel || 'medium'}
+                  onChange={(val) => {
+                    const level = val as 'off' | 'minimal' | 'low' | 'medium' | 'high';
+                    onChange({
+                      ...settings,
+                      thinkingLevel: level,
+                      thinkEnabled: level !== 'off',
+                    });
+                  }}
+                  options={[
+                    { value: 'minimal', label: 'Minimal (where supported)' },
+                    { value: 'low', label: 'Low' },
+                    { value: 'medium', label: 'Medium (Default)' },
+                    { value: 'high', label: 'High' },
+                    { value: 'off', label: 'Off (where supported)' },
+                  ]}
+                />
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                  Used on models supporting multiple thinking levels; clamped automatically to valid options.
+                </p>
+              </div>
+            </div>
+          </section>
+
           {/* Local Model Routing & Decision Model */}
           <section
             id="settings-sec-routing"
-            className={`space-y-3 scroll-mt-4 ${isSectionVisible('settings-sec-routing') ? '' : 'hidden'}`}
+            className={`space-y-3 pt-5 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${isSectionVisible('settings-sec-routing') ? '' : 'hidden'}`}
             data-testid="model-routing-section"
           >
             <div className="flex items-center justify-between gap-3">
@@ -2208,7 +4480,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         }}
                         placeholder="Enter a sample prompt to preview model probabilities & tie handling..."
-                        className="flex-1 px-3 py-1.5 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24]"
+                        className="flex-1 px-3 py-1.5 text-xs bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24]"
                       />
                       <button
                         type="button"
@@ -2224,7 +4496,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {testRouteResult && (
                       <div
                         data-testid="routing-test-result"
-                        className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] p-3 space-y-2.5 text-xs"
+                        className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-panel)] p-3 space-y-2.5 text-xs"
                       >
                         {testRouteResult.decisionError ? (
                           <div className="flex items-start gap-2 text-amber-600 dark:text-amber-400">
@@ -2426,7 +4698,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-colors ${
                             alreadyInstalled
                               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                              : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-white/[0.22]'
+                              : 'border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:border-zinc-400 dark:hover:border-white/[0.22]'
                           } disabled:opacity-70`}
                         >
                           {alreadyInstalled ? (
@@ -2444,2166 +4716,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Context Compaction & Persistent Memory */}
-          <section
-            id="settings-sec-memory"
-            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
-              isSectionVisible('settings-sec-memory') ? '' : 'hidden'
-            }`}
-          >
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Context Compaction &amp; Persistent Memory
-              </h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Keep long coding sessions within num_ctx and allow models to recall project conventions.
-              </p>
-            </div>
-
-            <div className={`${cardClass} space-y-3`}>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                  Auto-compact older conversation turns when approaching context limit
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.autoCompact}
-                  onChange={(e) => update('autoCompact', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                />
-              </label>
-
-              {settings.autoCompact && (
-                <div className="flex items-center justify-between gap-3">
-                  <label
-                    htmlFor="compact-threshold-select"
-                    className="text-xs text-zinc-600 dark:text-zinc-400"
-                  >
-                    Auto-compaction threshold
-                  </label>
-                  <SettingsSelect
-                    id="compact-threshold-select"
-                    ariaLabel="Auto-compaction threshold"
-                    mono
-                    compact
-                    value={String(settings.compactThresholdRatio)}
-                    onChange={(val) => update('compactThresholdRatio', Number(val))}
-                    className="w-52 shrink-0"
-                    options={[
-                      { value: '0.6', label: '60% of num_ctx' },
-                      { value: '0.72', label: '72% of num_ctx (Recommended)' },
-                      { value: '0.85', label: '85% of num_ctx' },
-                    ]}
-                  />
-                </div>
-              )}
-
-              <label className="flex items-center justify-between cursor-pointer pt-2.5 border-t border-zinc-200/80 dark:border-white/[0.07]">
-                <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                  Enable Persistent Model Memory (inject saved memories + memory tools)
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.memoryEnabled}
-                  onChange={(e) => update('memoryEnabled', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                />
-              </label>
-            </div>
-          </section>
-
-          {/* Agent & Surgical Patching */}
-          <section
-            id="settings-sec-agent"
-            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
-              isSectionVisible('settings-sec-agent') ? '' : 'hidden'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Agentic Tools &amp; Surgical Patching
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  Allow models to inspect files, search code, run commands, and apply surgical diffs.
-                </p>
-              </div>
-              <SettingsSelect
-                ariaLabel="Max agent steps"
-                testId="settings-max-agent-steps"
-                mono
-                compact
-                value={String(settings.maxAgentSteps)}
-                onChange={(val) => update('maxAgentSteps', Number(val))}
-                className="w-52 shrink-0"
-                options={[
-                  { value: '3', label: 'Max 3 steps' },
-                  { value: '6', label: 'Max 6 steps' },
-                  { value: '10', label: 'Max 10 steps' },
-                  { value: '20', label: 'Max 20 steps' },
-                  { value: '0', label: 'Endless (until done)' },
-                ]}
-              />
-            </div>
-
-            {settings.maxAgentSteps === 0 && (
-              <p
-                data-testid="settings-endless-steps-note"
-                className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03] leading-relaxed"
-              >
-                Endless steps enabled — the agent keeps iterating until the task finishes cleanly or you click Stop. Loop protection remains active to break out of repetitive tool calls.
-              </p>
-            )}
-
-            <div className="space-y-2.5">
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                  Enable Autonomous Agent Mode (files, artifacts, search, patch, commands, compaction)
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.agentMode}
-                  onChange={(e) => update('agentMode', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                  Enable Free Web Search &amp; Docs URL Fetch (web_search, fetch_url)
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.webToolsEnabled}
-                  onChange={(e) => update('webToolsEnabled', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                />
-              </label>
-
-              <div className="space-y-1.5">
-                <label className="flex items-start justify-between gap-3 cursor-pointer">
-                  <div className="min-w-0">
-                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                      Auto-run Python scripts (computation &amp; charts)
-                    </span>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Runs isolated math, data, and graphing scripts automatically via{' '}
-                      <code className="font-mono">run_python</code> without shell approval prompts. Uploaded CSV and JSON files are staged automatically.
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-python-tool-toggle"
-                    checked={settings.pythonToolEnabled !== false}
-                    onChange={(e) => update('pythonToolEnabled', e.target.checked)}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
-                  />
-                </label>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pl-0.5">
-                  <span
-                    data-testid="settings-python-status-line"
-                    className="font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400 min-w-0 break-words"
-                  >
-                    {recheckingPython
-                      ? 'Checking Python runtime...'
-                      : pythonStatus
-                      ? pythonStatus.available
-                        ? `Python ${pythonStatus.version}${
-                            pythonStatus.packages.length > 0
-                              ? ` · ${pythonStatus.packages.join(', ')}`
-                              : ' · stdlib + SVG charts'
-                          }`
-                        : pythonStatus.error || 'Python 3 not detected on PATH'
-                      : 'Detecting Python 3...'}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="settings-recheck-python-btn"
-                    disabled={recheckingPython}
-                    onClick={async () => {
-                      setRecheckingPython(true);
-                      try {
-                        const refreshed = await getPythonRuntimeStatus({ refresh: true });
-                        if (mountedRef.current) {
-                          setPythonStatus(refreshed);
-                        }
-                        if (refreshed.ok) {
-                          onPythonStatusUpdated?.(refreshed);
-                        }
-                      } finally {
-                        if (mountedRef.current) {
-                          setRecheckingPython(false);
-                        }
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.07] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                  >
-                    <RefreshCw
-                      className={`w-3 h-3 shrink-0 ${recheckingPython ? 'animate-spin' : ''}`}
-                    />
-                    <span>{recheckingPython ? 'Checking...' : 'Re-check Python'}</span>
-                  </button>
-                </div>
-
-                {pythonStatus?.available &&
-                  (() => {
-                    const installInfo = buildPythonInstallCommand(pythonStatus.packages);
-                    if (!installInfo.command) return null;
-                    return (
-                      <div
-                        data-testid="settings-python-pip-hint"
-                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/70 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-white/[0.025] px-2.5 py-1.5"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
-                            Install scientific &amp; plotting libraries, then click Re-check Python:
-                          </div>
-                          <code className="block font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
-                            {installInfo.command}
-                          </code>
-                        </div>
-                        <button
-                          type="button"
-                          data-testid="settings-copy-pip-btn"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(installInfo.command!);
-                              setCopiedPipCmd(true);
-                              window.setTimeout(() => {
-                                if (mountedRef.current) setCopiedPipCmd(false);
-                              }, 1600);
-                            } catch {
-                              // ignore clipboard error
-                            }
-                          }}
-                          aria-label="Copy pip install command"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                        >
-                          {copiedPipCmd ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3 shrink-0" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })()}
-              </div>
-
-              <label className="flex items-start justify-between gap-3 cursor-pointer">
-                <div className="min-w-0">
-                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                    Lean Everyday Mode in general chats
-                  </span>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Keeps prompts compact and faster for local models when no folder or workspace files are attached; unlocks coding and shell tools automatically once a workspace is active.
-                    <span className="block mt-0.5 font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
-                      Current chat: {workspaceToolsEnabled ? 'Workspace tools active' : 'Everyday mode (lean prompt)'}
-                    </span>
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  data-testid="settings-everyday-mode-toggle"
-                  checked={settings.autoLeanEverydayMode !== false}
-                  onChange={(e) => update('autoLeanEverydayMode', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
-                />
-              </label>
-
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                  Require approval before executing shell commands
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.requireCommandApproval}
-                  onChange={(e) => update('requireCommandApproval', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                />
-              </label>
-
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                  Require approval before deleting workspace files
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.requireDeleteApproval}
-                  onChange={(e) => update('requireDeleteApproval', e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                />
-              </label>
-
-              <label className="flex items-start justify-between gap-3 cursor-pointer">
-                <div>
-                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                    Auto-approve surgical patches (files &amp; artifacts)
-                  </span>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    Apply <code className="font-mono">patch_file</code> and{' '}
-                    <code className="font-mono">patch_artifact</code> diffs automatically without prompting.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  data-testid="settings-auto-approve-patches"
-                  checked={!settings.requirePatchApproval}
-                  onChange={(e) => {
-                    const autoApprove = e.target.checked;
-                    onChange({
-                      ...settings,
-                      autoApprovePatches: autoApprove,
-                      requirePatchApproval: !autoApprove,
-                    });
-                  }}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
-                />
-              </label>
-
-              {/* Fine-Grained Tool Approval Rules */}
-              <div className={`mt-3 ${cardClass} space-y-3`} data-testid="approval-rules-card">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      <Shield className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                      Tool Approval Rules
-                    </div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-                      Auto-allow or always-deny matching commands, file patches, deletes, MCP tools, or browser URLs. Deny rules always take priority, and chained shell commands never inherit allow rules.
-                    </p>
-                  </div>
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const trimmed = rulePatternDraft.trim();
-                    if (!trimmed) return;
-                    const nextRules = upsertApprovalRule(settings.approvalRules || [], {
-                      tool: ruleToolDraft,
-                      pattern: trimmed,
-                      action: ruleActionDraft,
-                      scope: 'persistent',
-                    });
-                    onChange({ ...settings, approvalRules: nextRules });
-                    setRulePatternDraft('');
-                  }}
-                  className="grid grid-cols-1 sm:grid-cols-[110px_92px_1fr_auto] gap-2 items-end"
-                >
-                  <div>
-                    <label
-                      htmlFor="approval-rule-tool"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Tool
-                    </label>
-                    <SettingsSelect
-                      id="approval-rule-tool"
-                      testId="approval-rule-tool-select"
-                      ariaLabel="Approval rule tool"
-                      value={ruleToolDraft}
-                      onChange={(val) => setRuleToolDraft(val as ApprovalRuleTool)}
-                      options={[
-                        { value: 'command', label: 'Command' },
-                        { value: 'patch', label: 'Patch' },
-                        { value: 'delete', label: 'Delete' },
-                        { value: 'mcp', label: 'MCP Tool' },
-                        { value: 'browser', label: 'Browser' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="approval-rule-action"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Action
-                    </label>
-                    <SettingsSelect
-                      id="approval-rule-action"
-                      testId="approval-rule-action-select"
-                      ariaLabel="Approval rule action"
-                      value={ruleActionDraft}
-                      onChange={(val) => setRuleActionDraft(val as ApprovalRuleAction)}
-                      options={[
-                        { value: 'allow', label: 'Allow' },
-                        { value: 'deny', label: 'Deny' },
-                      ]}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="approval-rule-pattern"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Pattern (* wildcard)
-                    </label>
-                    <input
-                      id="approval-rule-pattern"
-                      data-testid="approval-rule-pattern-input"
-                      type="text"
-                      value={rulePatternDraft}
-                      onChange={(e) => setRulePatternDraft(e.target.value)}
-                      placeholder="e.g. npm test*, git status*, src/*"
-                      className={inputClass}
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    data-testid="approval-rule-add-btn"
-                    disabled={!rulePatternDraft.trim()}
-                    className="inline-flex items-center justify-center gap-1 h-[34px] px-3 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add Rule
-                  </button>
-                </form>
-
-                {(settings.approvalRules || []).length > 0 ? (
-                  <div className="space-y-1.5" data-testid="persistent-approval-rules-list">
-                    {(settings.approvalRules || []).map((rule) => (
-                      <div
-                        key={rule.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-xs"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
-                              rule.action === 'deny'
-                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            }`}
-                          >
-                            {rule.action === 'deny' ? 'Deny' : 'Allow'}
-                          </span>
-                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                            {formatApprovalToolLabel(rule.tool)}
-                          </span>
-                          <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
-                            {rule.pattern}
-                          </code>
-                        </div>
-                        <button
-                          type="button"
-                          aria-label={`Delete rule ${rule.action} ${rule.pattern}`}
-                          onClick={() =>
-                            onChange({
-                              ...settings,
-                              approvalRules: removeApprovalRule(settings.approvalRules || [], rule.id),
-                            })
-                          }
-                          className="p-1 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    No saved rules yet. Add a pattern above or save one directly from any approval prompt.
-                  </p>
-                )}
-
-                {sessionApprovalRules.length > 0 && (
-                  <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.07] space-y-1.5" data-testid="session-approval-rules-list">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                        Active Session Rules ({sessionApprovalRules.length})
-                      </span>
-                      {onClearSessionApprovalRules && (
-                        <button
-                          type="button"
-                          onClick={onClearSessionApprovalRules}
-                          className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white underline"
-                        >
-                          Clear session rules
-                        </button>
-                      )}
-                    </div>
-                    {sessionApprovalRules.map((rule) => (
-                      <div
-                        key={rule.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/60 dark:border-white/[0.06] bg-zinc-50/70 dark:bg-white/[0.02] text-xs"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded shrink-0 ${
-                              rule.action === 'deny'
-                                ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            }`}
-                          >
-                            {rule.action === 'deny' ? 'Deny' : 'Allow'}
-                          </span>
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 shrink-0">
-                            Session
-                          </span>
-                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                            {formatApprovalToolLabel(rule.tool)}
-                          </span>
-                          <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200 truncate">
-                            {rule.pattern}
-                          </code>
-                        </div>
-                        {onRemoveSessionApprovalRule && (
-                          <button
-                            type="button"
-                            aria-label={`Delete session rule ${rule.pattern}`}
-                            onClick={() => onRemoveSessionApprovalRule(rule.id)}
-                            className="p-1 rounded-md text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* OS-Level Command Sandbox */}
-              <div className={`mt-3 ${cardClass} space-y-3`} data-testid="sandbox-settings-card">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      <Shield className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                      OS-Level Command Sandbox
-                    </div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-                      Isolate shell commands and persistent terminals with OS sandboxing when available.
-                    </p>
-                  </div>
-                  {sandboxCaps && (
-                    <span
-                      data-testid="sandbox-backend-label"
-                      className="text-[10px] font-mono px-2 py-0.5 rounded-md border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-300 shrink-0"
-                    >
-                      {sandboxCaps.recommendedBackend}
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
-                  <div>
-                    <label
-                      htmlFor="sandbox-mode-select"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Sandbox Mode
-                    </label>
-                    <SettingsSelect
-                      id="sandbox-mode-select"
-                      testId="sandbox-mode-select"
-                      ariaLabel="Sandbox mode"
-                      compact
-                      value={settings.sandboxMode || 'off'}
-                      onChange={(val) => update('sandboxMode', val as SandboxMode)}
-                      options={[
-                        { value: 'off', label: 'Off (host workspace directory)' },
-                        { value: 'workspace-write', label: 'Workspace-Write (isolated outside repo)' },
-                        { value: 'read-only', label: 'Read-Only (blocks writes)' },
-                      ]}
-                    />
-                  </div>
-
-                  <label className="flex items-center gap-2 cursor-pointer pt-4 sm:pt-5">
-                    <input
-                      type="checkbox"
-                      data-testid="sandbox-network-toggle"
-                      disabled={(settings.sandboxMode || 'off') === 'off'}
-                      checked={Boolean(settings.sandboxAllowNetwork)}
-                      onChange={(e) => update('sandboxAllowNetwork', e.target.checked)}
-                      className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded disabled:opacity-40"
-                    />
-                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                      Allow outbound network in sandbox
-                    </span>
-                  </label>
-                </div>
-
-                {sandboxCaps?.notes && (
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                    {sandboxCaps.notes}
-                  </p>
-                )}
-              </div>
-
-              {/* Auto-Verify & Auto-Fix Loop */}
-              <div className={`mt-3 ${cardClass} space-y-3`}>
-                <label className="flex items-start justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      Auto-Verify &amp; Auto-Fix After Edits
-                    </div>
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      Automatically verify changes after code edits and feed errors back to auto-fix.
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-autoverify-toggle"
-                    checked={settings.autoVerifyEnabled}
-                    onChange={(e) => update('autoVerifyEnabled', e.target.checked)}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded mt-0.5 shrink-0"
-                  />
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div className="sm:col-span-2">
-                    <label
-                      htmlFor="auto-verify-command"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Verification Command
-                    </label>
-                    <input
-                      id="auto-verify-command"
-                      data-testid="settings-autoverify-command"
-                      value={settings.autoVerifyCommand}
-                      onChange={(e) => update('autoVerifyCommand', e.target.value)}
-                      placeholder="auto, npm test, npx tsc --noEmit, pytest"
-                      className={`${inputClass} font-mono py-1.5`}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="auto-verify-retries"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Max Auto-Fix Retries
-                    </label>
-                    <SettingsSelect
-                      id="auto-verify-retries"
-                      testId="settings-autoverify-retries"
-                      ariaLabel="Max auto-fix retries"
-                      mono
-                      compact
-                      value={String(settings.autoVerifyMaxRetries)}
-                      onChange={(val) => update('autoVerifyMaxRetries', Number(val))}
-                      options={[
-                        { value: '1', label: '1 retry' },
-                        { value: '2', label: '2 retries' },
-                        { value: '3', label: '3 retries' },
-                      ]}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400 mr-1">
-                    Presets:
-                  </span>
-                  {(
-                    [
-                      { label: 'auto', command: 'auto' },
-                      { label: 'npm test', command: 'npm test' },
-                      { label: 'npx tsc --noEmit', command: 'npx tsc --noEmit' },
-                      { label: 'npm run build', command: 'npm run build' },
-                      { label: 'pytest', command: 'pytest' },
-                    ] as const
-                  ).map((preset) => (
-                    <button
-                      key={preset.command}
-                      type="button"
-                      onClick={() => update('autoVerifyCommand', preset.command)}
-                      className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
-                        settings.autoVerifyCommand.trim().toLowerCase() === preset.command
-                          ? 'border-zinc-400 dark:border-white/[0.24] bg-zinc-200/70 dark:bg-white/[0.1] text-zinc-950 dark:text-white'
-                          : 'border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {/* MCP Servers */}
-              <div className="mt-3">
-                <McpServersSection
-                  servers={settings.mcpServers || []}
-                  discoveredTools={mcpTools}
-                  onChangeServers={(next) => update('mcpServers', next)}
-                  onRefreshTools={onRefreshMcpTools}
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Local Voice & Voice Chat */}
-          <section
-            id="settings-sec-voice"
-            data-testid="settings-voice-section"
-            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
-              isSectionVisible('settings-sec-voice') ? '' : 'hidden'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Local Voice &amp; Voice Chat
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  Read model replies aloud with Ollama voice models (lfm3-audio, Phonon) or local OpenAI-compatible servers (Kokoro, Speaches, Orpheus, Piper, MLX-Audio).
-                </p>
-              </div>
-              <button
-                type="button"
-                data-testid="settings-voice-preview-btn"
-                onClick={handleToggleVoicePreview}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 ${
-                  previewSpeaking
-                    ? 'border-zinc-900 dark:border-zinc-100 bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
-                    : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1A1A20] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                {previewSpeaking ? (
-                  <>
-                    <Square className="w-3 h-3 fill-current" />
-                    Stop Preview
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3 h-3 fill-current" />
-                    Preview Voice
-                  </>
-                )}
-              </button>
-            </div>
-
-            {previewNotice && (
-              <p
-                data-testid="settings-voice-preview-notice"
-                role="status"
-                aria-live="polite"
-                className="text-[11px] text-zinc-600 dark:text-zinc-400 px-3 py-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.03]"
-              >
-                {previewNotice}
-              </p>
-            )}
-
-            {/* Speech Output (TTS) */}
-            <div className={`${cardClass} space-y-3`}>
-              <div className="flex items-center justify-between gap-3">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  <Volume2 className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                  Speech Output (Text-to-Speech)
-                </div>
-                <SettingsSelect
-                  ariaLabel="Speech output engine"
-                  testId="settings-voice-tts-provider"
-                  compact
-                  value={voiceConfig.ttsProvider}
-                  onChange={(val) => {
-                    setTtsHealth(null);
-                    setPreviewNotice(null);
-                    updateVoice({ ttsProvider: val as VoiceTtsProvider });
-                  }}
-                  className="w-56 shrink-0"
-                  options={[
-                    {
-                      value: 'local',
-                      label: 'Local Voice Server',
-                      description: 'OpenAI-compatible /v1/audio/speech',
-                    },
-                    {
-                      value: 'browser',
-                      label: 'Browser Speech (Built-in)',
-                      description: 'Uses system Web Speech voices',
-                    },
-                  ]}
-                />
-              </div>
-
-              {voiceConfig.ttsProvider === 'local' ? (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                        Voice Server Preset
-                      </label>
-                      <SettingsSelect
-                        ariaLabel="Local TTS server preset"
-                        testId="settings-voice-tts-preset"
-                        compact
-                        value={voiceConfig.ttsPreset}
-                        onChange={(val) => {
-                          const presetKey = val as LocalTtsPreset;
-                          const preset = LOCAL_TTS_PRESETS[presetKey];
-                          setTtsHealth(null);
-                          setPreviewNotice(null);
-                          updateVoice({
-                            ttsPreset: presetKey,
-                            ttsEndpoint:
-                              presetKey === 'ollama'
-                                ? deriveOllamaVoiceEndpoint(settings.endpoint)
-                                : preset.defaultEndpoint,
-                            ttsModel: preset.defaultModel,
-                            ttsVoice: preset.defaultVoice,
-                          });
-                        }}
-                        options={(Object.keys(LOCAL_TTS_PRESETS) as LocalTtsPreset[]).map((key) => ({
-                          value: key,
-                          label: LOCAL_TTS_PRESETS[key].label,
-                          description: LOCAL_TTS_PRESETS[key].description,
-                        }))}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                        Server Endpoint
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          aria-label="Local TTS endpoint URL"
-                          data-testid="settings-voice-tts-endpoint"
-                          value={voiceConfig.ttsEndpoint}
-                          onChange={(e) => {
-                            setTtsHealth(null);
-                            updateVoice({ ttsEndpoint: e.target.value });
-                          }}
-                          placeholder="http://127.0.0.1:8880/v1"
-                          className={`${inputClass} font-mono`}
-                        />
-                        <button
-                          type="button"
-                          data-testid="settings-voice-check-tts-btn"
-                          disabled={checkingTtsHealth}
-                          onClick={handleCheckTtsServer}
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${checkingTtsHealth ? 'animate-spin' : ''}`} />
-                          Check
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {ttsHealth && (
-                    <div
-                      data-testid="settings-voice-tts-health"
-                      role="status"
-                      aria-live="polite"
-                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
-                        ttsHealth.ok && ttsHealth.hasVoiceModels !== false
-                          ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
-                          : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
-                      }`}
-                    >
-                      {ttsHealth.ok
-                        ? ttsHealth.warning ||
-                          `Connected · ${ttsHealth.voices.length} voice${ttsHealth.voices.length === 1 ? '' : 's'}, ${ttsHealth.models.length} model${ttsHealth.models.length === 1 ? '' : 's'} discovered`
-                        : ttsHealth.error || 'Voice server unreachable'}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                        Voice
-                      </label>
-                      <SettingsSelect
-                        ariaLabel="Local TTS voice"
-                        testId="settings-voice-tts-voice"
-                        mono
-                        compact
-                        searchable
-                        allowCustom
-                        searchPlaceholder="Filter or enter voice ID…"
-                        customLabelPrefix="Use voice"
-                        value={voiceConfig.ttsVoice}
-                        onChange={(val) => updateVoice({ ttsVoice: val })}
-                        options={(() => {
-                          const presetVoices =
-                            LOCAL_TTS_PRESETS[voiceConfig.ttsPreset]?.suggestedVoices || [];
-                          const seen = new Set<string>();
-                          const merged: SettingsSelectOption[] = [];
-                          for (const v of ttsHealth?.voices || []) {
-                            if (seen.has(v)) continue;
-                            seen.add(v);
-                            merged.push({ value: v, label: v, group: 'Server Voices' });
-                          }
-                          for (const pv of presetVoices) {
-                            if (seen.has(pv.value)) continue;
-                            seen.add(pv.value);
-                            merged.push({
-                              value: pv.value,
-                              label: pv.label,
-                              meta: pv.value,
-                              description: pv.description,
-                              group: 'Preset Voices',
-                            });
-                          }
-                          if (voiceConfig.ttsVoice && !seen.has(voiceConfig.ttsVoice)) {
-                            merged.unshift({
-                              value: voiceConfig.ttsVoice,
-                              label: voiceConfig.ttsVoice,
-                              group: 'Current',
-                            });
-                          }
-                          return merged;
-                        })()}
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                          Model ID
-                        </label>
-                        {voiceConfig.ttsPreset === 'ollama' &&
-                          !settings.demoMode &&
-                          connectionStatus.ok &&
-                          !models.some((m) => isLikelyOllamaVoiceModel(m.name)) && (
-                            <button
-                              type="button"
-                              disabled={pulling}
-                              onClick={() => void runPullModel('lfm3-audio')}
-                              className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white underline underline-offset-2 disabled:opacity-50"
-                            >
-                              {pulling ? 'Pulling…' : 'Pull lfm3-audio'}
-                            </button>
-                          )}
-                      </div>
-                      <SettingsSelect
-                        ariaLabel="Local TTS model"
-                        testId="settings-voice-tts-model"
-                        mono
-                        compact
-                        searchable
-                        allowCustom
-                        searchPlaceholder="Filter or enter model ID (e.g. lfm3-audio)…"
-                        customLabelPrefix="Use model"
-                        value={voiceConfig.ttsModel}
-                        onChange={(val) => updateVoice({ ttsModel: val })}
-                        options={(() => {
-                          const seen = new Set<string>();
-                          const merged: SettingsSelectOption[] = [];
-                          if (voiceConfig.ttsPreset === 'ollama') {
-                            for (const m of models) {
-                              if (!isLikelyOllamaVoiceModel(m.name) || seen.has(m.name)) continue;
-                              seen.add(m.name);
-                              merged.push({
-                                value: m.name,
-                                label: m.name,
-                                group: 'Installed Ollama Voice Models',
-                              });
-                            }
-                            for (const rec of RECOMMENDED_OLLAMA_VOICE_MODELS) {
-                              if (seen.has(rec)) continue;
-                              seen.add(rec);
-                              merged.push({
-                                value: rec,
-                                label: rec,
-                                description:
-                                  rec === 'lfm3-audio'
-                                    ? 'Liquid AI multimodal audio/voice model in Ollama'
-                                    : rec === 'phonon'
-                                    ? 'Ollama native fast neural TTS model'
-                                    : 'Liquid AI LFM2.5-Audio model in Ollama',
-                                group: 'Recommended Ollama Voice Models',
-                              });
-                            }
-                          }
-                          for (const m of ttsHealth?.models || []) {
-                            if (seen.has(m)) continue;
-                            seen.add(m);
-                            merged.push({ value: m, label: m, group: 'Server Models' });
-                          }
-                          const presetDefault =
-                            LOCAL_TTS_PRESETS[voiceConfig.ttsPreset]?.defaultModel;
-                          if (presetDefault && !seen.has(presetDefault)) {
-                            seen.add(presetDefault);
-                            merged.push({
-                              value: presetDefault,
-                              label: presetDefault,
-                              group: 'Preset Default',
-                            });
-                          }
-                          if (voiceConfig.ttsModel && !seen.has(voiceConfig.ttsModel)) {
-                            merged.unshift({
-                              value: voiceConfig.ttsModel,
-                              label: voiceConfig.ttsModel,
-                              group: 'Current',
-                            });
-                          }
-                          return merged;
-                        })()}
-                      />
-                    </div>
-                  </div>
-
-                  <label className="flex items-center justify-between cursor-pointer pt-1">
-                    <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                      Fall back to Browser Speech if the local voice server is offline
-                    </span>
-                    <input
-                      type="checkbox"
-                      data-testid="settings-voice-fallback-toggle"
-                      checked={voiceConfig.fallbackToBrowserTts}
-                      onChange={(e) => updateVoice({ fallbackToBrowserTts: e.target.checked })}
-                      className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-                    />
-                  </label>
-                </div>
-              ) : (
-                <div>
-                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                    Browser Voice
-                  </label>
-                  <SettingsSelect
-                    ariaLabel="Browser speech voice"
-                    testId="settings-voice-browser-voice"
-                    compact
-                    searchable
-                    searchPlaceholder="Filter system voices…"
-                    value={voiceConfig.browserVoiceName ?? ''}
-                    onChange={(val) => updateVoice({ browserVoiceName: val })}
-                    options={[
-                      { value: '', label: 'System Default Voice' },
-                      ...browserVoices.map((v) => ({
-                        value: v.name,
-                        label: v.name,
-                        meta: v.lang,
-                      })),
-                    ]}
-                  />
-                </div>
-              )}
-
-              {/* Speaking Speed */}
-              <div className="pt-1">
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <label htmlFor="voice-tts-speed" className="text-zinc-600 dark:text-zinc-300">
-                    Speaking Speed
-                  </label>
-                  <span className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                    {voiceConfig.ttsSpeed.toFixed(2)}×
-                  </span>
-                </div>
-                <input
-                  id="voice-tts-speed"
-                  data-testid="settings-voice-speed"
-                  type="range"
-                  min="0.75"
-                  max="1.5"
-                  step="0.05"
-                  value={voiceConfig.ttsSpeed}
-                  onChange={(e) => updateVoice({ ttsSpeed: parseFloat(e.target.value) })}
-                  className="w-full accent-zinc-900 dark:accent-zinc-100"
-                />
-              </div>
-            </div>
-
-            {/* Speech Input (STT) & Voice Chat Behavior */}
-            <div className={`${cardClass} space-y-3`}>
-              <div className="flex items-center justify-between gap-3">
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  <Mic className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                  Voice Chat Input (Speech-to-Text)
-                </div>
-                <SettingsSelect
-                  ariaLabel="Speech input engine"
-                  testId="settings-voice-stt-provider"
-                  compact
-                  value={voiceConfig.sttProvider}
-                  onChange={(val) => {
-                    setSttHealth(null);
-                    updateVoice({ sttProvider: val as VoiceSttProvider });
-                  }}
-                  className="w-56 shrink-0"
-                  options={[
-                    {
-                      value: 'browser',
-                      label: 'Browser Web Speech',
-                      description: 'Instant built-in mic recognition',
-                    },
-                    {
-                      value: 'local',
-                      label: 'Local Whisper / STT Server',
-                      description: 'OpenAI-compatible /v1/audio/transcriptions',
-                    },
-                  ]}
-                />
-              </div>
-
-              {voiceConfig.sttProvider === 'local' && (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                        STT Server Preset
-                      </label>
-                      <SettingsSelect
-                        ariaLabel="Local STT server preset"
-                        testId="settings-voice-stt-preset"
-                        compact
-                        value={voiceConfig.sttPreset}
-                        onChange={(val) => {
-                          const presetKey = val as LocalSttPreset;
-                          const preset = LOCAL_STT_PRESETS[presetKey];
-                          setSttHealth(null);
-                          updateVoice({
-                            sttPreset: presetKey,
-                            sttEndpoint:
-                              presetKey === 'ollama'
-                                ? deriveOllamaVoiceEndpoint(settings.endpoint)
-                                : preset.defaultEndpoint,
-                            sttModel: preset.defaultModel,
-                          });
-                        }}
-                        options={(Object.keys(LOCAL_STT_PRESETS) as LocalSttPreset[]).map((key) => ({
-                          value: key,
-                          label: LOCAL_STT_PRESETS[key].label,
-                          description: LOCAL_STT_PRESETS[key].description,
-                        }))}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                        STT Endpoint
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          aria-label="Local STT endpoint URL"
-                          data-testid="settings-voice-stt-endpoint"
-                          value={voiceConfig.sttEndpoint}
-                          onChange={(e) => {
-                            setSttHealth(null);
-                            updateVoice({ sttEndpoint: e.target.value });
-                          }}
-                          placeholder="http://127.0.0.1:8000/v1"
-                          className={`${inputClass} font-mono`}
-                        />
-                        <button
-                          type="button"
-                          data-testid="settings-voice-check-stt-btn"
-                          disabled={checkingSttHealth}
-                          onClick={handleCheckSttServer}
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
-                        >
-                          <RefreshCw className={`w-3 h-3 ${checkingSttHealth ? 'animate-spin' : ''}`} />
-                          Check
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {sttHealth && (
-                    <div
-                      data-testid="settings-voice-stt-health"
-                      role="status"
-                      aria-live="polite"
-                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
-                        sttHealth.ok && sttHealth.hasVoiceModels !== false
-                          ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-700 dark:text-emerald-300'
-                          : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:text-amber-300'
-                      }`}
-                    >
-                      {sttHealth.ok
-                        ? sttHealth.warning ||
-                          `Connected · ${sttHealth.models.length} model${sttHealth.models.length === 1 ? '' : 's'} discovered`
-                        : sttHealth.error || 'STT server unreachable'}
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                      Whisper / STT Model
-                    </label>
-                    <SettingsSelect
-                      ariaLabel="Local STT model"
-                      testId="settings-voice-stt-model"
-                      mono
-                      compact
-                      searchable
-                      allowCustom
-                      searchPlaceholder="Filter or enter STT model ID (e.g. Systran/faster-whisper-small)…"
-                      customLabelPrefix="Use model"
-                      value={voiceConfig.sttModel}
-                      onChange={(val) => updateVoice({ sttModel: val })}
-                      options={(() => {
-                        const seen = new Set<string>();
-                        const merged: SettingsSelectOption[] = [];
-                        if (voiceConfig.sttPreset === 'ollama') {
-                          for (const m of models) {
-                            if (!isLikelyOllamaVoiceModel(m.name) || seen.has(m.name)) continue;
-                            seen.add(m.name);
-                            merged.push({
-                              value: m.name,
-                              label: m.name,
-                              group: 'Installed Ollama Audio Models',
-                            });
-                          }
-                        }
-                        for (const m of sttHealth?.models || []) {
-                          if (seen.has(m)) continue;
-                          seen.add(m);
-                          merged.push({ value: m, label: m, group: 'Server Models' });
-                        }
-                        const presetDefault =
-                          LOCAL_STT_PRESETS[voiceConfig.sttPreset]?.defaultModel;
-                        if (presetDefault && !seen.has(presetDefault)) {
-                          seen.add(presetDefault);
-                          merged.push({
-                            value: presetDefault,
-                            label: presetDefault,
-                            group: 'Preset Default',
-                          });
-                        }
-                        if (voiceConfig.sttModel && !seen.has(voiceConfig.sttModel)) {
-                          merged.unshift({
-                            value: voiceConfig.sttModel,
-                            label: voiceConfig.sttModel,
-                            group: 'Current',
-                          });
-                        }
-                        return merged;
-                      })()}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* STT Language & Capture Mode (shared by Browser Web Speech & Local Whisper) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                    Speech Input Language
-                  </label>
-                  <SettingsSelect
-                    ariaLabel="Speech input language"
-                    testId="settings-voice-stt-language"
-                    compact
-                    searchable
-                    allowCustom
-                    searchPlaceholder="Filter or enter ISO language code (e.g. en, es, ja, pt-BR)…"
-                    customLabelPrefix="Use language"
-                    value={voiceConfig.sttLanguage}
-                    onChange={(val) => updateVoice({ sttLanguage: normalizeSttLanguage(val) })}
-                    options={(() => {
-                      const base: SettingsSelectOption[] = STT_LANGUAGE_OPTIONS.map((opt) => ({
-                        value: opt.value,
-                        label: opt.label,
-                        description:
-                          opt.value === 'auto'
-                            ? 'Uses browser locale or Whisper auto-detection'
-                            : `Browser ${opt.browserLocale} · Whisper "${opt.value}"`,
-                      }));
-                      if (
-                        voiceConfig.sttLanguage &&
-                        !base.some((o) => o.value === voiceConfig.sttLanguage)
-                      ) {
-                        base.unshift({
-                          value: voiceConfig.sttLanguage,
-                          label: `Custom (${voiceConfig.sttLanguage})`,
-                        });
-                      }
-                      return base;
-                    })()}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                    Voice Chat Capture Mode
-                  </label>
-                  <SettingsSelect
-                    ariaLabel="Voice chat capture mode"
-                    testId="settings-voice-input-mode"
-                    compact
-                    value={voiceConfig.voiceChatInputMode}
-                    onChange={(val) =>
-                      updateVoice({ voiceChatInputMode: val === 'ptt' ? 'ptt' : 'vad' })
-                    }
-                    options={[
-                      {
-                        value: 'vad',
-                        label: 'Hands-free (VAD)',
-                        description: 'Open mic with automatic pause detection',
-                      },
-                      {
-                        value: 'ptt',
-                        label: 'Push-to-Talk (Hold Space)',
-                        description: 'Hold Space or mic button to speak; ideal for noisy rooms',
-                      },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              {/* Audio Input & Output Devices */}
-              <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                    Audio Devices
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="settings-voice-refresh-devices-btn"
-                    disabled={loadingAudioDevices}
-                    onClick={() => void refreshAudioDevices()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`w-3 h-3 ${loadingAudioDevices ? 'animate-spin' : ''}`}
-                    />
-                    Refresh
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                      Input Microphone
-                    </label>
-                    <SettingsSelect
-                      ariaLabel="Input microphone device"
-                      testId="settings-voice-input-device"
-                      compact
-                      value={voiceConfig.inputDeviceId || ''}
-                      onChange={(val) => {
-                        updateVoice({ inputDeviceId: val });
-                        if (micCalibrating) {
-                          stopMicCalibration();
-                        }
-                      }}
-                      options={(() => {
-                        const opts: SettingsSelectOption[] = [
-                          {
-                            value: '',
-                            label: 'System default microphone',
-                            description: 'Follow OS audio input device',
-                          },
-                          ...audioInputDevices.map((dev, idx) => ({
-                            value: dev.deviceId,
-                            label: dev.label || `Microphone ${idx + 1}`,
-                          })),
-                        ];
-                        if (
-                          voiceConfig.inputDeviceId &&
-                          !opts.some((o) => o.value === voiceConfig.inputDeviceId)
-                        ) {
-                          opts.push({
-                            value: voiceConfig.inputDeviceId,
-                            label: 'Saved microphone (disconnected)',
-                          });
-                        }
-                        return opts;
-                      })()}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-300 mb-1">
-                      Speaker Output
-                    </label>
-                    <SettingsSelect
-                      ariaLabel="Speaker output device"
-                      testId="settings-voice-output-device"
-                      compact
-                      disabled={!audioOutputSupported}
-                      value={voiceConfig.outputDeviceId || ''}
-                      onChange={(val) => updateVoice({ outputDeviceId: val })}
-                      options={(() => {
-                        const opts: SettingsSelectOption[] = [
-                          {
-                            value: '',
-                            label: audioOutputSupported
-                              ? 'System default speaker'
-                              : 'System default (browser controlled)',
-                            description: audioOutputSupported
-                              ? 'Follow OS output device (applies to local TTS audio)'
-                              : 'This browser does not expose setSinkId output switching',
-                          },
-                          ...audioOutputDevices.map((dev, idx) => ({
-                            value: dev.deviceId,
-                            label: dev.label || `Speaker ${idx + 1}`,
-                          })),
-                        ];
-                        if (
-                          voiceConfig.outputDeviceId &&
-                          !opts.some((o) => o.value === voiceConfig.outputDeviceId)
-                        ) {
-                          opts.push({
-                            value: voiceConfig.outputDeviceId,
-                            label: 'Saved speaker (disconnected)',
-                          });
-                        }
-                        return opts;
-                      })()}
-                    />
-                  </div>
-                </div>
-
-                {audioDeviceNotice && (
-                  <p className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                    {audioDeviceNotice}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2.5 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
-                      Real-time barge-in (interrupt speech when you talk)
-                    </div>
-                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                      Uses echo-cancelled mic monitoring to immediately cut TTS when you speak.
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-voice-bargein-toggle"
-                    checked={voiceConfig.voiceChatBargeIn}
-                    onChange={(e) => updateVoice({ voiceChatBargeIn: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
-                      VAD auto-send on natural pause
-                    </div>
-                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                      Automatically detects when you stop speaking and sends your turn
-                      {voiceConfig.voiceChatInputMode === 'ptt'
-                        ? ' (paused while Push-to-Talk is active).'
-                        : '.'}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-voice-vad-toggle"
-                    checked={voiceConfig.voiceChatVadAutoSend}
-                    onChange={(e) => updateVoice({ voiceChatVadAutoSend: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
-                  />
-                </label>
-
-                {(voiceConfig.voiceChatVadAutoSend || voiceConfig.voiceChatBargeIn) && (() => {
-                  const thresholds = sensitivityToVadThreshold(voiceConfig.voiceChatVadSensitivity);
-                  const speechMarkerPct = Math.min(98, Math.max(2, (thresholds.speechThreshold / 0.16) * 100));
-                  const bargeInMarkerPct = Math.min(98, Math.max(4, (thresholds.bargeInThreshold / 0.16) * 100));
-                  return (
-                    <div className="space-y-3 pl-2.5 border-l-2 border-zinc-200/80 dark:border-white/[0.08]">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {voiceConfig.voiceChatVadAutoSend && (
-                          <div>
-                            <div className="flex items-center justify-between text-[11px] mb-1">
-                              <label
-                                htmlFor="settings-voice-vad-silence"
-                                className="text-zinc-600 dark:text-zinc-300"
-                              >
-                                Silence pause before send
-                              </label>
-                              <span className="font-mono text-zinc-500 tabular-nums">
-                                {(voiceConfig.voiceChatVadSilenceMs / 1000).toFixed(2)}s
-                              </span>
-                            </div>
-                            <input
-                              id="settings-voice-vad-silence"
-                              data-testid="settings-voice-vad-silence"
-                              type="range"
-                              min={600}
-                              max={3000}
-                              step={50}
-                              value={voiceConfig.voiceChatVadSilenceMs}
-                              onChange={(e) =>
-                                updateVoice({ voiceChatVadSilenceMs: Number(e.target.value) })
-                              }
-                              className="w-full accent-zinc-900 dark:accent-zinc-100"
-                            />
-                          </div>
-                        )}
-                        <div>
-                          <div className="flex items-center justify-between text-[11px] mb-1">
-                            <label
-                              htmlFor="settings-voice-vad-sensitivity"
-                              className="text-zinc-600 dark:text-zinc-300"
-                            >
-                              Mic VAD sensitivity
-                            </label>
-                            <span className="font-mono text-zinc-500 tabular-nums">
-                              {Math.round(voiceConfig.voiceChatVadSensitivity * 100)}%
-                            </span>
-                          </div>
-                          <input
-                            id="settings-voice-vad-sensitivity"
-                            data-testid="settings-voice-vad-sensitivity"
-                            type="range"
-                            min={0.1}
-                            max={1.0}
-                            step={0.05}
-                            value={voiceConfig.voiceChatVadSensitivity}
-                            onChange={(e) =>
-                              updateVoice({ voiceChatVadSensitivity: Number(e.target.value) })
-                            }
-                            className="w-full accent-zinc-900 dark:accent-zinc-100"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Real-time Mic / VAD Calibration Meter */}
-                      <div
-                        data-testid="settings-voice-vad-calibration-meter"
-                        className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white/80 dark:bg-[#141418] p-2.5 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              data-testid="settings-voice-test-mic-btn"
-                              onClick={() => void handleToggleMicCalibration()}
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                                micCalibrating
-                                  ? 'bg-rose-500/12 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20'
-                                  : 'bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950'
-                              }`}
-                            >
-                              {micCalibrating ? (
-                                <>
-                                  <Square className="w-2.5 h-2.5 fill-current" />
-                                  Stop Mic Test
-                                </>
-                              ) : (
-                                <>
-                                  <Mic className="w-3 h-3" />
-                                  Test Mic &amp; Calibrate
-                                </>
-                              )}
-                            </button>
-                            {micCalibrating && (
-                              <span
-                                data-testid="settings-voice-mic-speech-status"
-                                className={`text-[11px] font-medium ${
-                                  micSpeechDetected
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-zinc-500 dark:text-zinc-400'
-                                }`}
-                              >
-                                {micSpeechDetected ? 'Speech detected' : 'Ambient room level'}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-                            <span>
-                              RMS <span ref={micMeterRmsRef}>0.000</span>
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>VAD {thresholds.speechThreshold.toFixed(3)}</span>
-                          </div>
-                        </div>
-
-                        <div
-                          className="relative h-2.5 w-full rounded-full bg-zinc-200/90 dark:bg-white/[0.08] overflow-visible"
-                          aria-label="Live microphone RMS calibration level"
-                        >
-                          <div className="absolute inset-0 rounded-full overflow-hidden">
-                            <div
-                              ref={micMeterFillRef}
-                              className={`h-full rounded-full transition-[background-color] duration-100 ${
-                                micSpeechDetected
-                                  ? 'bg-emerald-500 dark:bg-emerald-400'
-                                  : 'bg-sky-500/80 dark:bg-sky-400/80'
-                              }`}
-                              style={{ width: '0%' }}
-                            />
-                          </div>
-                          <div
-                            data-testid="settings-voice-vad-threshold-marker"
-                            title={`Speech VAD threshold (${thresholds.speechThreshold.toFixed(3)} RMS)`}
-                            className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-zinc-900 dark:bg-white rounded-full"
-                            style={{ left: `${speechMarkerPct}%` }}
-                          />
-                          <div
-                            data-testid="settings-voice-bargein-threshold-marker"
-                            title={`Barge-in interrupt threshold (${thresholds.bargeInThreshold.toFixed(3)} RMS)`}
-                            className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-amber-500 dark:bg-amber-400 rounded-full"
-                            style={{ left: `${bargeInMarkerPct}%` }}
-                          />
-                        </div>
-
-                        <div className="flex items-center justify-between text-[10.5px] text-zinc-400 dark:text-zinc-500">
-                          <span className="inline-flex items-center gap-3">
-                            <span className="inline-flex items-center gap-1">
-                              <span className="inline-block w-1.5 h-2.5 rounded-full bg-zinc-900 dark:bg-white" />
-                              Speech threshold
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                              <span className="inline-block w-1.5 h-2.5 rounded-full bg-amber-500 dark:bg-amber-400" />
-                              Barge-in ({thresholds.bargeInThreshold.toFixed(3)})
-                            </span>
-                          </span>
-                          <span>Keep room noise left of the marker</span>
-                        </div>
-
-                        {micCalibrationError && (
-                          <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                            {micCalibrationError}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                    Hands-free auto-listen after assistant finishes speaking
-                  </span>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-voice-autolisten-toggle"
-                    checked={voiceConfig.voiceChatAutoListen}
-                    onChange={(e) => updateVoice({ voiceChatAutoListen: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs text-zinc-700 dark:text-zinc-300">
-                      Save voice conversations directly to chat history
-                    </div>
-                    <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
-                      When off, voice chats stay temporary until you click Save to chat.
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-voice-save-history-toggle"
-                    checked={voiceConfig.voiceChatSaveToHistory}
-                    onChange={(e) => updateVoice({ voiceChatSaveToHistory: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                    Keep Voice Chat replies concise and conversational
-                  </span>
-                  <input
-                    type="checkbox"
-                    data-testid="settings-voice-concise-toggle"
-                    checked={voiceConfig.voiceChatConciseReplies}
-                    onChange={(e) => updateVoice({ voiceChatConciseReplies: e.target.checked })}
-                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded shrink-0"
-                  />
-                </label>
-              </div>
-            </div>
-          </section>
-
-          <ImageGenSettingsSection
-            imageGen={settings.imageGen}
-            visible={isSectionVisible('settings-sec-imagegen')}
-            onChange={(nextImageGen) => onChange({ ...settings, imageGen: nextImageGen })}
-          />
-
-          {/* Sampling & Context Parameters */}
-          <section
-            id="settings-sec-inference"
-            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
-              isSectionVisible('settings-sec-inference') ? '' : 'hidden'
-            }`}
-          >
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Inference Parameters
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <label htmlFor="param-temp" className="text-zinc-600 dark:text-zinc-300">
-                    Temperature
-                  </label>
-                  <span className="font-mono text-zinc-500 tabular-nums">{settings.temperature}</span>
-                </div>
-                <input
-                  id="param-temp"
-                  type="range"
-                  min={0}
-                  max={1.5}
-                  step={0.05}
-                  value={settings.temperature}
-                  onChange={(e) => update('temperature', Number(e.target.value))}
-                  className="w-full accent-zinc-900 dark:accent-zinc-100"
-                />
-              </div>
-
-              <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <label htmlFor="param-top-p" className="text-zinc-600 dark:text-zinc-300">
-                    Top P
-                  </label>
-                  <span className="font-mono text-zinc-500 tabular-nums">{settings.topP}</span>
-                </div>
-                <input
-                  id="param-top-p"
-                  type="range"
-                  min={0.1}
-                  max={1}
-                  step={0.05}
-                  value={settings.topP}
-                  onChange={(e) => update('topP', Number(e.target.value))}
-                  className="w-full accent-zinc-900 dark:accent-zinc-100"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="param-ctx"
-                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
-                >
-                  Context Window (num_ctx)
-                </label>
-                <SettingsSelect
-                  id="param-ctx"
-                  ariaLabel="Context window"
-                  mono
-                  value={String(settings.numCtx)}
-                  onChange={(val) => {
-                    const nextCtx = Number(val);
-                    onChange({
-                      ...settings,
-                      numCtx: nextCtx,
-                      ...(settings.llamaCpp
-                        ? {
-                            llamaCpp: normalizeLlamaCppConfig(
-                              { ...DEFAULT_LLAMACPP_CONFIG, ...settings.llamaCpp, ctxSize: nextCtx },
-                              nextCtx
-                            ),
-                          }
-                        : {}),
-                    });
-                  }}
-                  options={(() => {
-                    const base = [4096, 8192, 16384, 32768, 65536, 131072];
-                    if (!base.includes(settings.numCtx) && settings.numCtx >= 512) {
-                      base.push(settings.numCtx);
-                      base.sort((a, b) => a - b);
-                    }
-                    return base.map((n) => ({
-                      value: String(n),
-                      label: `${n.toLocaleString()} tokens`,
-                    }));
-                  })()}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="param-max-tokens"
-                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
-                >
-                  Max Output Tokens
-                </label>
-                <SettingsSelect
-                  id="param-max-tokens"
-                  ariaLabel="Max output tokens"
-                  mono
-                  value={String(settings.maxTokens)}
-                  onChange={(val) => update('maxTokens', Number(val))}
-                  options={[
-                    { value: '2048', label: '2,048 tokens' },
-                    { value: '4096', label: '4,096 tokens' },
-                    { value: '8192', label: '8,192 tokens' },
-                    { value: '16384', label: '16,384 tokens' },
-                  ]}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="param-max-thinking"
-                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
-                >
-                  Max Thinking Tokens
-                </label>
-                <SettingsSelect
-                  id="param-max-thinking"
-                  ariaLabel="Max thinking tokens"
-                  mono
-                  value={String(settings.maxThinkingTokens)}
-                  onChange={(val) => update('maxThinkingTokens', Number(val))}
-                  options={[
-                    { value: '0', label: 'Unlimited' },
-                    { value: '256', label: '256 tokens' },
-                    { value: '512', label: '512 tokens' },
-                    { value: '1024', label: '1,024 tokens' },
-                    { value: '2048', label: '2,048 tokens' },
-                  ]}
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="param-thinking-level"
-                  className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
-                >
-                  Default Thinking Effort
-                </label>
-                <SettingsSelect
-                  id="param-thinking-level"
-                  testId="settings-thinking-level-select"
-                  ariaLabel="Default thinking effort"
-                  mono
-                  value={settings.thinkingLevel || 'medium'}
-                  onChange={(val) => {
-                    const level = val as 'off' | 'minimal' | 'low' | 'medium' | 'high';
-                    onChange({
-                      ...settings,
-                      thinkingLevel: level,
-                      thinkEnabled: level !== 'off',
-                    });
-                  }}
-                  options={[
-                    { value: 'minimal', label: 'Minimal (where supported)' },
-                    { value: 'low', label: 'Low' },
-                    { value: 'medium', label: 'Medium (Default)' },
-                    { value: 'high', label: 'High' },
-                    { value: 'off', label: 'Off (where supported)' },
-                  ]}
-                />
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                  Used on models supporting multiple thinking levels; clamped automatically to valid options.
-                </p>
-              </div>
-            </div>
-          </section>
-
-          {/* Model Profiles & System Instructions */}
-          <section
-            id="settings-sec-profiles"
-            className={`space-y-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.07] scroll-mt-4 ${
-              isSectionVisible('settings-sec-profiles') ? '' : 'hidden'
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Model Profiles &amp; Prompt Presets
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  Switch reusable setups combining instructions, temperature, agent tools, and preferred model.
-                </p>
-              </div>
-              <div className="flex items-center gap-2.5">
-                {onSaveCustomProfile && (
-                  <button
-                    type="button"
-                    data-testid="settings-new-profile-btn"
-                    onClick={openNewProfileForm}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    New Profile
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowPromptPreview((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white transition-colors"
-                >
-                  {showPromptPreview ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                  Prompt Preview
-                </button>
-              </div>
-            </div>
-
-            {profiles.length > 0 && onSelectProfile && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {profiles.map((prof) => {
-                  const isActive = prof.id === activeProfileId;
-                  return (
-                    <div
-                      key={prof.id}
-                      data-testid={`settings-profile-card-${prof.id}`}
-                      className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
-                        isActive
-                          ? 'border-zinc-400 dark:border-white/[0.24] bg-zinc-900/[0.04] dark:bg-white/[0.06]'
-                          : 'border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#111113] hover:border-zinc-300 dark:hover:border-white/[0.14]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelectProfile(prof.id)}
-                        className="text-left w-full"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                            {prof.name}
-                          </span>
-                          <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
-                            T={prof.temperature}
-                          </span>
-                        </div>
-                        {prof.description && (
-                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
-                            {prof.description}
-                          </div>
-                        )}
-                      </button>
-
-                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/60 dark:border-white/[0.06] text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
-                        <span className="truncate">
-                          {prof.defaultModel ? prof.defaultModel : prof.agentMode ? 'Agent On' : 'Chat Only'}
-                        </span>
-                        {!prof.builtIn && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              aria-label={`Edit profile ${prof.name}`}
-                              onClick={() => openEditProfileForm(prof)}
-                              className="p-1 rounded text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
-                            >
-                              <Pencil className="w-3 h-3" />
-                            </button>
-                            {onDeleteCustomProfile && (
-                              confirmDeleteProfileId === prof.id ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setConfirmDeleteProfileId(null);
-                                      onDeleteCustomProfile(prof.id);
-                                    }}
-                                    className="px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-red-500/15 text-red-600 dark:text-red-400 hover:bg-red-500/25 transition-colors cursor-pointer"
-                                  >
-                                    Confirm
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteProfileId(null)}
-                                    className="px-1 py-0.5 rounded text-[10.5px] text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
-                                  >
-                                    Cancel
-                                  </button>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  aria-label={`Delete profile ${prof.name}`}
-                                  onClick={() => setConfirmDeleteProfileId(prof.id)}
-                                  className="p-1 rounded text-zinc-400 hover:text-red-500 transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              )
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {profileFormOpen && onSaveCustomProfile && (
-              <form
-                onSubmit={handleSaveProfileForm}
-                data-testid="settings-profile-form"
-                className={`${cardClass} space-y-3`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {editingProfileId ? 'Edit Custom Profile' : 'Create Custom Profile'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setProfileFormOpen(false)}
-                    aria-label="Cancel profile editor"
-                    className="p-1 text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label
-                      htmlFor="profile-name-input"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Profile Name
-                    </label>
-                    <input
-                      id="profile-name-input"
-                      data-testid="profile-name-input"
-                      type="text"
-                      required
-                      value={profileName}
-                      onChange={(e) => setProfileName(e.target.value)}
-                      placeholder="e.g. Grant Proposal Writer"
-                      className={`${inputClass} py-1.5`}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="profile-model-select"
-                      className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                    >
-                      Default Model (Optional)
-                    </label>
-                    <SettingsSelect
-                      id="profile-model-select"
-                      ariaLabel="Profile default model"
-                      mono
-                      compact
-                      searchable
-                      clearable
-                      clearLabel="Keep current session model"
-                      placeholder="Keep current session model"
-                      value={profileModel}
-                      onChange={(val) => setProfileModel(val)}
-                      options={nonEmbeddingModels.map((m) => ({
-                        value: m.name,
-                        label: m.name,
-                        meta: m.parameterSize || undefined,
-                        badge: m.isVision ? 'vision' : m.isReasoning ? 'reasoning' : undefined,
-                      }))}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="profile-desc-input"
-                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                  >
-                    Short Description
-                  </label>
-                  <input
-                    id="profile-desc-input"
-                    type="text"
-                    value={profileDesc}
-                    onChange={(e) => setProfileDesc(e.target.value)}
-                    placeholder="What this profile specializes in..."
-                    className={`${inputClass} py-1.5`}
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="profile-instructions-input"
-                    className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                  >
-                    System Instructions
-                  </label>
-                  <textarea
-                    id="profile-instructions-input"
-                    data-testid="profile-instructions-input"
-                    rows={3}
-                    value={profileInstructions}
-                    onChange={(e) => setProfileInstructions(e.target.value)}
-                    placeholder="Instructions layered on top of Foundry's workspace tools and formats..."
-                    className={`${inputClass} font-mono`}
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-4 text-xs text-zinc-700 dark:text-zinc-300">
-                    <label className="inline-flex items-center gap-1.5">
-                      <span>Temp:</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1.5}
-                        step={0.05}
-                        value={profileTemp}
-                        onChange={(e) => setProfileTemp(Number(e.target.value))}
-                        className="w-16 px-2 py-1 text-xs font-mono bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-lg"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={profileAgent}
-                        onChange={(e) => setProfileAgent(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                      />
-                      <span>Agent Tools</span>
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={profileThink}
-                        onChange={(e) => setProfileThink(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100 rounded"
-                      />
-                      <span>Thinking</span>
-                    </label>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setProfileFormOpen(false)}
-                      className="px-2.5 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      data-testid="save-profile-submit"
-                      className="px-3 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-950 text-xs font-medium transition-colors"
-                    >
-                      Save Profile
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
-
-            <label className="flex items-center justify-between cursor-pointer pt-1">
-              <span className="text-xs text-zinc-700 dark:text-zinc-300">
-                Append extra custom instructions on top of active profile
-              </span>
-              <input
-                type="checkbox"
-                checked={isCustomPromptMode}
-                onChange={(e) => update('systemPreset', e.target.checked ? 'custom' : 'standard')}
-                className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 rounded"
-              />
-            </label>
-
-            {isCustomPromptMode && (
-              <textarea
-                aria-label="Custom system prompt"
-                rows={3}
-                value={settings.customSystemPrompt}
-                onChange={(e) => update('customSystemPrompt', e.target.value)}
-                placeholder="Add custom instructions layered on top of Foundry's active profile and workspace context..."
-                className={`${inputClass} font-mono bg-zinc-50 dark:bg-[#111113]`}
-              />
-            )}
-
-            {showPromptPreview && (
-              <pre className="max-h-52 overflow-y-auto p-3.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#111113] text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed">
-                {effectivePromptPreview}
-              </pre>
-            )}
-          </section>
-
           {/* Workspace Automation */}
           <section
             id="settings-sec-workspace"
@@ -4611,6 +4723,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               isSectionVisible('settings-sec-workspace') ? '' : 'hidden'
             }`}
           >
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Workspace
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Workspace automation, Studio auto-open, and completion notification preferences.
+              </p>
+            </div>
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-xs text-zinc-700 dark:text-zinc-300">
                 Auto-apply generated files into workspace tree
@@ -4658,7 +4778,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onClick={() => {
                     playCompletionChime();
                   }}
-                  className="px-2 py-0.5 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1A1A20] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                  className="px-2 py-0.5 rounded-md text-[11px] font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white transition-colors"
                 >
                   Test Sound
                 </button>
@@ -4672,10 +4792,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           </section>
+
           </div>
         </div>
 
-        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]/80 flex justify-end">
+        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-sidebar)] flex justify-end">
           <button
             type="button"
             onClick={onClose}

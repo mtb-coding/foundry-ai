@@ -1257,9 +1257,15 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             onUploadFiles(e.dataTransfer.files);
           }
         }}
-        className={`@container relative rounded-[22px] border transition-all bg-white dark:bg-[#18181B] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/40 ${
+        className={`@container relative rounded-[22px] border transition-all duration-200 bg-[var(--surface-panel)] shadow-lg shadow-black/[0.04] dark:shadow-2xl dark:shadow-black/40 ${
           dragging
             ? 'border-blue-500 ring-2 ring-blue-500/20'
+            : activeExecutionMode === 'research'
+            ? 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-cyan-500/45 focus-within:ring-2 focus-within:ring-cyan-500/12'
+            : activeExecutionMode === 'plan'
+            ? 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-amber-500/45 focus-within:ring-2 focus-within:ring-amber-500/12'
+            : activeExecutionMode === 'agent'
+            ? 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-[var(--accent-border)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)]'
             : 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2]'
         }`}
       >
@@ -1886,7 +1892,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   activeExecutionMode === 'research'
                     ? 'bg-white dark:bg-cyan-500/18 shadow-xs ring-1 ring-cyan-500/20 dark:ring-cyan-400/30 dark:shadow-[0_1px_8px_-2px_rgba(6,182,212,0.32)]'
                     : activeExecutionMode === 'plan'
-                    ? 'bg-white dark:bg-indigo-500/20 shadow-xs ring-1 ring-indigo-500/20 dark:ring-indigo-400/30 dark:shadow-[0_1px_8px_-2px_rgba(99,102,241,0.32)]'
+                    ? 'bg-white dark:bg-amber-500/18 shadow-xs ring-1 ring-amber-500/25 dark:ring-amber-400/30 dark:shadow-[0_1px_8px_-2px_rgba(245,158,11,0.28)]'
                     : 'bg-white dark:bg-emerald-500/18 shadow-xs ring-1 ring-emerald-500/20 dark:ring-emerald-400/30 dark:shadow-[0_1px_8px_-2px_rgba(16,185,129,0.28)]'
                 }`}
               />
@@ -1947,7 +1953,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   onClick={onTogglePlanMode}
                   className={`relative z-10 inline-flex items-center gap-1 px-2 py-1 rounded-[9px] text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                     planMode
-                      ? 'text-indigo-700 dark:text-indigo-300'
+                      ? 'text-amber-700 dark:text-amber-300'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                   }`}
                 >
@@ -2691,7 +2697,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 disabled={!hasDraftInput}
                 aria-label="Send prompt"
                 title="Send prompt (Enter)"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white disabled:opacity-25 disabled:pointer-events-none text-white dark:text-zinc-950 transition-all shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-[var(--accent-hex)] hover:bg-[var(--accent-hover)] text-[var(--accent-fg)] active:scale-95 disabled:opacity-25 disabled:pointer-events-none shadow-xs transition-all duration-150 shrink-0 cursor-pointer"
               >
                 <ArrowUp className="w-4 h-4 stroke-[2.25]" />
               </button>

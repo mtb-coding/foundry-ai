@@ -309,7 +309,7 @@ export const SettingsSelect: React.FC<SettingsSelectProps> = ({
           compact
             ? 'px-2.5 py-1.5 text-xs rounded-lg'
             : 'px-3 py-2 text-xs rounded-xl'
-        } ${mono ? 'font-mono' : ''} bg-white dark:bg-[#16161A] border ${
+        } ${mono ? 'font-mono' : ''} bg-[var(--surface-panel)] border ${
           open
             ? 'border-zinc-400 dark:border-white/[0.28] ring-2 ring-zinc-900/[0.06] dark:ring-white/[0.06]'
             : 'border-zinc-200 dark:border-white/[0.1] hover:border-zinc-300 dark:hover:border-white/[0.18]'
@@ -371,7 +371,7 @@ export const SettingsSelect: React.FC<SettingsSelectProps> = ({
               width: coords.width,
               transform: coords.openUp ? 'translateY(-100%)' : undefined,
             }}
-            className="z-[130] rounded-xl border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-[#18181C] shadow-2xl shadow-black/15 dark:shadow-black/65 overflow-hidden"
+            className="z-[130] rounded-xl border border-zinc-200/95 dark:border-white/[0.12] bg-[var(--surface-elevated)] shadow-2xl shadow-black/15 dark:shadow-black/65 overflow-hidden"
           >
             {showSearch && (
               <div className="flex items-center gap-2 px-2.5 py-2 border-b border-zinc-200/75 dark:border-white/[0.07]">

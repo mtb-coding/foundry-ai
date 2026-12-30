@@ -183,7 +183,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
         </label>
       </div>
 
-      <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-white/[0.02] p-3.5 space-y-3.5">
+      <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] p-3.5 space-y-3.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label
@@ -197,7 +197,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
               data-testid="settings-imagegen-backend-select"
               value={cfg.backend}
               onChange={(e) => handleBackendChange(e.target.value as ImageGenBackendKind)}
-              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
             >
               {BACKEND_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
@@ -222,7 +222,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                 onChange={(e) =>
                   handleCloudProviderChange(e.target.value as ImageGenCloudProvider)
                 }
-                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
               >
                 {IMAGE_GEN_CLOUD_PROVIDERS.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -254,7 +254,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                   }
                 }}
                 placeholder={defaultEndpointForImageBackend(cfg.backend)}
-                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
               />
             </div>
           )}
@@ -282,7 +282,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                 }
               }}
               placeholder="https://api.example.com/v1"
-              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
             />
           </div>
         )}
@@ -330,7 +330,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                   ? activeCloudMeta?.defaultModel || 'gemini-3.1-flash-lite-image'
                   : 'Leave blank to use active/first checkpoint'
               }
-              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
             />
             {modelSuggestions.length > 0 && (
               <datalist id="imagegen-model-suggestions">
@@ -361,7 +361,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                   size: '',
                 })
               }
-              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
             >
               {IMAGE_GEN_ASPECT_RATIOS.map((ratio) => (
                 <option key={ratio} value={ratio}>
@@ -389,7 +389,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                 max={100}
                 value={cfg.steps}
                 onChange={(e) => patch({ steps: Number(e.target.value) || 20 })}
-                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
               />
             </div>
             <div className="sm:col-span-2">
@@ -413,7 +413,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
                   }
                 }}
                 placeholder="blurry, low quality, watermark"
-                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+                className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
               />
             </div>
           </div>
@@ -434,7 +434,7 @@ export const ImageGenSettingsSection: React.FC<ImageGenSettingsSectionProps> = (
               value={cfg.comfyWorkflowJson}
               onChange={(e) => patch({ comfyWorkflowJson: e.target.value })}
               placeholder='Leave blank for default txt2img graph, or paste ComfyUI API JSON using __FOUNDRY_PROMPT__, __FOUNDRY_NEGATIVE__, __FOUNDRY_WIDTH__, __FOUNDRY_HEIGHT__, __FOUNDRY_STEPS__, __FOUNDRY_SEED__, __FOUNDRY_MODEL__.'
-              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141417] px-2.5 py-1.5 text-[11px] font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
+              className="w-full rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-zinc-400"
             />
           </div>
         )}

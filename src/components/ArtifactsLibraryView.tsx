@@ -238,15 +238,15 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
   return (
     <div
       data-testid="artifacts-library-view"
-      className="h-full flex flex-col bg-zinc-50/40 dark:bg-[#0D0D10] overflow-hidden"
+      className="h-full flex flex-col bg-[var(--surface-canvas)] overflow-hidden"
     >
       {/* Header */}
-      <div className="shrink-0 px-6 py-5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white/80 dark:bg-[#111114]/90 backdrop-blur-sm">
+      <div className="shrink-0 px-6 py-5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-panel)]/85 backdrop-blur-sm">
         <div className="max-w-5xl mx-auto space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-lg font-semibold tracking-tight text-zinc-950 dark:text-zinc-50">
+              <div className="flex items-baseline gap-2.5">
+                <h1 className="font-display text-2xl font-medium tracking-[-0.02em] text-zinc-950 dark:text-zinc-50">
                   Library
                 </h1>
                 <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
@@ -489,9 +489,9 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                       key={key}
                       data-testid={`library-artifact-card-${item.id}`}
                       data-pinned={item.pinned ? 'true' : 'false'}
-                      className={`group rounded-2xl border bg-white dark:bg-[#141418] transition-colors flex flex-col overflow-hidden ${
+                      className={`group rounded-2xl border bg-[var(--surface-card)] transition-colors flex flex-col overflow-hidden ${
                         item.pinned
-                          ? 'border-blue-500/35 dark:border-blue-400/35 hover:border-blue-500/55'
+                          ? 'border-[var(--accent-border)] hover:border-[var(--accent-hex)]'
                           : 'border-zinc-200/80 dark:border-white/[0.08] hover:border-zinc-300 dark:hover:border-white/[0.16]'
                       }`}
                     >
@@ -701,7 +701,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                   <div
                     key={item.id}
                     data-testid={`library-image-card-${item.attachmentId}`}
-                    className="group rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors flex flex-col overflow-hidden"
+                    className="group rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors flex flex-col overflow-hidden"
                   >
                     <button
                       type="button"

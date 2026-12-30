@@ -119,7 +119,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
   }, []);
 
   const inputClass =
-    'w-full px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-indigo-500/60 transition-colors';
+    'w-full px-3 py-1.5 rounded-lg text-xs bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.1] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none focus:border-indigo-500/60 transition-colors';
 
   const updateLlamaConfig = useCallback(
     (patch: Partial<LlamaCppServerConfig>, syncNumCtx?: number, persistNow = false) => {
@@ -523,7 +523,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
               data-testid="llamacpp-sync-props-btn"
               disabled={!connectionOk || routerLoading}
               onClick={() => void refreshRouterAndProps(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${routerLoading ? 'animate-spin' : ''}`} />
               <span>Sync Context</span>
@@ -553,7 +553,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
         {routerModels.length > 0 && (
           <div
             data-testid="llamacpp-router-models-list"
-            className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#141418] divide-y divide-zinc-200/70 dark:divide-white/[0.06] overflow-hidden"
+            className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] divide-y divide-zinc-200/70 dark:divide-white/[0.06] overflow-hidden"
           >
             {routerModels.map((rm) => {
               const isLoaded = rm.status === 'loaded';
@@ -616,7 +616,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
                         if (e.key === 'Enter') handleModelCtxDraftBlur(rm.id);
                       }}
                       title="Optional per-model ctx-size override in models.ini"
-                      className="w-24 px-2 py-1 rounded-md text-[11px] font-mono tabular-nums bg-zinc-50 dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] text-zinc-800 dark:text-zinc-200 placeholder-zinc-400"
+                      className="w-24 px-2 py-1 rounded-md text-[11px] font-mono tabular-nums bg-[var(--surface-subtle)] border border-zinc-200 dark:border-white/[0.08] text-zinc-800 dark:text-zinc-200 placeholder-zinc-400"
                     />
                     {isLoaded ? (
                       <button
@@ -955,7 +955,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
                 data-testid="llamacpp-stop-btn"
                 disabled={serverBusy !== null}
                 onClick={() => void handleStopServer()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 {serverBusy === 'stop' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -987,7 +987,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             data-testid="llamacpp-save-preset-btn"
             disabled={serverBusy !== null}
             onClick={() => void handleSavePreset()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             {serverBusy === 'save' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1001,7 +1001,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             type="button"
             data-testid="llamacpp-export-script-btn"
             onClick={() => void handleDownloadLaunchScript(defaultScriptPlatform)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             title={`Download ${defaultScriptPlatform === 'win' ? 'start-llama-server.bat' : 'start-llama-server.sh'}`}
           >
             <Download className="w-3.5 h-3.5" />
@@ -1012,7 +1012,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
             type="button"
             data-testid="llamacpp-copy-cmd-btn"
             onClick={handleCopyCommand}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             {copiedCmd ? (
               <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -1063,7 +1063,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
           {showPresetPreview && (
             <div
               data-testid="llamacpp-preset-preview"
-              className="space-y-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#111114] p-3 text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
+              className="space-y-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-subtle)] p-3 text-[11px] font-mono text-zinc-700 dark:text-zinc-300"
             >
               <div>
                 <div className="text-zinc-500 dark:text-zinc-400 mb-1">
@@ -1081,7 +1081,7 @@ export const LlamaCppControlPanel: React.FC<LlamaCppControlPanelProps> = ({
           )}
 
           {showServerLogs && managedStatus && managedStatus.recentLogs.length > 0 && (
-            <pre className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#111114] p-3 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words max-h-48 overflow-auto">
+            <pre className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-subtle)] p-3 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words max-h-48 overflow-auto">
               {managedStatus.recentLogs.join('\n')}
             </pre>
           )}
