@@ -450,5 +450,165 @@ describe('POST /api/app/update & update.bat', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('prunes moved and deleted files without prior manifest, handles git manifests, guards case-only renames, and matches live repo', async () => {
+    const os = await import('os');
+    const { execFileSync } = await import('child_process');
+    const scriptPath = resolveTrustedUpdaterScript(process.cwd());
+    assert.ok(scriptPath);
+    const content = fs.readFileSync(scriptPath, 'utf8');
+
+    const helperMatch = content.match(/set "NODE_RUN_HELPER=([^"]+)"/);
+    assert.ok(helperMatch, 'Expected NODE_RUN_HELPER bootstrap in update.bat');
+    const helperCode = helperMatch[1];
+
+    // Batch orchestration assertions for immediate incoming helper + fallback + git sync + up-to-date prune
+    assert.match(content, /SYNC_HELPER_BAT/);
+    assert.match(content, /prev-tree\.json/);
+    assert.match(content, /prune-retired/);
+    assert.match(content, /write-git-manifest/);
+
+    // Live repository invariant: every retired path is gone and its relocated destination exists
+    const relocMatch = content.match(/const RETIRED_RELOCATIONS = \[([\s\S]*?)\];/);
+    assert.ok(relocMatch, 'Expected RETIRED_RELOCATIONS list in update.bat');
+    const pairs = Array.from(relocMatch[1].matchAll(/\[\s*'([^']+)'\s*,\s*'([^']+)'\s*\]/g)).map(
+      (m) => [m[1], m[2]] as const
+    );
+    assert.equal(pairs.length, 42, 'Expected 42 relocated entries (40 backend + 2 legacy Python)');
+    for (const [oldRel, newRel] of pairs) {
+      assert.equal(
+        fs.existsSync(path.join(process.cwd(), oldRel)),
+        false,
+        `Expected old relocated path to be absent: ${oldRel}`
+      );
+      assert.equal(
+        fs.existsSync(path.join(process.cwd(), newRel)),
+        true,
+        `Expected new relocated destination to exist: ${newRel}`
+      );
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'foundry-updater-reloc-'));
+    try {
+      // 1. First-time ZIP update WITHOUT an existing manifest cleans RETIRED_RELOCATIONS when new files exist
+      const srcReloc = path.join(tmpDir, 'src-reloc');
+      const targetReloc = path.join(tmpDir, 'target-reloc');
+      const manifestReloc = path.join(targetReloc, '.foundry', 'updater-manifest.json');
+      const relocatedSamples: ReadonlyArray<readonly [string, string]> = [
+        ['server.ts', 'server/index.ts'],
+        ['sqliteStore.ts', 'server/lib/sqliteStore.ts'],
+        ['serverReleasesRoute.ts', 'server/routes/releases.ts'],
+        ['backend.py', 'archive/legacy-python-backend/backend.py'],
+      ];
+      for (const [oldRel, newRel] of relocatedSamples) {
+        fs.mkdirSync(path.dirname(path.join(srcReloc, newRel)), { recursive: true });
+        fs.mkdirSync(path.dirname(path.join(targetReloc, newRel)), { recursive: true });
+        fs.writeFileSync(path.join(srcReloc, newRel), '// new', 'utf8');
+        fs.writeFileSync(path.join(targetReloc, newRel), '// new', 'utf8');
+        fs.writeFileSync(path.join(targetReloc, oldRel), '// old', 'utf8');
+      }
+      fs.writeFileSync(path.join(targetReloc, 'my-notes.md'), 'keep', 'utf8');
+      fs.writeFileSync(path.join(targetReloc, '.env'), 'SECRET=1', 'utf8');
+      fs.writeFileSync(path.join(targetReloc, 'local.db'), 'db', 'utf8');
+
+      const missingPrevTree = path.join(tmpDir, 'missing-prev-tree.json');
+      execFileSync(
+        process.execPath,
+        ['-e', helperCode, scriptPath, 'sync-manifest', srcReloc, targetReloc, manifestReloc, missingPrevTree],
+        { cwd: tmpDir }
+      );
+      for (const [oldRel, newRel] of relocatedSamples) {
+        assert.equal(fs.existsSync(path.join(targetReloc, oldRel)), false, `${oldRel} should be removed`);
+        assert.equal(fs.existsSync(path.join(targetReloc, newRel)), true, `${newRel} must remain`);
+      }
+      assert.equal(fs.existsSync(path.join(targetReloc, 'my-notes.md')), true);
+      assert.equal(fs.existsSync(path.join(targetReloc, '.env')), true);
+      assert.equal(fs.existsSync(path.join(targetReloc, 'local.db')), true);
+
+      // 2. First-time ZIP update WITHOUT manifest uses prev-tree.json to prune arbitrary deleted files & empty parents
+      const srcTree = path.join(tmpDir, 'src-tree');
+      const targetTree = path.join(tmpDir, 'target-tree');
+      const manifestTree = path.join(targetTree, '.foundry', 'updater-manifest.json');
+      const prevTreeFile = path.join(tmpDir, 'prev-tree.json');
+      fs.mkdirSync(path.join(srcTree, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(targetTree, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(targetTree, 'legacy', 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(srcTree, 'src', 'keep.ts'), 'k', 'utf8');
+      fs.writeFileSync(path.join(targetTree, 'src', 'keep.ts'), 'k', 'utf8');
+      fs.writeFileSync(path.join(targetTree, 'legacy', 'nested', 'removed.ts'), 'old', 'utf8');
+      fs.writeFileSync(path.join(targetTree, '.env'), 'SECRET=2', 'utf8');
+      fs.writeFileSync(path.join(targetTree, 'user-extra.txt'), 'keep', 'utf8');
+      fs.writeFileSync(
+        prevTreeFile,
+        JSON.stringify({
+          tree: [
+            { path: 'src/keep.ts', type: 'blob' },
+            { path: 'legacy/nested/removed.ts', type: 'blob' },
+            { path: 'legacy/nested', type: 'tree' },
+            { path: '.env', type: 'blob' },
+          ],
+        }),
+        'utf8'
+      );
+      execFileSync(
+        process.execPath,
+        ['-e', helperCode, scriptPath, 'sync-manifest', srcTree, targetTree, manifestTree, prevTreeFile],
+        { cwd: tmpDir }
+      );
+      assert.equal(fs.existsSync(path.join(targetTree, 'legacy', 'nested', 'removed.ts')), false);
+      assert.equal(fs.existsSync(path.join(targetTree, 'legacy')), false, 'empty parent dir should be pruned');
+      assert.equal(fs.existsSync(path.join(targetTree, 'src', 'keep.ts')), true);
+      assert.equal(fs.existsSync(path.join(targetTree, '.env')), true);
+      assert.equal(fs.existsSync(path.join(targetTree, 'user-extra.txt')), true);
+
+      // 3. prune-retired removes oldRel only when newRel exists
+      const targetPrune = path.join(tmpDir, 'target-prune');
+      fs.mkdirSync(path.join(targetPrune, 'server'), { recursive: true });
+      fs.writeFileSync(path.join(targetPrune, 'server', 'index.ts'), '// new', 'utf8');
+      fs.writeFileSync(path.join(targetPrune, 'server.ts'), '// old', 'utf8');
+      // Destination missing for sqliteStore.ts -> old file must stay untouched
+      fs.writeFileSync(path.join(targetPrune, 'sqliteStore.ts'), '// keep-until-moved', 'utf8');
+      execFileSync(process.execPath, ['-e', helperCode, scriptPath, 'prune-retired', targetPrune], {
+        cwd: tmpDir,
+      });
+      assert.equal(fs.existsSync(path.join(targetPrune, 'server.ts')), false);
+      assert.equal(fs.existsSync(path.join(targetPrune, 'sqliteStore.ts')), true);
+
+      // 4. write-git-manifest parses NUL-separated git ls-files -z output and filters protected entries
+      const gitListFile = path.join(tmpDir, 'git-files.txt');
+      const gitManifestOut = path.join(tmpDir, 'git-manifest.json');
+      fs.writeFileSync(
+        gitListFile,
+        ['src/a.ts', 'server/index.ts', 'src/a.ts', '.env', '.env.example', '.foundry/data.db', 'notes.log', ''].join('\0'),
+        'utf8'
+      );
+      execFileSync(
+        process.execPath,
+        ['-e', helperCode, scriptPath, 'write-git-manifest', gitListFile, gitManifestOut],
+        { cwd: tmpDir }
+      );
+      const gitManifest = JSON.parse(fs.readFileSync(gitManifestOut, 'utf8'));
+      assert.deepEqual(gitManifest.files, ['.env.example', 'server/index.ts', 'src/a.ts']);
+
+      // 5. Case-insensitive rename guard prevents deleting a file on Windows case-only renames
+      const srcCase = path.join(tmpDir, 'src-case');
+      const targetCase = path.join(tmpDir, 'target-case');
+      const manifestCase = path.join(targetCase, '.foundry', 'updater-manifest.json');
+      fs.mkdirSync(path.join(srcCase, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(targetCase, 'src'), { recursive: true });
+      fs.mkdirSync(path.dirname(manifestCase), { recursive: true });
+      fs.writeFileSync(path.join(srcCase, 'src', 'foo.ts'), 'export const x = 1;', 'utf8');
+      fs.writeFileSync(path.join(targetCase, 'src', 'Foo.ts'), 'export const x = 1;', 'utf8');
+      fs.writeFileSync(manifestCase, JSON.stringify({ files: ['src/Foo.ts'] }), 'utf8');
+      execFileSync(
+        process.execPath,
+        ['-e', helperCode, scriptPath, 'sync-manifest', srcCase, targetCase, manifestCase, missingPrevTree, '--case-insensitive'],
+        { cwd: tmpDir }
+      );
+      assert.equal(fs.existsSync(path.join(targetCase, 'src', 'Foo.ts')), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 

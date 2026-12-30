@@ -173,6 +173,9 @@ echo Latest release:  !LATEST_TAG!
 echo.
 
 if "!IS_NEWER!"=="0" if "!FORCE_UPDATE!"=="0" (
+    if not exist ".git" (
+        node -e "!NODE_RUN_HELPER!" "!SELF_BAT!" prune-retired "!TARGET_DIR!"
+    )
     echo Foundry is already up to date ^(v!CURRENT_VER!^).
     echo Pass --force to reinstall !LATEST_TAG!.
     echo.
@@ -258,6 +261,14 @@ if "!DETACHED_NOTICE!"=="1" (
 if "!STASHED!"=="1" (
     echo Note: Your previous tracked local edits were safely saved in "git stash list".
 )
+:: Keep updater manifest synced with tracked repo files in case a future update falls back to ZIP
+set "GIT_FILES_LIST=!WORK_TMP!\git-files.txt"
+git ls-files -z > "!GIT_FILES_LIST!" 2>nul
+if !ERRORLEVEL! EQU 0 (
+    set "GIT_HELPER_BAT=!SELF_BAT!"
+    if exist "!TARGET_DIR!\update.bat" set "GIT_HELPER_BAT=!TARGET_DIR!\update.bat"
+    node -e "!NODE_RUN_HELPER!" "!GIT_HELPER_BAT!" write-git-manifest "!GIT_FILES_LIST!" "!MANIFEST_FILE!" 2>nul
+)
 echo.
 goto after_file_sync
 
@@ -293,6 +304,14 @@ if "!SRC_ROOT!"=="" (
     goto cleanup_fail
 )
 
+set "PREV_TREE_JSON=!WORK_TMP!\prev-tree.json"
+if not exist "!MANIFEST_FILE!" (
+    if not "!CURRENT_VER!"=="" if not "!CURRENT_VER!"=="0.0.0" if not "!CURRENT_VER!"=="!LATEST_VER!" (
+        curl -fsSL --max-time 10 -H "Accept: application/vnd.github+json" -H "User-Agent: Foundry-Updater" "https://api.github.com/repos/%REPO%/git/trees/v!CURRENT_VER!?recursive=1" -o "!PREV_TREE_JSON!" 2>nul
+        if !ERRORLEVEL! NEQ 0 del /f /q "!PREV_TREE_JSON!" >nul 2>nul
+    )
+)
+
 echo Syncing updated files ^(preserving .env, .foundry data, and node_modules^)...
 robocopy "!SRC_ROOT!" "!TARGET_DIR!" /E /R:2 /W:1 /NP /NFL /NDL /NJH /NJS /XD .git node_modules dist .foundry .aistudio screenshots /XF .env .env.local .env.*.local *.db *.db-wal *.db-shm *.log >nul
 set "ROBO_RC=!ERRORLEVEL!"
@@ -302,8 +321,14 @@ if !ROBO_RC! GEQ 8 (
     goto cleanup_fail
 )
 
-:: Remove only files shipped in the previous release manifest that were deleted/renamed upstream
-node -e "!NODE_RUN_HELPER!" "!SELF_BAT!" sync-manifest "!SRC_ROOT!" "!TARGET_DIR!" "!MANIFEST_FILE!"
+:: Remove files shipped in the previous release (or known relocated files) that were deleted/moved upstream.
+:: Prefer the newly downloaded update.bat helper so incoming cleanup rules take effect immediately.
+set "SYNC_HELPER_BAT=!SELF_BAT!"
+if exist "!SRC_ROOT!\update.bat" set "SYNC_HELPER_BAT=!SRC_ROOT!\update.bat"
+node -e "!NODE_RUN_HELPER!" "!SYNC_HELPER_BAT!" sync-manifest "!SRC_ROOT!" "!TARGET_DIR!" "!MANIFEST_FILE!" "!PREV_TREE_JSON!"
+if !ERRORLEVEL! NEQ 0 if not "!SYNC_HELPER_BAT!"=="!SELF_BAT!" (
+    node -e "!NODE_RUN_HELPER!" "!SELF_BAT!" sync-manifest "!SRC_ROOT!" "!TARGET_DIR!" "!MANIFEST_FILE!" "!PREV_TREE_JSON!"
+)
 if !ERRORLEVEL! NEQ 0 (
     echo [WARN] Could not prune stale files from previous release manifest ^(update files were still synced^).
 )
@@ -396,8 +421,57 @@ const nodeCrypto = require('crypto');
 
 const EXCLUDED_DIRS = new Set(['.git', 'node_modules', 'dist', '.foundry', '.aistudio', 'screenshots']);
 
+const RETIRED_RELOCATIONS = [
+  ['server.ts', 'server/index.ts'],
+  ['browserInspector.ts', 'server/lib/browserInspector.ts'],
+  ['browserInspector.test.ts', 'server/lib/browserInspector.test.ts'],
+  ['cloudProviders.ts', 'server/lib/cloudProviders.ts'],
+  ['cloudProviders.test.ts', 'server/lib/cloudProviders.test.ts'],
+  ['codeIntel.ts', 'server/lib/codeIntel.ts'],
+  ['codeIntel.test.ts', 'server/lib/codeIntel.test.ts'],
+  ['commandSandbox.ts', 'server/lib/commandSandbox.ts'],
+  ['commandSandbox.test.ts', 'server/lib/commandSandbox.test.ts'],
+  ['documentExtractor.ts', 'server/lib/documentExtractor.ts'],
+  ['documentExtractor.test.ts', 'server/lib/documentExtractor.test.ts'],
+  ['gitManager.ts', 'server/lib/gitManager.ts'],
+  ['gitManager.test.ts', 'server/lib/gitManager.test.ts'],
+  ['latexCompiler.ts', 'server/lib/latexCompiler.ts'],
+  ['latexCompiler.test.ts', 'server/lib/latexCompiler.test.ts'],
+  ['localSecurity.ts', 'server/lib/localSecurity.ts'],
+  ['localSecurity.test.ts', 'server/lib/localSecurity.test.ts'],
+  ['mcpBridge.ts', 'server/lib/mcpBridge.ts'],
+  ['networkAccess.ts', 'server/lib/networkAccess.ts'],
+  ['networkAccess.test.ts', 'server/lib/networkAccess.test.ts'],
+  ['pythonRunner.ts', 'server/lib/pythonRunner.ts'],
+  ['pythonRunner.test.ts', 'server/lib/pythonRunner.test.ts'],
+  ['sqliteStore.ts', 'server/lib/sqliteStore.ts'],
+  ['sqliteStore.test.ts', 'server/lib/sqliteStore.test.ts'],
+  ['terminalManager.ts', 'server/lib/terminalManager.ts'],
+  ['terminalManager.test.ts', 'server/lib/terminalManager.test.ts'],
+  ['webTools.ts', 'server/lib/webTools.ts'],
+  ['webTools.test.ts', 'server/lib/webTools.test.ts'],
+  ['windowsCommand.ts', 'server/lib/windowsCommand.ts'],
+  ['windowsCommand.test.ts', 'server/lib/windowsCommand.test.ts'],
+  ['workspacePaths.ts', 'server/lib/workspacePaths.ts'],
+  ['workspacePaths.test.ts', 'server/lib/workspacePaths.test.ts'],
+  ['workspaceScan.ts', 'server/lib/workspaceScan.ts'],
+  ['workspaceScan.test.ts', 'server/lib/workspaceScan.test.ts'],
+  ['serverImageGenRoutes.ts', 'server/routes/imageGen.ts'],
+  ['serverLlamaCppRoutes.ts', 'server/routes/llamaCpp.ts'],
+  ['serverReleasesRoute.ts', 'server/routes/releases.ts'],
+  ['serverReleasesRoute.test.ts', 'server/routes/releases.test.ts'],
+  ['serverVoiceRoutes.ts', 'server/routes/voice.ts'],
+  ['serverVoiceRoutes.test.ts', 'server/routes/voice.test.ts'],
+  ['backend.py', 'archive/legacy-python-backend/backend.py'],
+  ['backend_test.py', 'archive/legacy-python-backend/backend_test.py'],
+];
+
+function normalizeRel(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
 function isProtectedRelativePath(relPosix) {
-  const norm = String(relPosix || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const norm = normalizeRel(relPosix);
   if (!norm || norm.includes('\0') || norm.split('/').includes('..')) return true;
   const parts = norm.split('/');
   if (EXCLUDED_DIRS.has(parts[0])) return true;
@@ -472,6 +546,22 @@ function pruneEmptyParents(filePath, resolvedRoot) {
   }
 }
 
+function safeUnlinkRel(rel, resolvedTarget) {
+  if (isProtectedRelativePath(rel)) return false;
+  const abs = path.resolve(resolvedTarget, rel);
+  if (!abs.startsWith(resolvedTarget + path.sep)) return false;
+  try {
+    if (fs.existsSync(abs) && fs.lstatSync(abs).isFile()) {
+      fs.unlinkSync(abs);
+      pruneEmptyParents(abs, resolvedTarget);
+      return true;
+    }
+  } catch {
+    // Keep going if a stale file is locked or already removed
+  }
+  return false;
+}
+
 const mode = args[0];
 if (mode === 'hash') {
   const outPath = args[1];
@@ -511,36 +601,99 @@ if (mode === 'hash') {
   const srcRoot = args[1];
   const targetDir = args[2];
   const manifestPath = args[3];
+  const prevTreePath = args[4] && args[4] !== '--case-insensitive' ? args[4] : '';
+  const caseInsensitive = process.platform === 'win32' || args.includes('--case-insensitive');
   if (!srcRoot || !targetDir || !manifestPath) process.exit(2);
 
   const resolvedTarget = path.resolve(targetDir);
   const nextFiles = listManagedFiles(srcRoot);
   const nextSet = new Set(nextFiles);
+  const nextSetLower = new Set(nextFiles.map((f) => f.toLowerCase()));
+  const inNext = (rel) => (caseInsensitive ? nextSetLower.has(rel.toLowerCase()) : nextSet.has(rel));
 
+  const candidates = new Set();
   if (fs.existsSync(manifestPath)) {
     try {
       const prevRaw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
       const prevFiles = Array.isArray(prevRaw && prevRaw.files) ? prevRaw.files : [];
       for (const rel of prevFiles) {
-        if (typeof rel !== 'string' || nextSet.has(rel) || isProtectedRelativePath(rel)) continue;
-        const abs = path.resolve(resolvedTarget, rel);
-        if (!abs.startsWith(resolvedTarget + path.sep)) continue;
-        try {
-          if (fs.existsSync(abs) && fs.lstatSync(abs).isFile()) {
-            fs.unlinkSync(abs);
-            pruneEmptyParents(abs, resolvedTarget);
-          }
-        } catch {
-          // Keep going if a stale file is locked or already removed
+        if (typeof rel === 'string') {
+          const norm = normalizeRel(rel);
+          if (norm) candidates.add(norm);
         }
       }
     } catch {
       // Ignore corrupt previous manifest and rewrite cleanly
     }
+  } else if (prevTreePath && fs.existsSync(prevTreePath)) {
+    try {
+      const treeRaw = JSON.parse(fs.readFileSync(prevTreePath, 'utf8'));
+      const treeEntries = Array.isArray(treeRaw && treeRaw.tree) ? treeRaw.tree : [];
+      for (const entry of treeEntries) {
+        if (entry && entry.type === 'blob' && typeof entry.path === 'string') {
+          const norm = normalizeRel(entry.path);
+          if (norm) candidates.add(norm);
+        }
+      }
+    } catch {
+      // Ignore unreadable GitHub tree snapshot
+    }
+  }
+
+  for (const [oldRel, newRel] of RETIRED_RELOCATIONS) {
+    if (inNext(newRel) || fs.existsSync(path.resolve(resolvedTarget, newRel))) {
+      candidates.add(oldRel);
+    }
+  }
+
+  let removedCount = 0;
+  for (const rel of candidates) {
+    if (!rel || inNext(rel) || isProtectedRelativePath(rel)) continue;
+    if (safeUnlinkRel(rel, resolvedTarget)) {
+      removedCount += 1;
+    }
+  }
+  if (removedCount > 0) {
+    console.log('Removed ' + removedCount + ' obsolete/moved file(s) from previous release.');
   }
 
   fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
   fs.writeFileSync(manifestPath, JSON.stringify({ files: nextFiles }, null, 2) + '\n', 'utf8');
+} else if (mode === 'prune-retired') {
+  const targetDir = args[1];
+  if (!targetDir) process.exit(2);
+  const resolvedTarget = path.resolve(targetDir);
+  let removedCount = 0;
+  for (const [oldRel, newRel] of RETIRED_RELOCATIONS) {
+    if (oldRel.toLowerCase() === newRel.toLowerCase()) continue;
+    const newAbs = path.resolve(resolvedTarget, newRel);
+    if (!newAbs.startsWith(resolvedTarget + path.sep)) continue;
+    try {
+      if (!fs.existsSync(newAbs) || !fs.lstatSync(newAbs).isFile()) continue;
+    } catch {
+      continue;
+    }
+    if (safeUnlinkRel(oldRel, resolvedTarget)) {
+      removedCount += 1;
+    }
+  }
+  if (removedCount > 0) {
+    console.log('Cleaned up ' + removedCount + ' obsolete/moved file(s) from previous layout.');
+  }
+} else if (mode === 'write-git-manifest') {
+  const gitFilesListPath = args[1];
+  const manifestPath = args[2];
+  if (!gitFilesListPath || !manifestPath) process.exit(2);
+  const raw = fs.readFileSync(gitFilesListPath, 'utf8');
+  const fileSet = new Set();
+  for (const entry of raw.split('\0')) {
+    const norm = normalizeRel(entry);
+    if (!norm || isProtectedRelativePath(norm)) continue;
+    fileSet.add(norm);
+  }
+  const files = Array.from(fileSet).sort();
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify({ files }, null, 2) + '\n', 'utf8');
 } else {
   process.exit(2);
 }
