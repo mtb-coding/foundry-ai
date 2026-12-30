@@ -214,7 +214,7 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
                 key={att.id}
                 data-testid="assistant-attachment-card"
                 data-attachment-visual="true"
-                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 overflow-hidden"
               >
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3.5 py-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
                   <div className="flex items-center gap-1.5 min-w-[140px] flex-1 overflow-hidden text-xs">
@@ -280,7 +280,7 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
                   type="button"
                   onClick={() => onPreviewImage?.({ src: visualSrc, name: att.name, attachment: att })}
                   aria-label={`Inspect image ${att.name}`}
-                  className="group/img w-full flex items-center justify-center p-3 bg-white dark:bg-[#0E0E12] hover:opacity-95 cursor-zoom-in transition-opacity"
+                  className="group/img w-full flex items-center justify-center p-3 bg-[var(--surface-canvas)] hover:opacity-95 cursor-zoom-in transition-opacity"
                 >
                   <img
                     src={visualSrc}
@@ -333,7 +333,7 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
             <div
               key={att.id}
               data-testid="assistant-attachment-card"
-              className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
+              className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 overflow-hidden"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -446,13 +446,13 @@ export const AssistantAttachmentList: React.FC<AssistantAttachmentListProps> = (
               {isExpanded && canPreviewText && (
                 <div
                   data-testid="attachment-preview-body"
-                  className="border-t border-zinc-200/70 dark:border-white/[0.06] bg-white dark:bg-[#111114]"
+                  className="border-t border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-canvas)]"
                 >
                   {tabularPreview && activeViewMode === 'table' ? (
                     <div data-testid="attachment-table-preview">
                       <div className="overflow-auto max-h-64">
                         <table className="w-full border-collapse text-[12px] leading-snug">
-                          <thead className="sticky top-0 z-10 bg-zinc-50 dark:bg-[#18181D] border-b border-zinc-200/80 dark:border-white/[0.08]">
+                          <thead className="sticky top-0 z-10 bg-[var(--surface-panel)] border-b border-zinc-200/80 dark:border-white/[0.08]">
                             <tr>
                               {tabularPreview.headers.map((header, colIdx) => (
                                 <th

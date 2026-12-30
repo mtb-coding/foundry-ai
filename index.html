@@ -21,8 +21,27 @@
       href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,400&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script>
+      try {
+        var d = document.documentElement;
+        var p = localStorage.getItem('foundry_theme_preset_v1');
+        d.dataset.themePreset = (p === 'warm' || p === 'nordic' || p === 'forest' || p === 'classic') ? p : 'warm';
+        var t = localStorage.getItem('foundry_theme_v1');
+        if (t === 'light') {
+          d.classList.remove('dark');
+        } else if (t === 'system') {
+          if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            d.classList.add('dark');
+          } else {
+            d.classList.remove('dark');
+          }
+        } else {
+          d.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-[var(--surface-canvas)] text-[var(--ink-primary)] antialiased selection:bg-blue-500/25 selection:text-blue-200">
+  <body class="bg-[var(--surface-canvas)] text-[var(--ink-primary)] antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

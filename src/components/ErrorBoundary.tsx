@@ -53,7 +53,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       <div
         role="alert"
         data-testid="error-boundary"
-        className={`rounded-xl border border-amber-500/30 bg-white dark:bg-[#1A1A1F] px-4 py-3 text-xs text-zinc-700 dark:text-zinc-200 space-y-2 ${className}`}
+        className={`rounded-xl border border-amber-500/30 bg-[var(--surface-elevated)] px-4 py-3 text-xs text-zinc-700 dark:text-zinc-200 space-y-2 ${className}`}
       >
         <div className="flex items-center gap-2 font-medium">
           <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />

@@ -67,7 +67,7 @@ const MermaidInline: React.FC<{
 
   return (
     <div
-      className={`w-full overflow-auto flex items-start justify-center p-4 bg-white dark:bg-[#0E0E11] [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:mx-auto ${
+      className={`w-full overflow-auto flex items-start justify-center p-4 bg-[var(--surface-canvas)] [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:mx-auto ${
         compact ? 'max-h-80' : 'h-full'
       }`}
       dangerouslySetInnerHTML={{ __html: svg }}
@@ -116,7 +116,7 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
         className={`relative flex items-center justify-center p-4 transition-colors ${
           svgBackdrop === 'light'
             ? 'bg-zinc-100'
-            : 'bg-[#0B0B0D]'
+            : 'bg-[var(--surface-canvas)]'
         } ${compact ? 'min-h-[140px] max-h-80' : 'h-full min-h-[260px]'}`}
       >
         <div className="absolute top-2 right-2 flex items-center gap-1 z-10">
@@ -178,9 +178,9 @@ export const InlineRenderablePreview: React.FC<InlineRenderablePreviewProps> = (
     }
     const [headers, ...body] = csvRows;
     return (
-      <div className={`overflow-auto bg-white dark:bg-[#0E0E11] ${compact ? 'max-h-64' : 'h-full'}`}>
+      <div className={`overflow-auto bg-[var(--surface-canvas)] ${compact ? 'max-h-64' : 'h-full'}`}>
         <table className="w-full text-left border-collapse text-xs font-mono">
-          <thead className="sticky top-0 bg-zinc-100 dark:bg-[#18181B] text-zinc-700 dark:text-zinc-200 border-b border-zinc-200 dark:border-white/[0.08]">
+          <thead className="sticky top-0 bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 border-b border-zinc-200 dark:border-white/[0.08]">
             <tr>
               {headers.map((h, i) => (
                 <th key={i} className="px-3 py-2 font-semibold whitespace-nowrap">

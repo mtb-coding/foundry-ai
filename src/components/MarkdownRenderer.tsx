@@ -1,22 +1,29 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Download,
   Eye,
   ListOrdered,
   Loader2,
+  PanelRightOpen,
   Play,
   WrapText,
   X,
 } from 'lucide-react';
 import { getRenderableKindFromLanguage, looksLikeCompleteSvg } from '../utils/renderableTypes';
-import { getCodeBlockFilename } from '../utils/codeBlockUtils';
+import {
+  CODE_BLOCK_PREVIEW_LINES,
+  getCodeBlockFilename,
+  shouldAutoCollapseCodeBlock,
+} from '../utils/codeBlockUtils';
 import { InlineRenderablePreview } from './InlineRenderablePreview';
 import { AssistantAttachmentList } from './AssistantAttachmentList';
 import {
@@ -78,8 +85,10 @@ interface MarkdownRendererProps {
   theme?: 'dark' | 'light';
   sources?: readonly MessageSource[];
   compact?: boolean;
+  isStreaming?: boolean;
   onRunPythonCode?: (code: string) => Promise<PythonRunResponse>;
   onPreviewImage?: (image: { src: string; name: string }) => void;
+  onOpenCodeInStudio?: (snippet: { language: string; code: string; filename: string }) => void;
 }
 
 function MarkdownMath({
@@ -471,20 +480,30 @@ function CodeFenceBlock({
   language,
   code,
   theme,
+  isStreaming = false,
   onRunPythonCode,
   onPreviewImage,
+  onOpenCodeInStudio,
 }: {
   language: string;
   code: string;
   theme: 'dark' | 'light';
+  isStreaming?: boolean;
   onRunPythonCode?: (code: string) => Promise<PythonRunResponse>;
   onPreviewImage?: (image: { src: string; name: string }) => void;
+  onOpenCodeInStudio?: (snippet: { language: string; code: string; filename: string }) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
+  const [openedInStudio, setOpenedInStudio] = useState(false);
   const [wordWrap, setWordWrap] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [pythonRun, setPythonRun] = useState<InlinePythonRunState | null>(null);
+  const startedStreamingRef = useRef(Boolean(isStreaming));
+  if (isStreaming) {
+    startedStreamingRef.current = true;
+  }
+  const [userExpandedOverride, setUserExpandedOverride] = useState<boolean | null>(null);
   const normalizedLang = language.trim().toLowerCase();
   const canSniffStandaloneSvg =
     normalizedLang === '' ||
@@ -505,6 +524,14 @@ function CodeFenceBlock({
   const isShowingCode = !(mode === 'preview' && detectedKind && detectedKind !== 'markdown');
   const downloadFilename = getCodeBlockFilename(language || detectedKind || undefined);
   const canRunPython = isPythonFenceLanguage(language) && code.trim().length > 0;
+  const { lineCount, collapsible } = shouldAutoCollapseCodeBlock(code, { isStreaming });
+  const isCollapsed =
+    isShowingCode &&
+    collapsible &&
+    (userExpandedOverride !== null
+      ? !userExpandedOverride
+      : !startedStreamingRef.current && !isStreaming);
+  const hiddenLineCount = Math.max(0, lineCount - CODE_BLOCK_PREVIEW_LINES);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(code).catch(() => {});
@@ -524,6 +551,17 @@ function CodeFenceBlock({
     URL.revokeObjectURL(url);
     setDownloaded(true);
     setTimeout(() => setDownloaded(false), 1600);
+  };
+
+  const handleOpenInStudio = () => {
+    if (!onOpenCodeInStudio) return;
+    onOpenCodeInStudio({
+      language: language || detectedKind || 'text',
+      code,
+      filename: downloadFilename,
+    });
+    setOpenedInStudio(true);
+    setTimeout(() => setOpenedInStudio(false), 1600);
   };
 
   const handleRunPython = async () => {
@@ -573,16 +611,31 @@ function CodeFenceBlock({
     [code, language, detectedKind, isShowingCode]
   );
 
+  const visibleHighlightedLines = useMemo(() => {
+    if (!highlightedLines) return null;
+    return isCollapsed ? highlightedLines.slice(0, CODE_BLOCK_PREVIEW_LINES) : highlightedLines;
+  }, [highlightedLines, isCollapsed]);
+
+  const visiblePlainCode = useMemo(() => {
+    if (!isCollapsed) return code;
+    return code.split('\n').slice(0, CODE_BLOCK_PREVIEW_LINES).join('\n');
+  }, [code, isCollapsed]);
+
   return (
     <div
       data-testid="code-fence-block"
-      className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#141418] overflow-hidden"
+      className="@container my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] overflow-hidden"
     >
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-100/70 dark:bg-[#1A1A20]">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[var(--surface-subtle)]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+          <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 shrink-0 max-w-[10rem] truncate">
             {language || (detectedKind ?? 'code')}
           </span>
+          {lineCount > 1 && (
+            <span className="hidden @[420px]:inline text-[10.5px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">
+              {lineCount} lines
+            </span>
+          )}
           {detectedKind && detectedKind !== 'markdown' && (
             <div className="inline-flex p-0.5 rounded-md bg-zinc-200/70 dark:bg-white/[0.06]">
               <button
@@ -590,7 +643,7 @@ function CodeFenceBlock({
                 onClick={() => setMode('preview')}
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
                   mode === 'preview'
-                    ? 'bg-white dark:bg-white/[0.14] text-zinc-900 dark:text-zinc-100'
+                    ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100'
                     : 'text-zinc-500 dark:text-zinc-400'
                 }`}
               >
@@ -602,7 +655,7 @@ function CodeFenceBlock({
                 onClick={() => setMode('code')}
                 className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium ${
                   mode === 'code'
-                    ? 'bg-white dark:bg-white/[0.14] text-zinc-900 dark:text-zinc-100'
+                    ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100'
                     : 'text-zinc-500 dark:text-zinc-400'
                 }`}
               >
@@ -612,7 +665,7 @@ function CodeFenceBlock({
             </div>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {canRunPython && (
             <>
               <button
@@ -633,6 +686,41 @@ function CodeFenceBlock({
               </button>
               <span className="h-3.5 w-px bg-zinc-200 dark:bg-white/[0.08] mx-0.5" aria-hidden="true" />
             </>
+          )}
+          {onOpenCodeInStudio && code.trim().length > 0 && (
+            <button
+              type="button"
+              data-testid="code-open-studio-btn"
+              onClick={handleOpenInStudio}
+              aria-label={`Open ${downloadFilename} in Studio`}
+              title="Open snippet as a file in Studio"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {openedInStudio ? (
+                <Check className="w-3 h-3 text-emerald-500" />
+              ) : (
+                <PanelRightOpen className="w-3 h-3" />
+              )}
+              <span className="hidden @[380px]:inline">{openedInStudio ? 'Opened' : 'Studio'}</span>
+            </button>
+          )}
+          {isShowingCode && collapsible && (
+            <button
+              type="button"
+              data-testid="code-collapse-toggle"
+              aria-expanded={!isCollapsed}
+              aria-label={isCollapsed ? 'Expand code block' : 'Collapse code block'}
+              onClick={() => setUserExpandedOverride(isCollapsed)}
+              title={isCollapsed ? `Expand all ${lineCount} lines` : 'Collapse code block'}
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {isCollapsed ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronUp className="w-3 h-3" />
+              )}
+              <span className="hidden @[540px]:inline">{isCollapsed ? 'Expand' : 'Collapse'}</span>
+            </button>
           )}
           {isShowingCode && (
             <>
@@ -701,61 +789,89 @@ function CodeFenceBlock({
           theme={theme}
           compact
         />
-      ) : showLineNumbers && highlightedLines ? (
-        <pre
-          data-testid="code-fence-pre"
-          data-wrapped={wordWrap ? 'true' : 'false'}
-          data-numbered="true"
-          className={`py-3.5 px-3 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 ${
-            wordWrap ? 'overflow-x-hidden' : 'overflow-x-auto'
-          }`}
-        >
-          <code className="block min-w-full">
-            {highlightedLines.map((lineTokens, lineIdx) => (
-              <span key={lineIdx} className="flex items-start">
-                <span
-                  aria-hidden="true"
-                  className="select-none shrink-0 w-9 pr-3.5 text-right text-[11.5px] tabular-nums text-zinc-400/75 dark:text-zinc-600"
-                >
-                  {lineIdx + 1}
-                </span>
-                <span
-                  className={`flex-1 min-w-0 ${
-                    wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
-                  }`}
-                >
-                  {renderSyntaxTokens(lineTokens)}
-                </span>
-              </span>
-            ))}
-          </code>
-        </pre>
       ) : (
-        <pre
-          data-testid="code-fence-pre"
-          data-wrapped={wordWrap ? 'true' : 'false'}
-          data-numbered="false"
-          className={`p-3.5 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 ${
-            wordWrap ? 'whitespace-pre-wrap break-words overflow-x-hidden' : 'overflow-x-auto'
-          }`}
+        <div className="relative">
+          {showLineNumbers && visibleHighlightedLines ? (
+            <pre
+              data-testid="code-fence-pre"
+              data-wrapped={wordWrap ? 'true' : 'false'}
+              data-numbered="true"
+              data-collapsed={isCollapsed ? 'true' : 'false'}
+              className={`py-3.5 px-3 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 ${
+                wordWrap ? 'overflow-x-hidden' : 'overflow-x-auto'
+              }`}
+            >
+              <code className="block min-w-full">
+                {visibleHighlightedLines.map((lineTokens, lineIdx) => (
+                  <span key={lineIdx} className="flex items-start">
+                    <span
+                      aria-hidden="true"
+                      className="select-none shrink-0 w-9 pr-3.5 text-right text-[11.5px] tabular-nums text-zinc-400/75 dark:text-zinc-600"
+                    >
+                      {lineIdx + 1}
+                    </span>
+                    <span
+                      className={`flex-1 min-w-0 ${
+                        wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                      }`}
+                    >
+                      {renderSyntaxTokens(lineTokens)}
+                    </span>
+                  </span>
+                ))}
+              </code>
+            </pre>
+          ) : (
+            <pre
+              data-testid="code-fence-pre"
+              data-wrapped={wordWrap ? 'true' : 'false'}
+              data-numbered="false"
+              data-collapsed={isCollapsed ? 'true' : 'false'}
+              className={`p-3.5 text-[13px] leading-[1.6] font-mono text-zinc-800 dark:text-zinc-200 ${
+                wordWrap ? 'whitespace-pre-wrap break-words overflow-x-hidden' : 'overflow-x-auto'
+              }`}
+            >
+              <code>
+                {visibleHighlightedLines
+                  ? visibleHighlightedLines.map((lineTokens, lineIdx) => (
+                      <React.Fragment key={lineIdx}>
+                        {lineIdx > 0 ? '\n' : null}
+                        {lineTokens.length > 0 ? renderSyntaxTokens(lineTokens) : null}
+                      </React.Fragment>
+                    ))
+                  : visiblePlainCode}
+              </code>
+            </pre>
+          )}
+          {isCollapsed && (
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[var(--surface-card)] via-[var(--surface-card)]/80 to-transparent"
+              />
+            </>
+          )}
+        </div>
+      )}
+
+      {isCollapsed && (
+        <button
+          type="button"
+          data-testid="code-expand-footer-btn"
+          onClick={() => setUserExpandedOverride(true)}
+          className="w-full py-2 px-3 border-t border-zinc-200/75 dark:border-white/[0.06] bg-[var(--surface-subtle)] hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] text-[11.5px] font-medium text-zinc-600 dark:text-zinc-300 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
-          <code>
-            {highlightedLines
-              ? highlightedLines.map((lineTokens, lineIdx) => (
-                  <React.Fragment key={lineIdx}>
-                    {lineIdx > 0 ? '\n' : null}
-                    {lineTokens.length > 0 ? renderSyntaxTokens(lineTokens) : null}
-                  </React.Fragment>
-                ))
-              : code}
-          </code>
-        </pre>
+          <ChevronDown className="w-3.5 h-3.5" />
+          <span>
+            Show all {lineCount} lines ({hiddenLineCount} more)
+          </span>
+        </button>
       )}
 
       {pythonRun && (
         <div
           data-testid="codeblock-python-result"
-          className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#101014]"
+          className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]"
         >
           <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-zinc-200/60 dark:border-white/[0.05] text-[11.5px]">
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-zinc-600 dark:text-zinc-300">
@@ -817,7 +933,7 @@ function CodeFenceBlock({
                   </div>
                   <pre
                     data-testid="codeblock-python-stdout"
-                    className="rounded-xl border border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50 dark:bg-[#16161B] px-3 py-2.5 text-[12px] leading-relaxed font-mono text-zinc-800 dark:text-zinc-200 overflow-auto max-h-60 whitespace-pre-wrap break-words"
+                    className="rounded-xl border border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-card)] px-3 py-2.5 text-[12px] leading-relaxed font-mono text-zinc-800 dark:text-zinc-200 overflow-auto max-h-60 whitespace-pre-wrap break-words"
                   >
                     {pythonRun.response.stdout.trimEnd()}
                   </pre>
@@ -920,9 +1036,9 @@ function MarkdownTable({
   return (
     <div
       data-testid="markdown-table-card"
-      className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden"
+      className="my-3.5 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] overflow-hidden"
     >
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-zinc-50 dark:bg-[#1A1A20]">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[var(--surface-elevated)]">
         <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
           <span className="shrink-0">
             {rows.length} {rows.length === 1 ? 'row' : 'rows'}
@@ -971,7 +1087,7 @@ function MarkdownTable({
       <div className="overflow-x-auto">
         <table className="min-w-full border-collapse text-[13.5px] leading-relaxed text-zinc-700 dark:text-zinc-300">
           <thead>
-            <tr className="border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-[#1A1A20]">
+            <tr className="border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-elevated)]/80">
               {headers.map((cell, i) => {
                 const colAlign = resolveAlignment(i);
                 const isSorted = activeSortState?.columnIndex === i;
@@ -1059,8 +1175,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
   theme = 'dark',
   sources,
   compact = false,
+  isStreaming = false,
   onRunPythonCode,
   onPreviewImage,
+  onOpenCodeInStudio,
 }) => {
   const resolvedSources = useMemo(
     () => extractIndexedSources(text, sources),
@@ -1119,8 +1237,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(({
               language={block.lang || 'code'}
               code={block.content}
               theme={theme}
+              isStreaming={isStreaming}
               onRunPythonCode={onRunPythonCode}
               onPreviewImage={onPreviewImage}
+              onOpenCodeInStudio={onOpenCodeInStudio}
             />
           );
         }

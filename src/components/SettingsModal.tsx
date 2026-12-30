@@ -13,6 +13,7 @@ import {
   GitFork,
   KeyRound,
   Mic,
+  Monitor,
   Moon,
   Palette,
   Pencil,
@@ -132,6 +133,7 @@ import { ImageGenSettingsSection } from './ImageGenSettingsSection';
 import {
   STUDIO_THEME_PRESETS,
   type StudioThemePresetId,
+  type ThemePreference,
 } from '../utils/studioTheme';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
@@ -168,8 +170,10 @@ interface SettingsModalProps {
   onPythonStatusUpdated?: (status: PythonRuntimeStatus) => void;
   initialSection?: string;
   theme?: 'dark' | 'light';
+  themePreference?: ThemePreference;
   themePreset?: StudioThemePresetId;
   onChangeTheme?: (theme: 'dark' | 'light') => void;
+  onChangeThemePreference?: (preference: ThemePreference) => void;
   onChangeThemePreset?: (preset: StudioThemePresetId) => void;
 }
 
@@ -201,8 +205,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPythonStatusUpdated,
   initialSection,
   theme = 'dark',
+  themePreference,
   themePreset = 'warm',
   onChangeTheme,
+  onChangeThemePreference,
   onChangeThemePreset,
 }) => {
   const [pullName, setPullName] = useState('');
@@ -3074,17 +3080,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Choose your color mode and Studio theme preset across chat, Library, and Studio.
+                  {(themePreference ?? theme) === 'system' && (
+                    <span className="ml-1 font-medium text-zinc-700 dark:text-zinc-300">
+                      (Following system: {theme === 'dark' ? 'Dark' : 'Light'})
+                    </span>
+                  )}
                 </p>
               </div>
-              {onChangeTheme && (
+              {(onChangeThemePreference || onChangeTheme) && (
                 <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06] shrink-0">
                   <button
                     type="button"
-                    data-testid="settings-theme-mode-dark"
-                    aria-pressed={theme === 'dark'}
-                    onClick={() => onChangeTheme('dark')}
+                    data-testid="settings-theme-mode-system"
+                    aria-pressed={(themePreference ?? theme) === 'system'}
+                    onClick={() => {
+                      if (onChangeThemePreference) onChangeThemePreference('system');
+                    }}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      theme === 'dark'
+                      (themePreference ?? theme) === 'system'
+                        ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>Auto</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-theme-mode-dark"
+                    aria-pressed={(themePreference ?? theme) === 'dark'}
+                    onClick={() => {
+                      if (onChangeThemePreference) onChangeThemePreference('dark');
+                      else onChangeTheme?.('dark');
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      (themePreference ?? theme) === 'dark'
                         ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}
@@ -3095,10 +3125,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     data-testid="settings-theme-mode-light"
-                    aria-pressed={theme === 'light'}
-                    onClick={() => onChangeTheme('light')}
+                    aria-pressed={(themePreference ?? theme) === 'light'}
+                    onClick={() => {
+                      if (onChangeThemePreference) onChangeThemePreference('light');
+                      else onChangeTheme?.('light');
+                    }}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      theme === 'light'
+                      (themePreference ?? theme) === 'light'
                         ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-50 shadow-2xs dark:shadow-none'
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                     }`}

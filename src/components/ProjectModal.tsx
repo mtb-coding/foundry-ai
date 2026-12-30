@@ -192,7 +192,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Design System, Q3 Launch, Rust Rewrite"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
+                className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-canvas)] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
               />
             </div>
 
@@ -230,7 +230,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Short summary of what chats in this project are working on"
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
+              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-canvas)] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
             />
           </div>
 
@@ -244,7 +244,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="Automatically included in every chat inside this project (coding conventions, tone, tech stack, domain rules...)"
-              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 leading-relaxed resize-y"
+              className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-canvas)] text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 leading-relaxed resize-y"
             />
           </div>
 
@@ -286,20 +286,20 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
             </div>
 
             {noteOpen && (
-              <div className="p-3 rounded-xl border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#111113] space-y-2">
+              <div className="p-3 rounded-xl border border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-canvas)] space-y-2">
                 <input
                   type="text"
                   value={noteName}
                   onChange={(e) => setNoteName(e.target.value)}
                   placeholder="Filename (e.g. architecture.md or api-spec.json)"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
                 />
                 <textarea
                   rows={3}
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
                   placeholder="Paste reference notes, schema, or guidelines..."
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 resize-y"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 resize-y"
                 />
                 <div className="flex justify-end gap-1.5">
                   <button

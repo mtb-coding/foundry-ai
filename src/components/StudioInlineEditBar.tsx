@@ -76,7 +76,7 @@ export const StudioInlineEditBar: React.FC<StudioInlineEditBarProps> = ({
   return (
     <div
       data-testid="studio-inline-edit-bar"
-      className="border-t border-zinc-200/90 dark:border-white/[0.09] bg-white/95 dark:bg-[#141419]/95 backdrop-blur-md px-4 py-3 shadow-lg"
+      className="border-t border-zinc-200/90 dark:border-white/[0.09] bg-[var(--surface-card)]/95 backdrop-blur-md px-4 py-3 shadow-lg"
     >
       {!proposal ? (
         <div className="space-y-2.5">
@@ -147,7 +147,7 @@ export const StudioInlineEditBar: React.FC<StudioInlineEditBarProps> = ({
               }}
               disabled={isApplying}
               placeholder={`Tell ${modelShortName} how to rewrite this selection... (Enter to apply)`}
-              className="flex-1 min-w-0 bg-zinc-50 dark:bg-[#0E0E12] border border-zinc-200 dark:border-white/[0.1] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500 dark:focus:border-zinc-400 disabled:opacity-60"
+              className="flex-1 min-w-0 bg-[var(--surface-canvas)] border border-zinc-200 dark:border-white/[0.1] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500 dark:focus:border-zinc-400 disabled:opacity-60"
             />
             {isApplying ? (
               <button
@@ -240,7 +240,7 @@ export const StudioInlineEditBar: React.FC<StudioInlineEditBarProps> = ({
           )}
 
           {proposalDiff && (
-            <div className="max-h-36 overflow-auto rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#0C0C0F] font-mono text-[11.5px] leading-5">
+            <div className="max-h-36 overflow-auto rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-canvas)]/80 font-mono text-[11.5px] leading-5">
               {proposalDiff.lines.map((line, idx) => (
                 <div
                   key={idx}

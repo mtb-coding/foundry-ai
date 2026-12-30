@@ -457,7 +457,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
           type="button"
           data-testid="deep-research-expand-bar"
           onClick={() => setCollapsed(false)}
-          className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border border-zinc-200/90 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#141418] hover:border-zinc-300 dark:hover:border-white/[0.15] text-xs transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border border-zinc-200/90 dark:border-white/[0.08] bg-[var(--surface-card)]/95 hover:border-zinc-300 dark:hover:border-white/[0.15] text-xs transition-colors cursor-pointer"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
             {isStreaming ? (
@@ -477,7 +477,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
           <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         </button>
       ) : (
-        <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#141418] overflow-hidden">
+        <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.08] bg-[var(--surface-card)]/95 overflow-hidden">
           <div
             className={`flex flex-col md:flex-row transition-[height] duration-200 ${
               tallMode ? 'md:h-[640px]' : 'md:h-[460px]'
@@ -486,7 +486,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
             {/* Left Vertical Stepper Rail */}
             <aside
               aria-label="Research stages"
-              className="w-full md:w-[228px] md:h-full shrink-0 border-b md:border-b-0 md:border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-100/60 dark:bg-[#111115] p-3.5 flex flex-col justify-between gap-3"
+              className="w-full md:w-[228px] md:h-full shrink-0 border-b md:border-b-0 md:border-r border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-subtle)]/60 p-3.5 flex flex-col justify-between gap-3"
             >
               <div className="space-y-3.5 min-h-0 md:overflow-y-auto pr-0.5">
                 <div className="flex items-start justify-between gap-2">
@@ -615,7 +615,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
             data-testid="deep-research-pages-pill"
             onClick={() => setPagesOpen((v) => !v)}
             aria-expanded={pagesOpen}
-            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-full border border-zinc-200/90 dark:border-white/[0.1] bg-white dark:bg-[#18181D] hover:border-zinc-300 dark:hover:border-white/[0.18] text-xs text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-full border border-zinc-200/90 dark:border-white/[0.1] bg-[var(--surface-panel)] hover:border-zinc-300 dark:hover:border-white/[0.18] text-xs text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
           >
             {uniqueDomains.length > 0 && (
               <span className="inline-flex items-center -space-x-1.5">
@@ -638,7 +638,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
           {pagesOpen && (
             <div
               data-testid="deep-research-pages-drawer"
-              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/90 dark:bg-[#141418] p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/90 p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
             >
               {timeline.uniquePages.map((page, idx) => (
                 <a
@@ -646,7 +646,7 @@ export const DeepResearchPanel: React.FC<DeepResearchPanelProps> = ({
                   href={page.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group/link flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/70 dark:border-white/[0.06] bg-white dark:bg-[#1A1A20] hover:border-zinc-300 dark:hover:border-white/[0.16] text-xs transition-colors min-w-0"
+                  className="group/link flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-elevated)] hover:border-zinc-300 dark:hover:border-white/[0.16] text-xs transition-colors min-w-0"
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <DomainBadge domain={page.domain} />

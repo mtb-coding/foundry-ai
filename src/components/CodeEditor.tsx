@@ -273,7 +273,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     <div
       ref={hostRef}
       aria-label={ariaLabel}
-      className="h-full w-full overflow-hidden bg-white dark:bg-[#0E0E11]"
+      className="h-full w-full overflow-hidden bg-[var(--surface-canvas)]"
     />
   );
 };

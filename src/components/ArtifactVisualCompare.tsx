@@ -107,9 +107,9 @@ const VisualVersionPane: React.FC<{
   return (
     <div
       data-testid={testId}
-      className="flex flex-col min-h-0 h-full overflow-hidden bg-white dark:bg-[#0E0E11]"
+      className="flex flex-col min-h-0 h-full overflow-hidden bg-[var(--surface-canvas)]"
     >
-      <div className="shrink-0 px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#16161A] flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-300">
+      <div className="shrink-0 px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-subtle)]/90 flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-600 dark:text-zinc-300">
         <span className="truncate">
           v{version.version}
           {version.label ? ` · ${version.label}` : ''}

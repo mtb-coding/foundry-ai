@@ -134,7 +134,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
               disabled={releasesState.loading}
               aria-label="Check for updates"
               title="Check mtb-coding/foundry-ai for new releases"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-card)] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors disabled:opacity-60"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${releasesState.loading ? 'animate-spin' : ''}`}
@@ -146,7 +146,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="changelog-github-link"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-card)] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors"
             >
               <span>GitHub</span>
               <ExternalLink className="w-3 h-3 text-zinc-400" />
@@ -164,7 +164,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
         </div>
 
         {/* Status Banner */}
-        <div className="px-5 py-3 border-b border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50/70 dark:bg-[#111113] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="px-5 py-3 border-b border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-canvas)]/70 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             {releasesState.loading ? (
               <>
@@ -258,7 +258,7 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                   href={releasesState.latestReleaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#16161A] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-card)] hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 transition-colors"
                 >
                   <span>Notes</span>
                   <ArrowUpRight className="w-3 h-3 text-zinc-400" />
@@ -373,8 +373,8 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({
                   data-testid="changelog-release-card"
                   className={`rounded-xl border p-4 transition-colors ${
                     isLatest
-                      ? 'border-zinc-300 dark:border-white/[0.14] bg-white dark:bg-[#141418]'
-                      : 'border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/60 dark:bg-[#111113]'
+                      ? 'border-zinc-300 dark:border-white/[0.14] bg-[var(--surface-card)]'
+                      : 'border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/60'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-zinc-200/70 dark:border-white/[0.06]">

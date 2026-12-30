@@ -161,7 +161,7 @@ const StreamingToolOutputBox: React.FC<{ text: string; maximized?: boolean }> = 
       ref={preRef}
       onScroll={handleScroll}
       data-testid="streaming-tool-output"
-      className={`mt-2 text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 bg-zinc-100/80 dark:bg-[#0B0B0E] border border-zinc-200/80 dark:border-white/[0.06] rounded-lg p-2.5 overflow-auto whitespace-pre-wrap ${
+      className={`mt-2 text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 bg-[var(--surface-subtle)]/80 border border-zinc-200/80 dark:border-white/[0.06] rounded-lg p-2.5 overflow-auto whitespace-pre-wrap ${
         maximized ? 'max-h-64' : 'max-h-36'
       }`}
     >
@@ -285,7 +285,7 @@ const PythonStepDrawer: React.FC<{
       )}
 
       {code && (
-        <div className="rounded-md border border-zinc-200/70 dark:border-white/[0.06] bg-white/90 dark:bg-[#0D0D11] overflow-hidden">
+        <div className="rounded-md border border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-canvas)]/90 overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-zinc-200/60 dark:border-white/[0.06] text-[10.5px] font-mono text-zinc-500 dark:text-zinc-400">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="font-medium text-zinc-700 dark:text-zinc-300 shrink-0">Python</span>
@@ -345,7 +345,7 @@ const PythonStepDrawer: React.FC<{
           <div className="text-[10.5px] font-mono font-medium text-zinc-500 dark:text-zinc-400">
             Output
           </div>
-          <pre className="rounded-md bg-white/80 dark:bg-[#0D0D11] border border-zinc-200/60 dark:border-white/[0.06] px-2.5 py-2 text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 max-h-48 overflow-auto whitespace-pre-wrap break-words">
+          <pre className="rounded-md bg-[var(--surface-canvas)]/80 border border-zinc-200/60 dark:border-white/[0.06] px-2.5 py-2 text-[11.5px] font-mono leading-relaxed text-zinc-700 dark:text-zinc-300 max-h-48 overflow-auto whitespace-pre-wrap break-words">
             {parsed.stdout}
           </pre>
         </div>
@@ -1054,7 +1054,7 @@ export const AgentActivityTimeline: React.FC<AgentActivityTimelineProps> = React
                   onClick={() => handleCopyStepDetail(step.id, copyPayload)}
                   aria-label="Copy tool output"
                   title="Copy output"
-                  className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-sans text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 bg-white/80 dark:bg-[#16161C]/90 border border-zinc-200/80 dark:border-white/[0.08] opacity-0 group-hover/drawer:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                  className="absolute top-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-sans text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 bg-[var(--surface-card)]/90 border border-zinc-200/80 dark:border-white/[0.08] opacity-0 group-hover/drawer:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                 >
                   {copiedStepId === step.id ? (
                     <>

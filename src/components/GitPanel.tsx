@@ -172,7 +172,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
   if (!effectiveDir) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-6 text-center bg-white dark:bg-[#0E0E11]">
+      <div className="h-full flex flex-col items-center justify-center p-6 text-center bg-[var(--surface-canvas)]">
         <div className="w-11 h-11 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-white/[0.08] flex items-center justify-center mb-3.5 text-zinc-500 dark:text-zinc-400">
           <FolderGit2 className="w-5 h-5" />
         </div>
@@ -206,9 +206,9 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   }
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-[#0E0E11] text-zinc-900 dark:text-zinc-200 overflow-hidden">
+    <div className="h-full flex flex-col bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-200 overflow-hidden">
       {/* Branch & Refresh Header */}
-      <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[#FAFAFA] dark:bg-[#121216] flex items-center justify-between gap-2">
+      <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <GitBranch className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           {status?.isRepo && (status.branches?.length || 0) > 0 ? (
@@ -217,10 +217,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               value={status.branch || ''}
               disabled={busyAction !== null}
               onChange={(e) => void handleCheckout(e.target.value, false)}
-              className="bg-white dark:bg-[#18181D] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-1 text-xs font-mono text-zinc-800 dark:text-zinc-200 max-w-[170px] truncate focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+              className="bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-1 text-xs font-mono text-zinc-800 dark:text-zinc-200 max-w-[170px] truncate focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
             >
               {status.branches!.map((b) => (
-                <option key={b} value={b} className="bg-white dark:bg-[#18181B]">
+                <option key={b} value={b} className="bg-[var(--surface-panel)]">
                   {b}
                 </option>
               ))}
@@ -243,7 +243,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               type="button"
               onClick={() => setShowBranchCreate((v) => !v)}
               title="Create new branch"
-              className="px-2 py-1 rounded-md text-[11px] bg-white hover:bg-zinc-100 dark:bg-[#18181D] dark:hover:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-300 flex items-center gap-1 transition-colors"
+              className="px-2 py-1 rounded-md text-[11px] bg-[var(--surface-panel)] hover:bg-zinc-100 dark:hover:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-300 flex items-center gap-1 transition-colors"
             >
               <Plus className="w-3 h-3" />
               Branch
@@ -254,7 +254,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             onClick={() => void refreshStatus()}
             disabled={loading}
             title="Refresh Git status"
-            className="p-1.5 rounded-md bg-white hover:bg-zinc-100 dark:bg-[#18181D] dark:hover:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.09] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
+            className="p-1.5 rounded-md bg-[var(--surface-panel)] hover:bg-zinc-100 dark:hover:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.09] text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -268,14 +268,14 @@ export const GitPanel: React.FC<GitPanelProps> = ({
             e.preventDefault();
             void handleCheckout(newBranchName, true);
           }}
-          className="px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#101014] flex items-center gap-2"
+          className="px-3.5 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)] flex items-center gap-2"
         >
           <input
             type="text"
             value={newBranchName}
             onChange={(e) => setNewBranchName(e.target.value)}
             placeholder="feature/my-branch"
-            className="flex-1 bg-white dark:bg-[#18181D] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2.5 py-1 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
+            className="flex-1 bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2.5 py-1 text-xs font-mono text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600"
           />
           <button
             type="submit"
@@ -332,7 +332,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   ? `Commit message for ${stagedEntries.length} staged file${stagedEntries.length === 1 ? '' : 's'}…`
                   : 'Stage files below, then write a commit message…'
               }
-              className="w-full bg-zinc-50 dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 resize-none"
+              className="w-full bg-[var(--surface-card)] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-600 resize-none"
             />
             <div className="flex items-center justify-end gap-2">
               <button
@@ -347,7 +347,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           </form>
 
           {/* Staged Changes */}
-          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#121216] overflow-hidden">
+          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 overflow-hidden">
             <div className="px-3 py-2 border-b border-zinc-200/70 dark:border-white/[0.07] flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Staged Changes ({stagedEntries.length})
@@ -402,7 +402,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           </div>
 
           {/* Unstaged / Untracked Changes */}
-          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#121216] overflow-hidden">
+          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 overflow-hidden">
             <div className="px-3 py-2 border-b border-zinc-200/70 dark:border-white/[0.07] flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                 Changes ({unstagedEntries.length})
@@ -475,8 +475,8 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
           {/* Diff Viewer */}
           {selectedFile && (
-            <div className="rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#0B0B0E] overflow-hidden">
-              <div className="px-3 py-1.5 border-b border-zinc-200 dark:border-white/[0.07] bg-white dark:bg-[#121216] flex items-center justify-between text-[11px]">
+            <div className="rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-canvas)] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-zinc-200 dark:border-white/[0.07] bg-[var(--surface-card)] flex items-center justify-between text-[11px]">
                 <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
                   {selectedFile.path}{' '}
                   <span className="text-zinc-500">({selectedFile.staged ? 'staged' : 'working'})</span>
@@ -515,7 +515,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
 
           {/* Recent Commits Collapsible */}
           {(status.recentCommits?.length || 0) > 0 && (
-            <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#121216] overflow-hidden">
+            <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowHistory((v) => !v)}

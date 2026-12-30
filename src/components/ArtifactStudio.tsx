@@ -151,7 +151,7 @@ const MermaidDiagramView: React.FC<{
 
   if (isStreaming) {
     return (
-      <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+      <div className="w-full h-full flex flex-col bg-[var(--surface-canvas)]">
         <div className="px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] text-xs font-mono text-zinc-500 dark:text-zinc-400">
           Streaming Mermaid diagram... SVG renders automatically on completion
         </div>
@@ -181,7 +181,7 @@ const MermaidDiagramView: React.FC<{
             </button>
           )}
         </div>
-        <pre className="p-4 rounded-xl border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] text-[12.5px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
+        <pre className="p-4 rounded-xl border border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-card)] text-[12.5px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
           {code}
         </pre>
       </div>
@@ -200,7 +200,7 @@ const MermaidDiagramView: React.FC<{
     <div className="w-full h-full flex items-center justify-center p-6 overflow-auto">
       <div
         data-testid="mermaid-svg-container"
-        className="w-full max-w-4xl p-6 rounded-2xl border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#16161A] overflow-auto flex items-center justify-center [&_svg]:w-full [&_svg]:max-w-3xl [&_svg]:h-auto"
+        className="w-full max-w-4xl p-6 rounded-2xl border border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-card)] overflow-auto flex items-center justify-center [&_svg]:w-full [&_svg]:max-w-3xl [&_svg]:h-auto"
         dangerouslySetInnerHTML={{ __html: svg }}
       />
     </div>
@@ -921,8 +921,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
   if (!artifact) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-8 text-center bg-white dark:bg-[#0E0E11]">
-        <div className="w-11 h-11 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#16161A] flex items-center justify-center mb-4">
+      <div className="h-full flex flex-col items-center justify-center p-8 text-center bg-[var(--surface-canvas)]">
+        <div className="w-11 h-11 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] flex items-center justify-center mb-4">
           <Layers className="w-5 h-5 text-zinc-500 dark:text-zinc-400" />
         </div>
         <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-1.5">
@@ -1205,7 +1205,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       return (
         <div
           data-testid="document-paper-preview"
-          className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-zinc-200/70 dark:bg-[#09090B] flex flex-col items-center"
+          className="w-full h-full overflow-y-auto p-6 sm:p-8 bg-[var(--surface-subtle)]/70 flex flex-col items-center"
         >
           <div
             className={`w-full ${
@@ -1225,7 +1225,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
     }
     if (artifact.type === 'markdown') {
       return (
-        <div className="w-full h-full overflow-y-auto p-8 bg-white dark:bg-[#0E0E11]">
+        <div className="w-full h-full overflow-y-auto p-8 bg-[var(--surface-canvas)]">
           <div className="max-w-2xl mx-auto">
             <MarkdownRenderer text={effectiveContent} theme={theme} />
           </div>
@@ -1246,9 +1246,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
   };
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+    <div className="h-full flex flex-col bg-[var(--surface-canvas)]">
       {/* Studio Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#0E0E11]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/70">
         <div className="flex items-center gap-2 min-w-0">
           {allArtifacts.length > 1 ? (
             <select
@@ -1256,7 +1256,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               data-testid="artifact-switcher-select"
               value={artifact.id}
               onChange={(e) => onSelectArtifact(e.target.value)}
-              className="text-xs font-semibold bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-1.5 text-zinc-900 dark:text-zinc-100 max-w-[180px] truncate"
+              className="text-xs font-semibold bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2.5 py-1.5 text-zinc-900 dark:text-zinc-100 max-w-[180px] truncate"
             >
               {allArtifacts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -1277,7 +1277,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               title="Switch artifact renderer format (creates an undoable version)"
               value={artifact.type}
               onChange={(e) => onChangeArtifactType(artifact.id, e.target.value as ArtifactType)}
-              className="text-xs font-mono bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.08] rounded-lg px-2 py-1 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors cursor-pointer shrink-0"
+              className="text-xs font-mono bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.08] rounded-lg px-2 py-1 text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors cursor-pointer shrink-0"
             >
               {ARTIFACT_FORMAT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -1312,7 +1312,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               {historyOpen && (
                 <div
                   data-testid="artifact-history-popover"
-                  className="absolute left-0 top-full mt-1.5 z-40 w-80 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl overflow-hidden"
+                  className="absolute left-0 top-full mt-1.5 z-40 w-80 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl overflow-hidden"
                 >
                   <div className="px-3.5 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -1567,7 +1567,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 aria-label="Page size"
                 value={pageSize}
                 onChange={(e) => setPageSize(e.target.value as DocumentPageSize)}
-                className="text-xs font-mono bg-white dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-1.5 py-1 text-zinc-700 dark:text-zinc-300"
+                className="text-xs font-mono bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-1.5 py-1 text-zinc-700 dark:text-zinc-300"
               >
                 <option value="letter">Letter</option>
                 <option value="a4">A4</option>
@@ -1659,7 +1659,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       {isPaginatedDocument && (viewTab === 'preview' || viewTab === 'split') && !artifact.isStreaming && (
         <div
           data-testid="document-studio-controls"
-          className="shrink-0 px-4 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#131317] flex flex-wrap items-center justify-between gap-2 text-xs"
+          className="shrink-0 px-4 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] flex flex-wrap items-center justify-between gap-2 text-xs"
         >
           <div className="flex items-center gap-1.5">
             <button
@@ -1676,7 +1676,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
               data-testid="document-page-jump"
               value={pageInfo.currentPage}
               onChange={(e) => triggerJumpToPage(Number(e.target.value))}
-              className="text-xs font-mono tabular-nums bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-0.5 text-zinc-700 dark:text-zinc-200"
+              className="text-xs font-mono tabular-nums bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-0.5 text-zinc-700 dark:text-zinc-200"
             >
               {Array.from({ length: Math.max(1, pageInfo.totalPages) }, (_, idx) => (
                 <option key={idx + 1} value={idx + 1}>
@@ -1712,7 +1712,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                 const raw = e.target.value;
                 setZoom(raw === 'fit' ? 'fit' : (Number(raw) as DocumentZoomMode));
               }}
-              className="text-xs font-mono tabular-nums bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-0.5 text-zinc-700 dark:text-zinc-200"
+              className="text-xs font-mono tabular-nums bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 py-0.5 text-zinc-700 dark:text-zinc-200"
             >
               <option value="fit">Fit</option>
               <option value="0.75">75%</option>
@@ -1735,9 +1735,9 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
       {/* Main Viewport Body */}
       <div className="flex-1 min-h-0 relative overflow-hidden flex flex-col">
         {viewTab === 'preview' && (
-          <div className="flex-1 min-h-0 flex flex-col items-center bg-zinc-100 dark:bg-[#09090B] overflow-auto">
+          <div className="flex-1 min-h-0 flex flex-col items-center bg-[var(--surface-subtle)] overflow-auto">
             {artifact.type === 'react' && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+              <div className="w-full h-full flex flex-col bg-[var(--surface-canvas)]">
                 <div
                   className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
@@ -1754,7 +1754,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {artifact.type === 'react' && !artifact.isStreaming && (
-              <div className={`h-full flex-1 flex flex-col bg-white dark:bg-[#0E0E11] ${viewportWidthClass}`}>
+              <div className={`h-full flex-1 flex flex-col bg-[var(--surface-canvas)] ${viewportWidthClass}`}>
                 <iframe
                   key={`react-${reloadNonce}`}
                   ref={iframeRef}
@@ -1768,7 +1768,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {artifact.type === 'html' && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+              <div className="w-full h-full flex flex-col bg-[var(--surface-canvas)]">
                 <div
                   className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
@@ -1798,7 +1798,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {artifact.type === 'svg' && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+              <div className="w-full h-full flex flex-col bg-[var(--surface-canvas)]">
                 <div
                   className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
@@ -1839,7 +1839,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             )}
 
             {isHtmlDocArtifact && artifact.isStreaming && (
-              <div className="w-full h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+              <div className="w-full h-full flex flex-col bg-[var(--surface-canvas)]">
                 <div
                   className={`px-4 py-2 border-b border-zinc-200 dark:border-white/[0.07] text-xs font-mono ${
                     isStreamActive ? 'text-blue-500' : 'text-amber-600 dark:text-amber-300'
@@ -1900,8 +1900,8 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
             data-testid="document-split-editor"
             className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-zinc-200/80 dark:divide-white/[0.07] overflow-hidden"
           >
-            <div className="min-h-0 flex flex-col bg-white dark:bg-[#0E0E11] overflow-hidden">
-              <div className="px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#131317] flex items-center justify-between text-[11px] font-mono text-zinc-500">
+            <div className="min-h-0 flex flex-col bg-[var(--surface-canvas)] overflow-hidden">
+              <div className="px-3 py-1.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]/70 flex items-center justify-between text-[11px] font-mono text-zinc-500">
                 <span>
                   {isLatexArtifact ? 'LaTeX Source (live preview)' : 'Document Source (live preview)'}
                 </span>
@@ -1932,7 +1932,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
         )}
 
         {viewTab === 'code' && (
-          <div className="flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#0E0E11]">
+          <div className="flex-1 min-h-0 overflow-hidden bg-[var(--surface-canvas)]">
             <CodeEditor
               value={effectiveContent}
               language={artifact.language}
@@ -1982,7 +1982,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
           return (
             <div
-              className={`flex-1 min-h-0 flex flex-col bg-white dark:bg-[#0E0E11] p-4 ${
+              className={`flex-1 min-h-0 flex flex-col bg-[var(--surface-canvas)] p-4 ${
                 effectiveDiffLayout === 'visual' ? 'overflow-hidden' : 'overflow-auto'
               }`}
             >
@@ -1994,7 +1994,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     data-testid="diff-base-select"
                     value={safeBaseIdx}
                     onChange={(e) => setDiffBaseIdx(Number(e.target.value))}
-                    className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
+                    className="bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
                   >
                     {versions.map((v, idx) => (
                       <option key={`base-${v.version}`} value={idx}>
@@ -2020,7 +2020,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                     data-testid="diff-target-select"
                     value={safeTargetIdx}
                     onChange={(e) => setDiffTargetIdx(Number(e.target.value))}
-                    className="bg-zinc-50 dark:bg-[#18181B] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
+                    className="bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-2 py-1 text-zinc-900 dark:text-zinc-100"
                   >
                     {versions.map((v, idx) => (
                       <option key={`target-${v.version}`} value={idx}>
@@ -2123,7 +2123,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                   className="font-mono text-[12px] leading-6 border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-x-auto"
                 >
                   <div className="min-w-[600px]">
-                    <div className="grid grid-cols-2 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#16161A] text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    <div className="grid grid-cols-2 border-b border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-subtle)]/90 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                       <div className="px-3 py-1 border-r border-zinc-200/80 dark:border-white/[0.08]">
                         v{diffBaseVersion.version}
                       </div>
@@ -2141,7 +2141,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                               row.leftType === 'remove'
                                 ? 'bg-red-500/12 text-red-700 dark:text-red-300'
                                 : row.leftType === 'empty'
-                                ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                                ? 'bg-[var(--surface-card)] text-zinc-400'
                                 : 'text-zinc-600 dark:text-zinc-400'
                             }`}
                           >
@@ -2157,7 +2157,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
                               row.rightType === 'add'
                                 ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                                 : row.rightType === 'empty'
-                                ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                                ? 'bg-[var(--surface-card)] text-zinc-400'
                                 : 'text-zinc-600 dark:text-zinc-400'
                             }`}
                           >
@@ -2278,7 +2278,7 @@ export const ArtifactStudio: React.FC<ArtifactStudioProps> = ({
 
         {/* Runtime Error & Console Bar (React Preview) */}
         {(runtimeError || consoleLogs.length > 0) && viewTab === 'preview' && (
-          <div className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#141418]">
+          <div className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]">
             <div className="flex items-center justify-between px-4 py-2">
               <button
                 type="button"

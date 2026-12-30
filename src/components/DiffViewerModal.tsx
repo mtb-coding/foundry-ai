@@ -89,7 +89,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="shrink-0 px-5 py-3.5 border-b border-zinc-200/80 dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-zinc-50/70 dark:bg-[#16161A]">
+        <div className="shrink-0 px-5 py-3.5 border-b border-zinc-200/80 dark:border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-[var(--surface-card)]/70">
           <div className="flex items-center gap-2.5 min-w-0">
             <FileDiff className="w-4 h-4 text-zinc-600 dark:text-zinc-300 shrink-0" />
             <div className="min-w-0">
@@ -178,7 +178,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
           <div className="flex-1 min-h-0 flex overflow-hidden">
             {/* Changed Files Sidebar */}
             {entries.length > 1 && (
-              <aside className="w-64 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#0B0B0D] overflow-y-auto p-2 space-y-1">
+              <aside className="w-64 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/50 overflow-y-auto p-2 space-y-1">
                 <div className="px-2 py-1 text-[11px] font-medium text-zinc-400">
                   Changed Files
                 </div>
@@ -232,8 +232,8 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
 
             {/* Diff Pane */}
             {activeEntry && (
-              <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-white dark:bg-[#0E0E11]">
-                <div className="shrink-0 px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/60 dark:bg-[#131317] flex items-center justify-between text-xs font-mono">
+              <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[var(--surface-canvas)]">
+                <div className="shrink-0 px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]/60 flex items-center justify-between text-xs font-mono">
                   <span className="text-zinc-800 dark:text-zinc-200 truncate">
                     {activeEntry.path}
                   </span>
@@ -264,7 +264,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
                       data-testid="diff-side-by-side-grid"
                       className="min-w-[680px] divide-y divide-zinc-100 dark:divide-white/[0.04]"
                     >
-                      <div className="grid grid-cols-2 sticky top-0 z-10 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-100/95 dark:bg-[#16161A] text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                      <div className="grid grid-cols-2 sticky top-0 z-10 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-subtle)]/95 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                         <div className="px-3 py-1 border-r border-zinc-200/80 dark:border-white/[0.07]">
                           Before
                         </div>
@@ -277,7 +277,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
                               row.leftType === 'remove'
                                 ? 'bg-red-500/12 text-red-700 dark:text-red-300'
                                 : row.leftType === 'empty'
-                                ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                                ? 'bg-[var(--surface-card)] text-zinc-400'
                                 : 'text-zinc-700 dark:text-zinc-300'
                             }`}
                           >
@@ -296,7 +296,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
                               row.rightType === 'add'
                                 ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                                 : row.rightType === 'empty'
-                                ? 'bg-zinc-50 dark:bg-[#131317] text-zinc-400'
+                                ? 'bg-[var(--surface-card)] text-zinc-400'
                                 : 'text-zinc-700 dark:text-zinc-300'
                             }`}
                           >

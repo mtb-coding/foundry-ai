@@ -274,10 +274,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   return (
     <div
       data-testid="terminal-panel"
-      className="h-full flex flex-col bg-white dark:bg-[#0E0E11] text-zinc-900 dark:text-zinc-100"
+      className="h-full flex flex-col bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100"
     >
       {/* Top Toolbar */}
-      <div className="shrink-0 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[#FAFAFA] dark:bg-[#121216] space-y-2">
+      <div className="shrink-0 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[var(--surface-card)] space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <TerminalIcon className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
@@ -340,13 +340,13 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
             placeholder="Run persistent command (e.g. npm run dev, pytest -f, or blank for shell)..."
-            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-white dark:bg-[#18181D] border border-zinc-200 dark:border-white/[0.09] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600"
+            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-[var(--surface-panel)] border border-zinc-200 dark:border-white/[0.09] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600"
           />
           <button
             type="submit"
             data-testid="terminal-start-cmd-btn"
             disabled={starting}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1C1C22] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-elevated)] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors shrink-0"
           >
             <Play className="w-3 h-3" />
             Start
@@ -362,7 +362,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
 
       {/* Session Strip */}
       {sessions.length > 0 && (
-        <div className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 overflow-x-auto border-b border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50/70 dark:bg-[#101014]">
+        <div className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 overflow-x-auto border-b border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-canvas)]/70">
           {sessions.map((sess) => {
             const active = sess.id === selectedId;
             return (
@@ -370,7 +370,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                 key={sess.id}
                 className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg text-[11px] border shrink-0 transition-colors ${
                   active
-                    ? 'bg-white dark:bg-[#222228] border-zinc-300 dark:border-white/[0.16] text-zinc-950 dark:text-zinc-100'
+                    ? 'bg-[var(--surface-elevated)] border-zinc-300 dark:border-white/[0.16] text-zinc-950 dark:text-zinc-100'
                     : 'bg-transparent border-transparent text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]'
                 }`}
               >

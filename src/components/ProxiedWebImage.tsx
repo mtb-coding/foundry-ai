@@ -78,7 +78,7 @@ export const ProxiedWebImage: React.FC<ProxiedWebImageProps> = ({ image, compact
     return (
       <figure
         data-testid="proxied-web-image-loading"
-        className={`rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50 dark:bg-[#16161A] overflow-hidden ${
+        className={`rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] overflow-hidden ${
           compact ? 'my-1.5 max-w-sm' : 'my-2.5'
         }`}
       >
@@ -99,7 +99,7 @@ export const ProxiedWebImage: React.FC<ProxiedWebImageProps> = ({ image, compact
     return (
       <figure
         data-testid="proxied-web-image-error"
-        className="my-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] px-3.5 py-2.5"
+        className="my-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 px-3.5 py-2.5"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -142,11 +142,11 @@ export const ProxiedWebImage: React.FC<ProxiedWebImageProps> = ({ image, compact
     <>
       <figure
         data-testid="proxied-web-image"
-        className={`group rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#16161A] overflow-hidden ${
+        className={`group rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 overflow-hidden ${
           compact ? 'my-1.5 max-w-md' : 'my-2.5'
         }`}
       >
-        <div className="relative flex items-center justify-center bg-zinc-100/70 dark:bg-[#0B0B0D] overflow-hidden">
+        <div className="relative flex items-center justify-center bg-[var(--surface-subtle)]/70 overflow-hidden">
           <img
             src={blobUrl}
             alt={image.alt}
@@ -168,7 +168,7 @@ export const ProxiedWebImage: React.FC<ProxiedWebImageProps> = ({ image, compact
         </div>
 
         <figcaption
-          className={`px-3 py-2 border-t border-zinc-200/80 dark:border-white/[0.07] bg-white/80 dark:bg-[#16161A] text-xs ${
+          className={`px-3 py-2 border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]/80 text-xs ${
             compact ? 'flex flex-col gap-1' : 'flex items-center justify-between gap-2'
           }`}
         >

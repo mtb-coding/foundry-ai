@@ -170,7 +170,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
   const enabledCount = skills.filter((s) => s.enabled).length;
 
   const fieldClass =
-    'w-full px-3 py-2 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
+    'w-full px-3 py-2 text-xs bg-[var(--surface-card)] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
 
   return (
     <div
@@ -258,7 +258,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search skills..."
-                  className="w-48 pl-8 pr-2.5 py-1.5 text-xs bg-zinc-50 dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.09] rounded-lg text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.22] transition-colors"
+                  className="w-48 pl-8 pr-2.5 py-1.5 text-xs bg-[var(--surface-canvas)] border border-zinc-200 dark:border-white/[0.09] rounded-lg text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.22] transition-colors"
                 />
               </div>
               <button
@@ -285,7 +285,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
             <form
               onSubmit={handleSubmit}
               data-testid="skill-editor-form"
-              className="p-4 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/80 dark:bg-[#111113] space-y-3.5"
+              className="p-4 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-canvas)]/80 space-y-3.5"
             >
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -402,7 +402,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
 
           {/* Filter Tabs */}
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06]">
+            <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06]">
               {(
                 [
                   ['all', 'All'],
@@ -417,7 +417,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                   onClick={() => setFilterTab(tab)}
                   className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
                     filterTab === tab
-                      ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -444,8 +444,8 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                   data-testid={`skill-card-${skill.slug}`}
                   className={`px-4 py-3.5 rounded-xl border transition-colors ${
                     skill.enabled
-                      ? 'border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#111113]'
-                      : 'border-zinc-200/50 dark:border-white/[0.04] bg-zinc-50/30 dark:bg-[#111113]/50 opacity-60'
+                      ? 'border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/50'
+                      : 'border-zinc-200/50 dark:border-white/[0.04] bg-[var(--surface-canvas)]/50 opacity-60'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-4">
@@ -550,7 +550,7 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]/80 flex items-center justify-between gap-2">
+        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/80 flex items-center justify-between gap-2">
           <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
             Type <code className="font-mono text-zinc-700 dark:text-zinc-200">/</code> in the chat
             box to invoke any enabled skill.

@@ -50,6 +50,25 @@ export function resolveStudioThemePreset(raw?: string | null): StudioThemePreset
   return 'warm';
 }
 
+export type ThemePreference = 'system' | 'dark' | 'light';
+
+export function resolveThemePreference(raw?: string | null): ThemePreference {
+  if (raw === 'light' || raw === 'dark' || raw === 'system') {
+    return raw;
+  }
+  return 'dark';
+}
+
+export function resolveEffectiveTheme(
+  preference: ThemePreference,
+  systemPrefersDark: boolean
+): 'dark' | 'light' {
+  if (preference === 'system') {
+    return systemPrefersDark ? 'dark' : 'light';
+  }
+  return preference;
+}
+
 export function getStudioThemePreset(id: StudioThemePresetId): StudioThemePreset {
   return STUDIO_THEME_PRESETS.find((p) => p.id === id) || STUDIO_THEME_PRESETS[0];
 }

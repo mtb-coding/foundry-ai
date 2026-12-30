@@ -242,7 +242,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
   };
 
   const fieldClass =
-    'px-3 py-2 text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
+    'px-3 py-2 text-xs bg-[var(--surface-card)] border border-zinc-200 dark:border-white/[0.1] rounded-xl text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
 
   return (
     <div
@@ -272,14 +272,14 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06]">
+            <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06]">
               <button
                 type="button"
                 data-testid="memory-tab-saved"
                 onClick={() => setModalTab('saved')}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                   modalTab === 'saved'
-                    ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                    ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                     : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
@@ -291,7 +291,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                 onClick={() => setModalTab('import')}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors inline-flex items-center gap-1 ${
                   modalTab === 'import'
-                    ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                    ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                     : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                 }`}
               >
@@ -335,7 +335,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
           {modalTab === 'import' ? (
             <div className="space-y-4">
               {/* Step 1: Copy Simple Natural Export Prompt */}
-              <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#111113] space-y-2.5">
+              <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-canvas)]/70 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-[11px] font-bold flex items-center justify-center shrink-0">
@@ -356,13 +356,13 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                   </button>
                 </div>
 
-                <pre className="p-3 rounded-lg bg-white dark:bg-[#18181c] border border-zinc-200/80 dark:border-white/[0.07] text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed select-all">
+                <pre className="p-3 rounded-lg bg-[var(--surface-panel)] border border-zinc-200/80 dark:border-white/[0.07] text-[11px] font-mono text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed select-all">
                   {EXTERNAL_MEMORY_EXPORT_PROMPT}
                 </pre>
               </div>
 
               {/* Step 2: Paste Raw Export & Let Foundry's Model Sort Into Atomic Units */}
-              <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#111113] space-y-3">
+              <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-canvas)]/70 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 text-[11px] font-bold flex items-center justify-center shrink-0">
@@ -486,8 +486,8 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                                 key={item.id}
                                 className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
                                   checked
-                                    ? 'border-zinc-300 dark:border-white/[0.14] bg-white dark:bg-[#19191e]'
-                                    : 'border-zinc-200/60 dark:border-white/[0.05] bg-zinc-100/50 dark:bg-[#131316] opacity-70'
+                                    ? 'border-zinc-300 dark:border-white/[0.14] bg-[var(--surface-panel)]'
+                                    : 'border-zinc-200/60 dark:border-white/[0.05] bg-[var(--surface-subtle)]/50 opacity-70'
                                 }`}
                               >
                                 <input
@@ -540,7 +540,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
               {/* Add / Edit Memory Form */}
               <form
                 onSubmit={handleSubmit}
-                className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113] space-y-3"
+                className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/70 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
@@ -604,7 +604,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
 
               {/* Filter Bar */}
               <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex p-0.5 rounded-lg bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06]">
+                <div className="inline-flex p-0.5 rounded-lg bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06]">
                   {(['all', 'global', 'session'] as const).map((tab) => (
                     <button
                       key={tab}
@@ -612,7 +612,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                       onClick={() => setFilterScope(tab)}
                       className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
                         filterScope === tab
-                          ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                          ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                           : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                       }`}
                     >
@@ -645,7 +645,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
                   {visibleMemories.map((mem) => (
                     <div
                       key={mem.id}
-                      className="px-4 py-3.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#111113] flex items-start justify-between gap-3"
+                      className="px-4 py-3.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/50 flex items-start justify-between gap-3"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -718,7 +718,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#111113]/80 flex justify-end">
+        <div className="px-6 py-3.5 border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/80 flex justify-end">
           <button
             type="button"
             onClick={onClose}

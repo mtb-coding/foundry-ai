@@ -20,7 +20,8 @@
     --accent-fg: #fffcf8;
     --accent-soft: rgba(184, 93, 36, 0.1);
     --accent-border: rgba(184, 93, 36, 0.34);
-    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 16%, rgba(196, 118, 58, 0.11), transparent 72%);
+    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 14%, rgba(196, 118, 58, 0.12), transparent 72%);
+    --ambient-glow-secondary: radial-gradient(ellipse 52% 40% at 72% 24%, rgba(217, 154, 92, 0.08), transparent 70%);
   }
 
   .dark {
@@ -37,7 +38,8 @@
     --accent-fg: #18130e;
     --accent-soft: rgba(224, 138, 79, 0.12);
     --accent-border: rgba(224, 138, 79, 0.34);
-    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 16%, rgba(224, 138, 79, 0.1), transparent 72%);
+    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 14%, rgba(224, 138, 79, 0.115), transparent 72%);
+    --ambient-glow-secondary: radial-gradient(ellipse 52% 40% at 72% 24%, rgba(240, 168, 108, 0.07), transparent 70%);
   }
 
   /* Nordic Slate preset */
@@ -54,7 +56,8 @@
     --accent-fg: #ffffff;
     --accent-soft: rgba(37, 99, 235, 0.1);
     --accent-border: rgba(37, 99, 235, 0.32);
-    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 16%, rgba(59, 130, 246, 0.1), transparent 72%);
+    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 14%, rgba(59, 130, 246, 0.11), transparent 72%);
+    --ambient-glow-secondary: radial-gradient(ellipse 52% 40% at 72% 24%, rgba(99, 162, 250, 0.075), transparent 70%);
   }
 
   .dark[data-theme-preset='nordic'] {
@@ -70,7 +73,8 @@
     --accent-fg: #0b1220;
     --accent-soft: rgba(96, 165, 250, 0.13);
     --accent-border: rgba(96, 165, 250, 0.34);
-    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 16%, rgba(91, 155, 248, 0.11), transparent 72%);
+    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 14%, rgba(91, 155, 248, 0.12), transparent 72%);
+    --ambient-glow-secondary: radial-gradient(ellipse 52% 40% at 72% 24%, rgba(56, 189, 248, 0.07), transparent 70%);
   }
 
   /* Botanical Ink preset */
@@ -87,7 +91,8 @@
     --accent-fg: #f8fffb;
     --accent-soft: rgba(37, 122, 84, 0.1);
     --accent-border: rgba(37, 122, 84, 0.32);
-    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 16%, rgba(52, 148, 104, 0.1), transparent 72%);
+    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 14%, rgba(52, 148, 104, 0.11), transparent 72%);
+    --ambient-glow-secondary: radial-gradient(ellipse 52% 40% at 72% 24%, rgba(82, 183, 136, 0.075), transparent 70%);
   }
 
   .dark[data-theme-preset='forest'] {
@@ -103,7 +108,8 @@
     --accent-fg: #0b1610;
     --accent-soft: rgba(82, 183, 136, 0.12);
     --accent-border: rgba(82, 183, 136, 0.34);
-    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 16%, rgba(79, 175, 130, 0.11), transparent 72%);
+    --ambient-glow: radial-gradient(ellipse 68% 48% at 50% 14%, rgba(79, 175, 130, 0.12), transparent 72%);
+    --ambient-glow-secondary: radial-gradient(ellipse 52% 40% at 72% 24%, rgba(116, 198, 157, 0.07), transparent 70%);
   }
 
   /* Classic Monochrome preset (preserves the exact original Foundry styling) */
@@ -121,6 +127,7 @@
     --accent-soft: rgba(59, 130, 246, 0.1);
     --accent-border: rgba(59, 130, 246, 0.35);
     --ambient-glow: none;
+    --ambient-glow-secondary: none;
   }
 
   .dark[data-theme-preset='classic'] {
@@ -137,6 +144,7 @@
     --accent-soft: rgba(59, 130, 246, 0.12);
     --accent-border: rgba(59, 130, 246, 0.35);
     --ambient-glow: none;
+    --ambient-glow-secondary: none;
   }
 
   html {
@@ -162,6 +170,11 @@
     outline: 2px solid var(--accent-border);
     outline-offset: 2px;
   }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--ink-primary);
+  }
 }
 
 .font-display {
@@ -170,7 +183,60 @@
 }
 
 .studio-ambient-bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.studio-ambient-bg::before,
+.studio-ambient-bg::after {
+  content: '';
+  position: absolute;
+  inset: -18%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.studio-ambient-bg::before {
   background-image: var(--ambient-glow);
+  animation: studio-ambient-drift-primary 18s ease-in-out infinite alternate;
+}
+
+.studio-ambient-bg::after {
+  background-image: var(--ambient-glow-secondary, none);
+  animation: studio-ambient-drift-secondary 24s ease-in-out -7s infinite alternate;
+}
+
+@keyframes studio-ambient-drift-primary {
+  0% {
+    transform: translate3d(-2.5%, -1.5%, 0) scale(0.98);
+    opacity: 0.82;
+  }
+  50% {
+    transform: translate3d(2%, 1.5%, 0) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-1%, 2.5%, 0) scale(1.01);
+    opacity: 0.88;
+  }
+}
+
+@keyframes studio-ambient-drift-secondary {
+  0% {
+    transform: translate3d(3%, 2%, 0) scale(1.04);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(-3.5%, -1.5%, 0) scale(0.95);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(1.5%, -2.5%, 0) scale(1.06);
+    opacity: 0.8;
+  }
 }
 
 .tabular-nums {
@@ -288,5 +354,12 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .studio-ambient-bg::before,
+  .studio-ambient-bg::after {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
   }
 }

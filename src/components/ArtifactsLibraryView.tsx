@@ -265,7 +265,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                 data-testid="library-export-zip-btn"
                 disabled={visibleCount === 0}
                 onClick={handleBulkExportZip}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 {zipExported ? (
                   <>
@@ -282,7 +282,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
               <button
                 type="button"
                 onClick={onBackToChat}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                 <span>Back to Chat</span>
@@ -348,7 +348,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                     ? 'Search artifacts by title, chat, or format...'
                     : 'Search images by filename, prompt, or chat...'
                 }
-                className="w-full pl-8 pr-8 py-1.5 rounded-lg text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.09] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-blue-500/50 transition-colors"
+                className="w-full pl-8 pr-8 py-1.5 rounded-lg text-xs bg-[var(--surface-card)] border border-zinc-200 dark:border-white/[0.09] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-blue-500/50 transition-colors"
               />
               {query && (
                 <button
@@ -397,7 +397,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                   data-testid="artifacts-type-filter"
                   value={typeFilter}
                   onChange={(e) => setTypeFilter(e.target.value as 'all' | ArtifactType)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs bg-white dark:bg-[#16161A] border border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-200 focus:outline-none focus:border-blue-500/50 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg text-xs bg-[var(--surface-card)] border border-zinc-200 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-200 focus:outline-none focus:border-blue-500/50 cursor-pointer"
                 >
                   <option value="all">All formats</option>
                   {ARTIFACT_FORMAT_OPTIONS.map((opt) => (
@@ -415,7 +415,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       pinnedOnly
                         ? 'border-blue-500/40 bg-blue-500/12 text-blue-700 dark:text-blue-300'
-                        : 'border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#16161A] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100'
+                        : 'border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-card)] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100'
                     }`}
                   >
                     <Pin className="w-3 h-3 shrink-0" />
@@ -451,7 +451,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
         <div className="max-w-5xl mx-auto">
           {activeTab === 'artifacts' ? (
             filteredArtifacts.length === 0 ? (
-              <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#141418] px-6 py-12 text-center space-y-2">
+              <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] px-6 py-12 text-center space-y-2">
                 <Layers className="w-7 h-7 text-zinc-400 dark:text-zinc-500 mx-auto" />
                 <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
                   {allArtifacts.length === 0
@@ -506,7 +506,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                         {item.pinned && (
                           <span
                             aria-hidden="true"
-                            className="absolute top-2.5 right-2.5 w-6 h-6 rounded-lg bg-white/90 dark:bg-[#141418]/90 backdrop-blur-xs border border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400 shadow-xs"
+                            className="absolute top-2.5 right-2.5 w-6 h-6 rounded-lg bg-[var(--surface-card)]/90 backdrop-blur-xs border border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400 shadow-xs"
                           >
                             <Pin className="w-3 h-3" />
                           </span>
@@ -536,7 +536,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                                   handleCancelRename();
                                 }
                               }}
-                              className="w-full px-2.5 py-1 rounded-lg border border-blue-500 bg-white dark:bg-[#18181B] text-[13px] font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none"
+                              className="w-full px-2.5 py-1 rounded-lg border border-blue-500 bg-[var(--surface-panel)] text-[13px] font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none"
                             />
                             <div className="flex items-center justify-end gap-1.5">
                               <button
@@ -665,7 +665,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
               </div>
             )
           ) : filteredImages.length === 0 ? (
-            <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#141418] px-6 py-12 text-center space-y-2">
+            <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] px-6 py-12 text-center space-y-2">
               <ImageIcon className="w-7 h-7 text-zinc-400 dark:text-zinc-500 mx-auto" />
               <div className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
                 {allImages.length === 0 ? 'No images in your library yet' : 'No images match your filter'}
@@ -707,7 +707,7 @@ export const ArtifactsLibraryView: React.FC<ArtifactsLibraryViewProps> = ({
                       type="button"
                       onClick={() => setLightboxItem(item)}
                       aria-label={`Inspect image ${item.name}`}
-                      className="relative aspect-[16/10] w-full bg-zinc-100 dark:bg-[#0C0C0F] overflow-hidden flex items-center justify-center cursor-zoom-in focus:outline-none"
+                      className="relative aspect-[16/10] w-full bg-[var(--surface-subtle)] overflow-hidden flex items-center justify-center cursor-zoom-in focus:outline-none"
                     >
                       {isBroken ? (
                         <div className="flex flex-col items-center gap-1.5 text-zinc-400 dark:text-zinc-500">

@@ -302,15 +302,15 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
   ];
 
   const inputClass =
-    'w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.1] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
+    'w-full px-3.5 py-2.5 rounded-xl bg-[var(--surface-canvas)] border border-zinc-200 dark:border-white/[0.1] text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/[0.24] transition-colors';
 
   return (
     <div
       data-testid="routines-view"
-      className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#FAFAFA] dark:bg-[#111113] text-zinc-900 dark:text-zinc-100"
+      className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100"
     >
       {/* Top Bar */}
-      <header className="h-14 px-4 sm:px-6 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[#FAFAFA]/90 dark:bg-[#111113]/90 backdrop-blur-md flex items-center justify-between gap-3 shrink-0">
+      <header className="h-14 px-4 sm:px-6 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/90 backdrop-blur-md flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -421,7 +421,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
       {/* Main Split Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Left List Rail */}
-        <aside className="lg:w-[330px] xl:w-[360px] shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-white/[0.07] bg-[#F4F4F5] dark:bg-[#0E0E11] flex flex-col min-h-0 max-h-[38vh] lg:max-h-none">
+        <aside className="lg:w-[330px] xl:w-[360px] shrink-0 border-b lg:border-b-0 lg:border-r border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-subtle)] flex flex-col min-h-0 max-h-[38vh] lg:max-h-none">
           {/* Segmented Filter Row */}
           <div className="px-3.5 py-3 border-b border-zinc-200/70 dark:border-white/[0.06] flex items-center gap-1 overflow-x-auto shrink-0">
             {filterItems.map((item) => {
@@ -487,7 +487,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     data-testid={`routine-card-${routine.id}`}
                     className={`group rounded-xl transition-colors ${
                       isSelected
-                        ? 'bg-white dark:bg-[#17171C] ring-1 ring-zinc-200/90 dark:ring-white/[0.09]'
+                        ? 'bg-[var(--surface-panel)] ring-1 ring-zinc-200/90 dark:ring-white/[0.09]'
                         : 'hover:bg-zinc-200/50 dark:hover:bg-white/[0.035]'
                     }`}
                   >
@@ -633,7 +633,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                 </div>
 
                 {/* Cadence + Time */}
-                <div className="p-4 rounded-2xl bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] space-y-4">
+                <div className="p-4 rounded-2xl bg-[var(--surface-card)] border border-zinc-200/80 dark:border-white/[0.07] space-y-4">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
                       Schedule
@@ -643,7 +643,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-[#111113] border border-zinc-200/70 dark:border-white/[0.06]">
+                  <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--surface-subtle)] border border-zinc-200/70 dark:border-white/[0.06]">
                     {(['hourly', 'daily', 'weekly'] as RoutineCadence[]).map((c) => (
                       <button
                         key={c}
@@ -652,7 +652,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                         onClick={() => setCadence(c)}
                         className={`px-3 py-2 rounded-lg text-xs font-medium capitalize transition-colors ${
                           cadence === c
-                            ? 'bg-white dark:bg-[#1D1D23] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                            ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
@@ -809,7 +809,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                           className={`px-3.5 py-2.5 rounded-xl border text-left transition-colors ${
                             active
                               ? 'bg-zinc-900/[0.04] dark:bg-white/[0.07] border-zinc-400 dark:border-white/[0.22]'
-                              : 'bg-white dark:bg-[#16161A] border-zinc-200/80 dark:border-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.14]'
+                              : 'bg-[var(--surface-card)] border-zinc-200/80 dark:border-white/[0.07] hover:border-zinc-300 dark:hover:border-white/[0.14]'
                           }`}
                         >
                           <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
@@ -1050,7 +1050,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                         : 'Skip missed'}
                     </span>
                   </div>
-                  <div className="px-4 py-3.5 rounded-xl bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] text-sm text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap">
+                  <div className="px-4 py-3.5 rounded-xl bg-[var(--surface-card)] border border-zinc-200/80 dark:border-white/[0.07] text-sm text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap">
                     {selectedRoutine.prompt}
                   </div>
                 </div>
@@ -1072,7 +1072,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                         }}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
                           historyScope === 'selected'
-                            ? 'bg-white dark:bg-[#1D1D23] text-zinc-900 dark:text-zinc-100 shadow-2xs dark:shadow-none'
+                            ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100 shadow-2xs dark:shadow-none'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
@@ -1086,7 +1086,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                         }}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
                           historyScope === 'all'
-                            ? 'bg-white dark:bg-[#1D1D23] text-zinc-900 dark:text-zinc-100 shadow-2xs dark:shadow-none'
+                            ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100 shadow-2xs dark:shadow-none'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
@@ -1126,7 +1126,7 @@ export const RoutinesView: React.FC<RoutinesViewProps> = ({
                         <article
                           key={run.id}
                           data-testid={`routine-run-${run.id}`}
-                          className="rounded-2xl bg-white dark:bg-[#16161A] border border-zinc-200/80 dark:border-white/[0.07] overflow-hidden"
+                          className="rounded-2xl bg-[var(--surface-card)] border border-zinc-200/80 dark:border-white/[0.07] overflow-hidden"
                         >
                           <div className="px-4 sm:px-5 py-3 border-b border-zinc-100 dark:border-white/[0.05] flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs">

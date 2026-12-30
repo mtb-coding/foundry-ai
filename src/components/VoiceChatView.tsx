@@ -210,7 +210,7 @@ const VoiceTranscriptMessage = React.memo<VoiceTranscriptMessageProps>(
       if (editing) {
         return (
           <div className="flex justify-end">
-            <div className="w-full max-w-[86%] rounded-2xl border border-zinc-300 dark:border-white/[0.18] bg-white dark:bg-[#19191E] p-3 space-y-2 shadow-sm">
+            <div className="w-full max-w-[86%] rounded-2xl border border-zinc-300 dark:border-white/[0.18] bg-[var(--surface-panel)] p-3 space-y-2 shadow-sm">
               <textarea
                 ref={editInputRef}
                 data-testid="voice-msg-edit-input"
@@ -2375,10 +2375,10 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
               <div
                 className={`relative w-32 h-32 sm:w-36 sm:h-36 rounded-full flex items-center justify-center border transition-all duration-200 group-hover:scale-[1.02] group-active:scale-[0.98] ${
                   phase === 'listening' && (vadSpeechActive || pttHolding)
-                    ? 'bg-white dark:bg-[#191B22] border-sky-500/40 dark:border-sky-400/35 shadow-[0_12px_40px_-14px_rgba(14,165,233,0.3)]'
+                    ? 'bg-[var(--surface-panel)] border-sky-500/40 dark:border-sky-400/35 shadow-[0_12px_40px_-14px_rgba(14,165,233,0.3)]'
                     : phase === 'speaking'
-                    ? 'bg-white dark:bg-[#19191E] border-zinc-300/90 dark:border-white/[0.14] shadow-[0_12px_40px_-14px_rgba(0,0,0,0.16)] dark:shadow-[0_16px_48px_-14px_rgba(0,0,0,0.8)]'
-                    : 'bg-white/90 dark:bg-[#17171B]/95 border-zinc-200/90 dark:border-white/[0.09] shadow-[0_10px_32px_-14px_rgba(0,0,0,0.1)] dark:shadow-[0_16px_44px_-14px_rgba(0,0,0,0.7)]'
+                    ? 'bg-[var(--surface-panel)] border-zinc-300/90 dark:border-white/[0.14] shadow-[0_12px_40px_-14px_rgba(0,0,0,0.16)] dark:shadow-[0_16px_48px_-14px_rgba(0,0,0,0.8)]'
+                    : 'bg-[var(--surface-panel)]/95 border-zinc-200/90 dark:border-white/[0.09] shadow-[0_10px_32px_-14px_rgba(0,0,0,0.1)] dark:shadow-[0_16px_44px_-14px_rgba(0,0,0,0.7)]'
                 }`}
               >
                 <div
@@ -2660,14 +2660,14 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
 
             <form
               onSubmit={handleSendTextDraft}
-              className="relative rounded-[24px] border border-zinc-200/90 dark:border-white/[0.09] bg-white/95 dark:bg-[#17171B]/95 backdrop-blur-md shadow-[0_12px_36px_-14px_rgba(0,0,0,0.08)] dark:shadow-[0_20px_50px_-18px_rgba(0,0,0,0.7)] focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2] transition-colors"
+              className="relative rounded-[24px] border border-zinc-200/90 dark:border-white/[0.09] bg-[var(--surface-panel)]/95 backdrop-blur-md shadow-[0_12px_36px_-14px_rgba(0,0,0,0.08)] dark:shadow-[0_20px_50px_-18px_rgba(0,0,0,0.7)] focus-within:border-zinc-400/80 dark:focus-within:border-white/[0.2] transition-colors"
             >
               {/* Voice Style / Quick Controls Popover */}
               {styleMenuOpen && (
                 <div
                   ref={styleMenuRef}
                   data-testid="voice-chat-style-menu"
-                  className="absolute bottom-full left-3 mb-2.5 w-80 max-w-[92vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181C] shadow-2xl shadow-black/15 dark:shadow-black/70 p-4 z-30 space-y-3"
+                  className="absolute bottom-full left-3 mb-2.5 w-80 max-w-[92vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/15 dark:shadow-black/70 p-4 z-30 space-y-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-semibold text-zinc-900 dark:text-zinc-100">
@@ -2691,7 +2691,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                         onClick={() => onUpdateVoiceSettings({ voiceChatInputMode: 'vad' })}
                         className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
                           !isPttMode
-                            ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                            ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
@@ -2704,7 +2704,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                         onClick={() => onUpdateVoiceSettings({ voiceChatInputMode: 'ptt' })}
                         className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
                           isPttMode
-                            ? 'bg-white dark:bg-[#222229] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
+                            ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-white shadow-2xs dark:shadow-none'
                             : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                         }`}
                       >
@@ -2730,7 +2730,7 @@ export const VoiceChatView: React.FC<VoiceChatViewProps> = ({
                           sttLanguage: normalizeSttLanguage(e.target.value),
                         })
                       }
-                      className="max-w-[165px] rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#141418] px-2 py-1 text-[11.5px] text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-sky-500/60"
+                      className="max-w-[165px] rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-card)] px-2 py-1 text-[11.5px] text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-1 focus:ring-sky-500/60"
                     >
                       {STT_LANGUAGE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>

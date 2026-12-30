@@ -279,9 +279,9 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
       : [];
 
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-[#0E0E11]">
+    <div className="h-full flex flex-col bg-[var(--surface-canvas)]">
       {/* Workspace Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#0E0E11]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/70">
         <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
           <span>Workspace Files</span>
           <span className="font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
@@ -363,7 +363,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
       {/* Semantic Search & Embedding Index Drawer */}
       {semanticOpen && onSemanticSearch && (
-        <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/90 dark:bg-[#131317] space-y-2.5">
+        <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]/90 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {onSelectEmbeddingModel && (
@@ -371,7 +371,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                   aria-label="Workspace embedding model"
                   value={configuredEmbeddingModel}
                   onChange={(e) => onSelectEmbeddingModel(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#18181B] text-zinc-800 dark:text-zinc-200 max-w-[240px] truncate"
+                  className="px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-panel)] text-zinc-800 dark:text-zinc-200 max-w-[240px] truncate"
                 >
                   <option value="auto">
                     Auto ({activeEmbeddingModel || 'no embedding model'})
@@ -435,7 +435,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                 onChange={(e) => setSemanticQuery(e.target.value)}
                 placeholder="Search workspace by meaning (e.g. task priority types, oscillator frequency)..."
                 disabled={!activeEmbeddingModel || fileCount === 0}
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-white dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 disabled:opacity-50"
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-white/[0.09] bg-[var(--surface-panel)] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 disabled:opacity-50"
               />
             </div>
             <button
@@ -468,7 +468,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                       onSelectPath(hit.path);
                       setEditorMode('edit');
                     }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#18181B] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors flex items-center justify-between gap-2"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.08] bg-[var(--surface-panel)] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <div className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
@@ -491,7 +491,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
       {/* Local Disk Sync Panel / Active Link Banner */}
       {(bindPanelOpen || diskRoot || bindStatus) && onBindDiskDirectory && (
-        <div className="px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#131317] space-y-2">
+        <div className="px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] space-y-2">
           {diskRoot && (
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
@@ -544,7 +544,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                 value={bindInput}
                 onChange={(e) => setBindInput(e.target.value)}
                 placeholder="Absolute local folder path (e.g. D:\Projects\my-app or /tmp/demo)"
-                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
+                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
               />
               <button
                 type="submit"
@@ -567,7 +567,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
       {/* Split Tree + Editor */}
       <div className="flex-1 min-h-0 flex">
         {/* Left Tree */}
-        <div className="w-56 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/40 dark:bg-[#0B0B0D] flex flex-col overflow-y-auto">
+        <div className="w-56 shrink-0 border-r border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]/40 flex flex-col overflow-y-auto">
           {creatingFile && (
             <form onSubmit={handleCreateFile} className="p-2 border-b border-zinc-200/80 dark:border-white/[0.07]">
               <input
@@ -575,7 +575,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
                 value={newFilePath}
                 onChange={(e) => setNewFilePath(e.target.value)}
                 placeholder="src/utils/helper.ts"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-[#18181B] border border-zinc-400 dark:border-white/25 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none"
+                className="w-full px-2.5 py-1.5 text-xs font-mono bg-[var(--surface-panel)] border border-zinc-400 dark:border-white/25 rounded-lg text-zinc-900 dark:text-zinc-100 focus:outline-none"
               />
             </form>
           )}
@@ -610,7 +610,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
         <div className="flex-1 min-w-0 flex flex-col">
           {activeFile ? (
             <>
-              <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#0E0E11]">
+              <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)]">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200 truncate">
                     {activeFile.path}
@@ -695,7 +695,7 @@ export const WorkspaceExplorer: React.FC<WorkspaceExplorerProps> = ({
 
               {editorMode === 'preview' && activeRenderableKind ? (
                 activeRenderableKind === 'markdown' ? (
-                  <div className="flex-1 overflow-auto p-6 bg-white dark:bg-[#0E0E11]">
+                  <div className="flex-1 overflow-auto p-6 bg-[var(--surface-canvas)]">
                     <div className="max-w-2xl mx-auto">
                       <MarkdownRenderer text={activeFile.content} theme={theme} />
                     </div>

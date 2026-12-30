@@ -22,6 +22,7 @@ import {
   GitBranch,
   HardDriveDownload,
   History,
+  Keyboard,
   Layers,
   ListTree,
   Loader2,
@@ -88,12 +89,23 @@ import {
 } from './utils/modeSlashCommands';
 import { getEmptyStateContent } from './utils/emptyStateContent';
 import {
+  resolveEffectiveTheme,
   resolveStudioThemePreset,
+  resolveThemePreference,
   STORAGE_THEME_PRESET_KEY,
   type StudioThemePresetId,
+  type ThemePreference,
 } from './utils/studioTheme';
+import { matchGlobalShortcut } from './utils/keyboardShortcuts';
+import { buildStudioFilePathForCodeBlock } from './utils/codeBlockUtils';
+import {
+  buildConversationOutline,
+  STORAGE_OUTLINE_PINNED_KEY,
+} from './utils/conversationOutline';
 import { ThemePresetPopover } from './components/ThemePresetPopover';
 import { EmptyChatWelcome } from './components/EmptyChatWelcome';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { ConversationOutlineRail } from './components/ConversationOutlineRail';
 import { removeApprovalRule, upsertApprovalRule } from './utils/approvalRules';
 import {
   buildHarnessSystemPrompt,
@@ -591,20 +603,40 @@ function loadInitialSessions(fallbackModel: string): StudioSession[] {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_THEME_KEY);
-      return saved === 'light' ? 'light' : 'dark';
+      return resolveThemePreference(localStorage.getItem(STORAGE_THEME_KEY));
     } catch {
       return 'dark';
     }
   });
+
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+    try {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch {
+      return true;
+    }
+  });
+
+  const theme: 'dark' | 'light' = resolveEffectiveTheme(themePreference, systemPrefersDark);
 
   const [themePreset, setThemePreset] = useState<StudioThemePresetId>(() => {
     try {
       return resolveStudioThemePreset(localStorage.getItem(STORAGE_THEME_PRESET_KEY));
     } catch {
       return 'warm';
+    }
+  });
+
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const [outlinePinned, setOutlinePinned] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_OUTLINE_PINNED_KEY) === 'true';
+    } catch {
+      return false;
     }
   });
 
@@ -1223,6 +1255,20 @@ export default function App() {
     };
   }, []);
 
+  // Track OS color scheme when themePreference is 'system'
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
   // Sync theme class & Studio Theme Preset attribute on <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -1233,33 +1279,25 @@ export default function App() {
     }
     root.dataset.themePreset = themePreset;
     try {
-      localStorage.setItem(STORAGE_THEME_KEY, theme);
+      localStorage.setItem(STORAGE_THEME_KEY, themePreference);
       localStorage.setItem(STORAGE_THEME_PRESET_KEY, themePreset);
     } catch {
       // ignore
     }
     if (storageHydratedRef.current) {
-      void persistKv(PERSISTENCE_KEYS.theme, theme);
+      void persistKv(PERSISTENCE_KEYS.theme, themePreference);
       void persistKv(PERSISTENCE_KEYS.themePreset, themePreset);
     }
-  }, [theme, themePreset]);
+  }, [theme, themePreference, themePreset]);
 
-  // Global Ctrl+K / Cmd+K command palette + Cmd/Ctrl+Shift+F in-chat search shortcuts
+  // Persist Conversation Outline pin state across reloads
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setActiveView('chat');
-        setInChatSearchOpen(true);
-        window.setTimeout(() => inChatSearchInputRef.current?.focus(), 20);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    try {
+      localStorage.setItem(STORAGE_OUTLINE_PINNED_KEY, outlinePinned ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, [outlinePinned]);
 
   // Seed lastAutoSpokenIdRef on initial mount & every session switch so persisted ttsAutoRead
   // never spontaneously reads historical replies aloud upon reload or switching sessions.
@@ -1438,7 +1476,7 @@ export default function App() {
       if (hydrated.profiles) setCustomProfiles(hydrated.profiles);
       if (hydrated.routines) setRoutines(hydrated.routines);
       if (hydrated.routineRuns) setRoutineRuns(hydrated.routineRuns);
-      if (hydrated.theme) setTheme(hydrated.theme);
+      if (hydrated.theme) setThemePreference(resolveThemePreference(hydrated.theme));
       if (hydrated.themePreset) {
         setThemePreset(resolveStudioThemePreset(hydrated.themePreset));
       }
@@ -7722,11 +7760,121 @@ export default function App() {
     [handleCompactContext, handleRegenerateAssistant]
   );
 
+  const handleOpenCodeInStudio = (snippet: {
+    language: string;
+    code: string;
+    filename: string;
+  }) => {
+    const targetPath = buildStudioFilePathForCodeBlock(
+      snippet.language,
+      Object.keys(activeSessionRef.current.files)
+    );
+    handleUpsertFile(targetPath, snippet.code, 'user');
+    handleOpenFilePath(targetPath);
+  };
+
+  const handleToggleStudioPane = useCallback(() => {
+    setActiveView('chat');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileTab((curr) => (curr === 'studio' ? 'chat' : 'studio'));
+      setLayoutMode((curr) => (curr === 'chat' ? 'split' : curr));
+    } else {
+      setLayoutMode((curr) => (curr === 'chat' ? 'split' : 'chat'));
+    }
+  }, []);
+
+  const conversationOutline = useMemo(
+    () => buildConversationOutline(activeSession.messages),
+    [activeSession.messages]
+  );
+
+  const handleNewSessionRef = useRef(handleNewSession);
+  handleNewSessionRef.current = handleNewSession;
+
+  // Global keyboard shortcuts (Command Palette, Search, Sidebar, Studio, Outline, New Chat, Settings, Cheatsheet)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = (e.target instanceof HTMLElement ? e.target : document.activeElement) as HTMLElement | null;
+      const isEditableTarget = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable ||
+            target.closest('.cm-content'))
+      );
+      const otherModalOpen =
+        settingsOpen ||
+        paletteOpen ||
+        memoryOpen ||
+        skillsOpen ||
+        backupOpen ||
+        changelogOpen ||
+        projectModalState.open ||
+        Boolean(activeDiffModalMessage);
+
+      const action = matchGlobalShortcut(e, {
+        isEditableTarget,
+        modalOpen: otherModalOpen,
+        shortcutsOpen,
+        isVoiceView: activeView === 'voice',
+      });
+      if (!action) return;
+
+      e.preventDefault();
+      switch (action) {
+        case 'command_palette':
+          setPaletteOpen((v) => !v);
+          break;
+        case 'in_chat_search':
+          setActiveView('chat');
+          setInChatSearchOpen(true);
+          window.setTimeout(() => inChatSearchInputRef.current?.focus(), 20);
+          break;
+        case 'shortcuts_help':
+          setShortcutsOpen((v) => !v);
+          break;
+        case 'toggle_sidebar':
+          setSidebarOpen((v) => !v);
+          break;
+        case 'open_settings':
+          setSettingsInitialSection(undefined);
+          setSettingsOpen(true);
+          break;
+        case 'toggle_studio':
+          handleToggleStudioPane();
+          break;
+        case 'toggle_outline':
+          setActiveView('chat');
+          setOutlinePinned((v) => !v);
+          break;
+        case 'new_session':
+          handleNewSessionRef.current();
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    settingsOpen,
+    paletteOpen,
+    memoryOpen,
+    skillsOpen,
+    backupOpen,
+    changelogOpen,
+    projectModalState.open,
+    activeDiffModalMessage,
+    shortcutsOpen,
+    activeView,
+    handleToggleStudioPane,
+  ]);
+
   const messageCallbacks = useStableCallbacks({
     onOpenArtifact: handleOpenArtifact,
     onOpenArtifactById: handleOpenArtifactById,
     onOpenFile: handleOpenFileOp,
     onOpenFilePath: handleOpenFilePath,
+    onOpenCodeInStudio: handleOpenCodeInStudio,
     onApplyFile: (fileOp: ParsedFileOp) => {
       handleUpsertFile(fileOp.path, fileOp.content, 'model');
       setSelectedFilePath(normalizeFilePath(fileOp.path));
@@ -7854,7 +8002,7 @@ export default function App() {
                 data-testid="sidebar-session-search"
                 aria-label="Search sessions, files, and artifacts"
                 placeholder="Search chats..."
-                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-transparent bg-zinc-200/60 dark:bg-white/[0.04] hover:bg-zinc-200/80 dark:hover:bg-white/[0.06] text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:bg-white dark:focus:bg-[#161619] focus:border-zinc-300 dark:focus:border-white/[0.12] transition-colors"
+                className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl border border-transparent bg-zinc-200/60 dark:bg-white/[0.04] hover:bg-zinc-200/80 dark:hover:bg-white/[0.06] text-zinc-800 dark:text-zinc-200 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:bg-[var(--surface-card)] focus:border-zinc-300 dark:focus:border-white/[0.12] transition-colors"
               />
               {sessionSearchQuery && (
                 <button
@@ -8045,7 +8193,7 @@ export default function App() {
                                 }}
                                 aria-label="Rename session"
                                 data-testid="sidebar-rename-input"
-                                className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-white dark:bg-[#141418] text-xs font-medium text-zinc-900 dark:text-white focus:outline-none"
+                                className="w-full min-w-0 px-1.5 py-0.5 rounded border border-blue-500 bg-[var(--surface-card)] text-xs font-medium text-zinc-900 dark:text-white focus:outline-none"
                               />
                             </form>
                           ) : (
@@ -8350,10 +8498,23 @@ export default function App() {
                 <HardDriveDownload className="w-3.5 h-3.5" />
               </button>
 
+              <button
+                type="button"
+                data-testid="sidebar-shortcuts-btn"
+                onClick={() => setShortcutsOpen(true)}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (Cmd/Ctrl+/ or ?)"
+                className="p-1.5 rounded-lg text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+              </button>
+
               <ThemePresetPopover
                 theme={theme}
+                themePreference={themePreference}
                 preset={themePreset}
-                onChangeTheme={setTheme}
+                onChangeTheme={(next) => setThemePreference(next)}
+                onChangeThemePreference={setThemePreference}
                 onChangePreset={setThemePreset}
               />
             </div>
@@ -8499,7 +8660,7 @@ export default function App() {
                   }}
                   aria-label="Edit session title"
                   data-testid="header-rename-input"
-                  className="w-44 sm:w-64 px-2 py-0.5 rounded-md border border-blue-500 bg-white dark:bg-[#18181B] text-sm font-medium text-zinc-900 dark:text-white focus:outline-none"
+                  className="w-44 sm:w-64 px-2 py-0.5 rounded-md border border-blue-500 bg-[var(--surface-panel)] text-sm font-medium text-zinc-900 dark:text-white focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -8574,11 +8735,11 @@ export default function App() {
                     }
                     className="hidden xl:block text-[11px] bg-zinc-200/60 dark:bg-white/[0.05] border border-transparent hover:border-zinc-300 dark:hover:border-white/[0.1] rounded-lg px-2 py-1 text-zinc-600 dark:text-zinc-300 max-w-[130px] truncate focus:outline-none focus:border-blue-500"
                   >
-                    <option value="" className="bg-white dark:bg-[#18181B]">
+                    <option value="" className="bg-[var(--surface-panel)]">
                       No Project
                     </option>
                     {projects.map((p) => (
-                      <option key={p.id} value={p.id} className="bg-white dark:bg-[#18181B]">
+                      <option key={p.id} value={p.id} className="bg-[var(--surface-panel)]">
                         {p.name}
                       </option>
                     ))}
@@ -8601,7 +8762,7 @@ export default function App() {
                   aria-pressed={layoutMode === 'chat'}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     layoutMode === 'chat'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -8614,7 +8775,7 @@ export default function App() {
                   aria-pressed={layoutMode === 'split'}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     layoutMode === 'split'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -8630,7 +8791,7 @@ export default function App() {
                   aria-pressed={layoutMode === 'studio'}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     layoutMode === 'studio'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -8645,7 +8806,7 @@ export default function App() {
                   onClick={() => setMobileTab('chat')}
                   className={`px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 ${
                     mobileTab === 'chat'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100'
                       : 'text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
@@ -8656,7 +8817,7 @@ export default function App() {
                   onClick={() => setMobileTab('studio')}
                   className={`px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 ${
                     mobileTab === 'studio'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100'
                       : 'text-zinc-500 dark:text-zinc-400'
                   }`}
                 >
@@ -8720,6 +8881,24 @@ export default function App() {
               </button>
             )}
 
+            {activeView === 'chat' && conversationOutline.length >= 2 && (
+              <button
+                type="button"
+                data-testid="header-outline-toggle"
+                aria-pressed={outlinePinned}
+                aria-label={outlinePinned ? 'Unpin conversation outline' : 'Pin conversation outline'}
+                title="Toggle Conversation Outline (Cmd/Ctrl+Shift+O)"
+                onClick={() => setOutlinePinned((v) => !v)}
+                className={`inline-flex items-center justify-center p-1.5 rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  outlinePinned
+                    ? 'bg-[var(--accent-soft)] text-zinc-950 dark:text-zinc-50 ring-1 ring-[var(--accent-border)]'
+                    : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Pin className="w-3.5 h-3.5" />
+              </button>
+            )}
+
             {activeView === 'chat' && userTurns.length > 0 && (
               <div ref={turnJumpRef} className="relative">
                 <button
@@ -8746,7 +8925,7 @@ export default function App() {
                   <div
                     role="menu"
                     data-testid="turn-jump-menu"
-                    className="absolute right-0 top-full mt-2 w-80 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/20 dark:shadow-black/60 py-1.5 z-40"
+                    className="absolute right-0 top-full mt-2 w-80 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/20 dark:shadow-black/60 py-1.5 z-40"
                   >
                     <div className="px-3.5 py-2 flex items-center justify-between border-b border-zinc-200/70 dark:border-white/[0.07]">
                       <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
@@ -8764,7 +8943,7 @@ export default function App() {
                           onChange={(e) => setTurnJumpQuery(e.target.value)}
                           placeholder="Filter turns..."
                           aria-label="Filter conversation turns"
-                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#111113] text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500"
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-canvas)] text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500"
                         />
                       </div>
                     )}
@@ -8881,6 +9060,7 @@ export default function App() {
               shortcutsDisabled={
                 settingsOpen ||
                 paletteOpen ||
+                shortcutsOpen ||
                 memoryOpen ||
                 skillsOpen ||
                 backupOpen ||
@@ -8925,7 +9105,7 @@ export default function App() {
                         key={step.id}
                         role="alert"
                         data-testid="voice-tool-approval-card"
-                        className="rounded-2xl border border-amber-500/35 bg-white/95 dark:bg-[#18181C]/95 backdrop-blur-md shadow-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                        className="rounded-2xl border border-amber-500/35 bg-[var(--surface-panel)]/95 backdrop-blur-md shadow-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
                       >
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
@@ -9020,7 +9200,7 @@ export default function App() {
             {inChatSearchOpen && (
               <div
                 data-testid="in-chat-search-bar"
-                className="shrink-0 px-4 sm:px-8 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-white/95 dark:bg-[#141418]/95 backdrop-blur-sm z-20"
+                className="shrink-0 px-4 sm:px-8 py-2 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]/95 backdrop-blur-sm z-20"
               >
                 <div className="max-w-[780px] mx-auto flex items-center gap-2">
                   <Search className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -9107,8 +9287,15 @@ export default function App() {
               </div>
             )}
 
-            <div
-              ref={chatScrollRef}
+            <div className="flex-1 min-h-0 flex min-w-0 relative">
+              <div className="flex-1 min-w-0 flex flex-col relative">
+                <div
+                  aria-hidden="true"
+                  data-testid="studio-ambient-bg"
+                  className="studio-ambient-bg"
+                />
+                <div
+                  ref={chatScrollRef}
               onWheel={(e) => {
                 if (e.deltaY < 0) {
                   autoFollowRef.current = false;
@@ -9143,9 +9330,7 @@ export default function App() {
                 autoFollowRef.current = next.autoFollow;
                 setUserScrolledUp(next.showJumpButton);
               }}
-              className={`flex-1 overflow-y-auto px-4 sm:px-8 py-6 ${
-                activeSession.messages.length === 0 ? 'studio-ambient-bg' : ''
-              }`}
+              className="relative flex-1 overflow-y-auto px-4 sm:px-8 py-6"
             >
               {activeSession.messages.length === 0 ? (
                 <EmptyChatWelcome
@@ -9168,7 +9353,7 @@ export default function App() {
               ) : (
                 <div className="max-w-[780px] mx-auto space-y-8 pb-16">
                   {activeSession.compactedSummary && (
-                    <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] px-4 py-3 text-xs">
+                    <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] px-4 py-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
@@ -9276,10 +9461,14 @@ export default function App() {
               )}
             </div>
 
-            <div className="relative shrink-0 px-4 sm:px-8 pb-3.5 pt-1 bg-[var(--surface-canvas)] transition-colors duration-200">
+            <div className="relative shrink-0 px-4 sm:px-8 pb-3.5 pt-1 transition-colors duration-200">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-full h-10 bg-gradient-to-t from-[var(--surface-canvas)] to-transparent"
+                className="pointer-events-none absolute inset-0 bg-[var(--surface-canvas)]/90 backdrop-blur-xs"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-full h-10 bg-gradient-to-t from-[var(--surface-canvas)]/90 to-transparent"
               />
               {userScrolledUp && activeSession.messages.length > 0 && (
                 <div className="pointer-events-none absolute right-4 sm:right-6 bottom-full mb-3 z-20">
@@ -9288,14 +9477,14 @@ export default function App() {
                     data-testid="scroll-to-bottom-btn"
                     onClick={() => scrollChatToBottom(true)}
                     aria-label="Jump to latest message"
-                    className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#1E1E24]/95 backdrop-blur-md border border-zinc-200 dark:border-white/[0.14] text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg shadow-black/10 dark:shadow-black/50 hover:bg-zinc-50 dark:hover:bg-[#27272f] transition-all"
+                    className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--surface-elevated)]/95 backdrop-blur-md border border-zinc-200 dark:border-white/[0.14] text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg shadow-black/10 dark:shadow-black/50 hover:bg-[var(--surface-elevated)] transition-all"
                   >
                     <ArrowDown className="w-3.5 h-3.5" />
                     <span>Jump to latest</span>
                   </button>
                 </div>
               )}
-              <div className="max-w-[780px] mx-auto space-y-2.5">
+              <div className="relative max-w-[780px] mx-auto space-y-2.5">
                 {pendingRoutingChoice && (
                   <RoutingDisambiguationCard
                     outcome={pendingRoutingChoice.outcome}
@@ -9527,6 +9716,19 @@ export default function App() {
                 </div>
               </div>
             </div>
+              </div>
+
+              {conversationOutline.length >= 2 && (
+                <ConversationOutlineRail
+                  entries={conversationOutline}
+                  scrollContainerRef={chatScrollRef}
+                  pinned={outlinePinned}
+                  docked={layoutMode === 'chat'}
+                  onTogglePinned={() => setOutlinePinned((v) => !v)}
+                  onJumpToTurn={handleJumpToTurn}
+                />
+              )}
+            </div>
           </main>
 
           {/* Draggable Splitter (Desktop Split Mode) */}
@@ -9572,12 +9774,12 @@ export default function App() {
           {/* Right Studio Pane (Artifact Preview + Workspace Files) */}
           <section
             data-testid="studio-pane"
-            className={`h-full flex-col min-w-0 bg-white dark:bg-[#0E0E11] border-zinc-200/80 dark:border-white/[0.06] ${
+            className={`h-full flex-col min-w-0 bg-[var(--surface-canvas)] border-zinc-200/80 dark:border-white/[0.06] ${
               getWorkspacePaneClasses(layoutMode, mobileTab).studioClass
             } ${isResizing ? 'pointer-events-none select-none' : ''}`}
           >
             {/* Studio Tab Switcher */}
-            <div className="shrink-0 h-12 px-4 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[#FAFAFA] dark:bg-[#0E0E11] flex items-center justify-between gap-2">
+            <div className="shrink-0 h-12 px-4 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[var(--surface-canvas)] flex items-center justify-between gap-2">
               <div className="inline-flex items-center p-0.5 rounded-xl bg-zinc-200/60 dark:bg-white/[0.04] border border-zinc-200/60 dark:border-white/[0.06] overflow-x-auto max-w-full">
                 <button
                   type="button"
@@ -9585,7 +9787,7 @@ export default function App() {
                   onClick={() => setStudioTab('artifact')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'artifact'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -9598,7 +9800,7 @@ export default function App() {
                   onClick={() => setStudioTab('files')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'files'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -9611,7 +9813,7 @@ export default function App() {
                   onClick={() => setStudioTab('terminal')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'terminal'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -9624,7 +9826,7 @@ export default function App() {
                   onClick={() => setStudioTab('git')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'git'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -9637,7 +9839,7 @@ export default function App() {
                   onClick={() => setStudioTab('intel')}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium whitespace-nowrap shrink-0 transition-all ${
                     studioTab === 'intel'
-                      ? 'bg-white dark:bg-[#222227] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
                   }`}
                 >
@@ -9831,8 +10033,10 @@ export default function App() {
             }
           }}
           theme={theme}
+          themePreference={themePreference}
           themePreset={themePreset}
-          onChangeTheme={setTheme}
+          onChangeTheme={(next) => setThemePreference(next)}
+          onChangeThemePreference={setThemePreference}
           onChangeThemePreset={setThemePreset}
         />
       </LazyPanel>
@@ -9896,6 +10100,8 @@ export default function App() {
         activeView={activeView}
         ttsAutoRead={ttsAutoRead}
         theme={theme}
+        themePreference={themePreference}
+        themePreset={themePreset}
         onNewSession={handleNewSession}
         onSelectSession={(id) => {
           setActiveSessionId(id);
@@ -9919,7 +10125,9 @@ export default function App() {
           setSettingsInitialSection('settings-sec-voice');
           setSettingsOpen(true);
         }}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={() => setThemePreference(theme === 'dark' ? 'light' : 'dark')}
+        onChangeThemePreference={setThemePreference}
+        onChangeThemePreset={setThemePreset}
         onOpenSettings={() => {
           setSettingsInitialSection(undefined);
           setSettingsOpen(true);
@@ -9958,9 +10166,34 @@ export default function App() {
           if (layoutMode === 'chat') setLayoutMode('split');
           setMobileTab('studio');
         }}
+        onOpenLibrary={() => setActiveView('artifacts')}
+        onOpenRoutines={() => {
+          handleMarkRoutinesRead();
+          setActiveView('routines');
+        }}
+        onToggleIncognito={handleToggleIncognito}
+        isIncognito={Boolean(activeSession.incognito)}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleStudio={handleToggleStudioPane}
+        onToggleOutline={() => {
+          setActiveView('chat');
+          setOutlinePinned((v) => !v);
+        }}
+        outlinePinned={outlinePinned}
+        onOpenInChatSearch={() => {
+          setActiveView('chat');
+          setInChatSearchOpen(true);
+          window.setTimeout(() => inChatSearchInputRef.current?.focus(), 20);
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenChangelog={() => setChangelogOpen(true)}
         appVersion={formatVersionTag(releasesState.currentVersion)}
         updateAvailable={releasesState.updateAvailable}
+      />
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       <LazyPanel modal name="The diff" open={Boolean(activeDiffModalMessage)} onClose={() => setDiffModalMessageId(null)}>

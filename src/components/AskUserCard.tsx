@@ -207,7 +207,7 @@ export const AskUserCard: React.FC<AskUserCardProps> = ({
       data-testid="ask-user-card"
       role="dialog"
       aria-label={title || 'Clarifying question'}
-      className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.11] bg-white/95 dark:bg-[#17171C]/95 backdrop-blur-md shadow-[0_12px_36px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_18px_48px_-14px_rgba(0,0,0,0.6)] overflow-hidden"
+      className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.11] bg-[var(--surface-panel)]/95 backdrop-blur-md shadow-[0_12px_36px_-12px_rgba(0,0,0,0.12)] dark:shadow-[0_18px_48px_-14px_rgba(0,0,0,0.6)] overflow-hidden"
     >
       {/* Top context & hairline progress bar */}
       <div className="px-4 pt-3 pb-2 flex items-center justify-between gap-3">
@@ -371,7 +371,7 @@ export const AskUserCard: React.FC<AskUserCardProps> = ({
             placeholder={
               hasOptions ? 'Add a custom note or answer...' : 'Type your response...'
             }
-            className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/80 dark:bg-[#101015] text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-sky-500/70 focus:ring-2 focus:ring-sky-500/15 transition-all"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-canvas)]/80 text-[13px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-sky-500/70 focus:ring-2 focus:ring-sky-500/15 transition-all"
           />
         )}
       </div>

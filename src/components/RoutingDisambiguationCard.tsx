@@ -83,7 +83,7 @@ export const RoutingDisambiguationCard: React.FC<RoutingDisambiguationCardProps>
       role="region"
       aria-label="Model routing disambiguation"
       data-testid="routing-disambiguation-card"
-      className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.1] bg-white/95 dark:bg-[#18181C]/95 backdrop-blur-md shadow-xl shadow-black/10 dark:shadow-black/50 p-3.5 space-y-3"
+      className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.1] bg-[var(--surface-panel)]/95 backdrop-blur-md shadow-xl shadow-black/10 dark:shadow-black/50 p-3.5 space-y-3"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2.5 min-w-0">

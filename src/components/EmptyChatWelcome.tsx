@@ -335,7 +335,7 @@ export const EmptyChatWelcome: React.FC<EmptyChatWelcomeProps> = ({
                   onClick={onOpenLibrary}
                   className="group rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-panel)] hover:border-zinc-300 dark:hover:border-white/[0.16] hover:-translate-y-0.5 transition-all duration-150 overflow-hidden text-left cursor-pointer flex flex-col"
                 >
-                  <div className="h-[78px] w-full overflow-hidden bg-zinc-100 dark:bg-[#0D0D10] border-b border-zinc-200/60 dark:border-white/[0.06]">
+                  <div className="h-[78px] w-full overflow-hidden bg-[var(--surface-subtle)] border-b border-zinc-200/60 dark:border-white/[0.06]">
                     <img
                       src={img.dataUrl}
                       alt={img.promptSnippet || img.name}

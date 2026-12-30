@@ -189,7 +189,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
           <div
             role="tablist"
             aria-label="Parallel sub-agents"
-            className="flex items-center gap-1 px-5 py-2 border-b border-zinc-200/70 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-[#141418] overflow-x-auto shrink-0"
+            className="flex items-center gap-1 px-5 py-2 border-b border-zinc-200/70 dark:border-white/[0.07] bg-[var(--surface-card)]/70 overflow-x-auto shrink-0"
           >
             {subAgents.map((item) => {
               const isSelected = item.id === sub.id;
@@ -202,7 +202,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
                   onClick={() => onSelectSubAgent(item.id)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 ${
                     isSelected
-                      ? 'bg-white dark:bg-[#222228] text-zinc-900 dark:text-zinc-100 shadow-xs border border-zinc-200/80 dark:border-white/[0.1]'
+                      ? 'bg-[var(--surface-elevated)] text-zinc-900 dark:text-zinc-100 shadow-xs border border-zinc-200/80 dark:border-white/[0.1]'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.05]'
                   }`}
                 >
@@ -228,7 +228,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
               <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500 pr-1">
                 Delegated Task
               </span>
-              <div className="max-w-[88%] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#1B1B20] px-4 py-3 text-sm text-zinc-800 dark:text-zinc-100 leading-relaxed whitespace-pre-wrap">
+              <div className="max-w-[88%] rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-elevated)]/90 px-4 py-3 text-sm text-zinc-800 dark:text-zinc-100 leading-relaxed whitespace-pre-wrap">
                 {sub.task}
               </div>
             </div>
@@ -273,7 +273,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
 
               {/* Thinking Block (same pattern as main chat) */}
               {(hasThinking || sub.isThinking) && (
-                <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#16161B] overflow-hidden">
+                <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setThinkingOpen((prev) => !prev)}
@@ -306,7 +306,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
               {modalSteps.length > 0 && (
                 <div
                   data-testid="subagent-modal-tools"
-                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#16161B] overflow-hidden"
+                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 overflow-hidden"
                 >
                   <button
                     type="button"
@@ -344,7 +344,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
                         return (
                           <div
                             key={st.id}
-                            className="rounded-lg border border-zinc-200/70 dark:border-white/[0.06] bg-white dark:bg-[#111115]"
+                            className="rounded-lg border border-zinc-200/70 dark:border-white/[0.06] bg-[var(--surface-canvas)]"
                           >
                             <button
                               type="button"
@@ -466,7 +466,7 @@ export const SubAgentModal: React.FC<SubAgentModalProps> = ({
         </div>
 
         {/* Quiet Footer */}
-        <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-t border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-[#141418] text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
+        <div className="flex items-center justify-between gap-3 px-5 py-2.5 border-t border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/60 text-xs text-zinc-500 dark:text-zinc-400 shrink-0">
           <span>Isolated sub-agent session · Press Esc to close</span>
           <button
             type="button"

@@ -107,6 +107,7 @@ interface ChatMessageCardProps {
   onOpenArtifactById?: (artifactId: string) => void;
   onOpenFile: (fileOp: ParsedFileOp) => void;
   onOpenFilePath?: (path: string) => void;
+  onOpenCodeInStudio?: (snippet: { language: string; code: string; filename: string }) => void;
   onApplyFile: (fileOp: ParsedFileOp) => void;
   onApplyPatch?: (patch: ParsedPatchOp, patchKey: string, messageId?: string) => void;
   onFixPatchFailure?: (patch: ParsedPatchOp, errorDetail: string) => void;
@@ -375,7 +376,7 @@ const EditablePlanCard: React.FC<{
   return (
     <div
       data-testid="editable-plan-card"
-      className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.04] dark:bg-[#151520] overflow-hidden"
+      className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.04] bg-[var(--surface-card)] overflow-hidden"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-indigo-500/15">
         <div className="flex items-center gap-2 min-w-0">
@@ -448,7 +449,7 @@ const EditablePlanCard: React.FC<{
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               rows={12}
-              className="w-full rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-[#0E0E13] px-3 py-2.5 text-xs font-mono leading-relaxed text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-indigo-400 resize-y"
+              className="w-full rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-[var(--surface-canvas)] px-3 py-2.5 text-xs font-mono leading-relaxed text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-indigo-400 resize-y"
             />
             <div className="flex items-center justify-between text-[11px] text-zinc-500">
               <span>Edits will be sent as the approved plan when you click Approve &amp; Execute.</span>
@@ -483,6 +484,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   onOpenArtifactById,
   onOpenFile,
   onOpenFilePath,
+  onOpenCodeInStudio,
   onApplyFile,
   onApplyPatch,
   onFixPatchFailure,
@@ -706,7 +708,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                     type="button"
                     onClick={() => setLightboxImage({ src: att.dataUrl!, name: att.name, attachment: att })}
                     aria-label={`Inspect image ${att.name}`}
-                    className="rounded-xl overflow-hidden border border-zinc-200/80 dark:border-white/[0.1] bg-zinc-100 dark:bg-[#16161A] hover:border-zinc-400 dark:hover:border-white/[0.2] transition-colors text-left"
+                    className="rounded-xl overflow-hidden border border-zinc-200/80 dark:border-white/[0.1] bg-[var(--surface-subtle)] hover:border-zinc-400 dark:hover:border-white/[0.2] transition-colors text-left"
                   >
                     <img
                       src={att.dataUrl}
@@ -722,7 +724,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   <div
                     key={att.id}
                     data-testid={att.documentType ? `sent-doc-attachment-${att.documentType}` : undefined}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100 dark:bg-[#16161A] text-xs text-zinc-700 dark:text-zinc-300"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-subtle)] text-xs text-zinc-700 dark:text-zinc-300"
                   >
                     <FileText
                       className={`w-3.5 h-3.5 shrink-0 ${
@@ -809,7 +811,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
           {editing ? (
             <form
               onSubmit={handleSaveEdit}
-              className="rounded-2xl border border-zinc-300 dark:border-white/[0.18] bg-white dark:bg-[#18181B] p-3.5 space-y-2.5 min-w-[280px] sm:min-w-[420px] shadow-lg"
+              className="rounded-2xl border border-zinc-300 dark:border-white/[0.18] bg-[var(--surface-panel)] p-3.5 space-y-2.5 min-w-[280px] sm:min-w-[420px] shadow-lg"
             >
               <textarea
                 aria-label="Edit prompt message"
@@ -894,7 +896,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   {versionInfo && versionInfo.total > 1 && onSwitchVersion && (
                     <div
                       data-testid="message-version-switcher"
-                      className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#18181B] px-1 py-0.5 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
+                      className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-panel)] px-1 py-0.5 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
                     >
                       <button
                         type="button"
@@ -1087,7 +1089,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
 
       {/* Semantic RAG Context Disclosure */}
       {message.ragHits && message.ragHits.length > 0 && (
-        <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A]">
+        <div className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80">
           <button
             type="button"
             onClick={() => setRagExpanded((v) => !v)}
@@ -1119,7 +1121,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   key={`${hit.path}-${hit.startLine}-${idx}`}
                   type="button"
                   onClick={() => onOpenFilePath?.(hit.path)}
-                  className="w-full text-left flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20] hover:border-zinc-300 dark:hover:border-white/[0.16] text-xs transition-colors"
+                  className="w-full text-left flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-elevated)] hover:border-zinc-300 dark:hover:border-white/[0.16] text-xs transition-colors"
                 >
                   <span className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
                     {hit.path}:{hit.startLine}-{hit.endLine}
@@ -1189,7 +1191,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             onMouseDown={(e) => e.preventDefault()}
             onClick={handleConfirmQuote}
             style={{ top: selectionPopover.top, left: selectionPopover.left }}
-            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#18181B] text-zinc-700 dark:text-zinc-200 text-[11px] leading-none font-medium shadow-lg dark:shadow-black/50 border border-zinc-200 dark:border-white/[0.12] hover:border-zinc-300 dark:hover:border-white/[0.2] hover:text-zinc-950 dark:hover:text-white dark:hover:bg-[#222227] transition-colors whitespace-nowrap"
+            className="absolute z-30 -translate-x-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--surface-panel)] text-zinc-700 dark:text-zinc-200 text-[11px] leading-none font-medium shadow-lg dark:shadow-black/50 border border-zinc-200 dark:border-white/[0.12] hover:border-zinc-300 dark:hover:border-white/[0.2] hover:text-zinc-950 dark:hover:text-white hover:bg-[var(--surface-elevated)] transition-colors whitespace-nowrap"
           >
             <Quote className="w-3 h-3 text-zinc-500 dark:text-zinc-400 shrink-0" />
             <span>Quote</span>
@@ -1224,8 +1226,10 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                 text={seg.text}
                 theme={theme}
                 sources={messageSources}
+                isStreaming={isStreaming}
                 onRunPythonCode={onRunPythonCode}
                 onPreviewImage={(img) => setLightboxImage(img)}
+                onOpenCodeInStudio={onOpenCodeInStudio}
               />
             );
           }
@@ -1402,7 +1406,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             return (
               <div
                 key={`${fileOp.path}-${i}`}
-                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <button
@@ -1497,7 +1501,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
               <div
                 key={patchKey}
                 data-testid={isArtifactPatch ? 'artifact-patch-card' : 'file-patch-card'}
-                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <button
@@ -1611,7 +1615,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                 </div>
 
                 {!patch.isStreaming && patch.hunks.length > 0 && (
-                  <div className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#0E0E11] px-3 py-2 font-mono text-[11.5px] leading-5 max-h-48 overflow-auto space-y-2">
+                  <div className="border-t border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-[11.5px] leading-5 max-h-48 overflow-auto space-y-2">
                     {patch.hunks.map((hunk, hIdx) => (
                       <div key={hIdx} className="space-y-0.5">
                         {hunk.search.split('\n').map((line, lIdx) => (
@@ -1643,7 +1647,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             return (
               <div
                 key={`mem-${mem.title}-${i}`}
-                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
+                className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 overflow-hidden"
               >
                 <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -2027,7 +2031,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
         return (
           <div
             data-testid="turn-checkpoint-bar"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] px-3.5 py-2.5 text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 px-3.5 py-2.5 text-xs"
           >
             <div className="flex items-center gap-2 font-mono text-[11.5px] text-zinc-600 dark:text-zinc-300">
               <FileDiff className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -2072,7 +2076,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
       {!isStreaming && messageSources.length > 0 && (
         <div
           data-testid="message-sources-bar"
-          className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#16161A] overflow-hidden"
+          className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/80 overflow-hidden"
         >
           <button
             type="button"
@@ -2120,7 +2124,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   href={src.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group/src flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-white dark:bg-[#1B1B20] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors min-w-0"
+                  className="group/src flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-elevated)] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors min-w-0"
                 >
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -2164,7 +2168,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             {hasVersionSwitcher && versionInfo && onSwitchVersion && (
               <div
                 data-testid="message-version-switcher"
-                className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#18181B] px-1 py-0.5 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
+                className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-panel)] px-1 py-0.5 text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-300"
               >
                 <button
                   type="button"
@@ -2248,7 +2252,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                   {regenMenuOpen && (
                     <div
                       data-testid="assistant-regen-model-menu"
-                      className="absolute left-0 bottom-full mb-1.5 z-30 w-60 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
+                      className="absolute left-0 bottom-full mb-1.5 z-30 w-60 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
                     >
                       <div className="px-3 py-1 text-[10.5px] font-medium text-zinc-400">
                         Adjust response
@@ -2380,7 +2384,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                         role="menu"
                         aria-label="Export response"
                         data-testid="message-export-menu"
-                        className="absolute left-0 bottom-full mb-1.5 z-30 w-44 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
+                        className="absolute left-0 bottom-full mb-1.5 z-30 w-44 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5"
                       >
                         <button
                           type="button"

@@ -1046,7 +1046,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       {queuedPrompts.length > 0 && (
         <div
           data-testid="prompt-queue-tray"
-          className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#16161A] overflow-hidden"
+          className="rounded-2xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)] overflow-hidden"
         >
           <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06]">
             <div className="flex items-center gap-2 min-w-0">
@@ -1271,7 +1271,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       >
         {/* @ Mention Autocomplete Menu (files or @url) */}
         {(mentionMatches.length > 0 || (mentionUrlCandidate && onFetchUrl)) && (
-          <div className="absolute bottom-full left-3 mb-2 w-80 max-w-[90vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-30">
+          <div className="absolute bottom-full left-3 mb-2 w-80 max-w-[90vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 py-1.5 z-30">
             {mentionUrlCandidate && onFetchUrl ? (
               <button
                 type="button"
@@ -1313,7 +1313,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
             role="listbox"
             aria-label="Slash commands"
             data-testid="composer-skill-menu"
-            className="absolute bottom-full left-3 mb-2 w-[340px] max-w-[calc(100%-24px)] rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-white/95 dark:bg-[#19191D]/95 backdrop-blur-md shadow-xl shadow-black/15 dark:shadow-black/60 p-1.5 z-30"
+            className="absolute bottom-full left-3 mb-2 w-[340px] max-w-[calc(100%-24px)] rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-[var(--surface-panel)]/95 backdrop-blur-md shadow-xl shadow-black/15 dark:shadow-black/60 p-1.5 z-30"
           >
             <div className="space-y-0.5">
               {rankedSlash.items.map((item, idx) => {
@@ -1595,7 +1595,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   }
                 }}
                 placeholder="https://docs.example.com/api (converted to Markdown)"
-                className="flex-1 px-2.5 py-1 text-xs font-mono bg-zinc-50 dark:bg-[#111113] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-white focus:outline-none focus:border-blue-500"
+                className="flex-1 px-2.5 py-1 text-xs font-mono bg-[var(--surface-canvas)] border border-zinc-200 dark:border-white/[0.1] rounded-lg text-zinc-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
               <button
                 type="button"
@@ -2038,7 +2038,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                       role="dialog"
                       aria-label="Composer tools"
                       data-testid="composer-tools-popover"
-                      className="absolute bottom-full left-0 mb-2 w-72 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-2 z-40 space-y-1.5"
+                      className="absolute bottom-full left-0 mb-2 w-72 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 p-2 z-40 space-y-1.5"
                     >
                       {/* Everyday vs Developer session scope */}
                       {onSelectWorkspaceTier && (
@@ -2416,7 +2416,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     role="menu"
                     aria-label="Thinking effort levels"
                     data-testid="composer-thinking-menu"
-                    className="absolute bottom-full left-0 mb-2 w-60 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-1.5 z-40"
+                    className="absolute bottom-full left-0 mb-2 w-60 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 p-1.5 z-40"
                   >
                     <div className="px-2.5 py-1 flex items-center justify-between gap-2">
                       <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
@@ -2514,7 +2514,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                 {budgetMenuOpen && (
                   <div
                     data-testid="context-budget-popover"
-                    className="absolute bottom-full right-0 mb-2 w-72 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#18181B] shadow-2xl shadow-black/25 dark:shadow-black/60 p-3.5 z-40 space-y-2.5"
+                    className="absolute bottom-full right-0 mb-2 w-72 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 p-3.5 z-40 space-y-2.5"
                   >
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-zinc-900 dark:text-zinc-100">

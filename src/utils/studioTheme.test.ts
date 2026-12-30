@@ -4,6 +4,8 @@ import {
   STUDIO_THEME_PRESETS,
   STORAGE_THEME_PRESET_KEY,
   resolveStudioThemePreset,
+  resolveThemePreference,
+  resolveEffectiveTheme,
   getStudioThemePreset,
   getTimeOfDayGreeting,
   getModelFamilyMeta,
@@ -65,4 +67,18 @@ test('getModelFamilyMeta resolves well-known model families and clean fallbacks'
   assert.equal(getModelFamilyMeta('local/solaris-7b:q4').monogram, 'So');
   assert.equal(getModelFamilyMeta('').monogram, 'AI');
   assert.equal(getModelFamilyMeta(null).monogram, 'AI');
+});
+
+test('resolveThemePreference and resolveEffectiveTheme handle system, dark, light, and unknown values', () => {
+  assert.equal(resolveThemePreference('system'), 'system');
+  assert.equal(resolveThemePreference('dark'), 'dark');
+  assert.equal(resolveThemePreference('light'), 'light');
+  assert.equal(resolveThemePreference('unknown'), 'dark');
+  assert.equal(resolveThemePreference(null), 'dark');
+  assert.equal(resolveThemePreference(undefined), 'dark');
+
+  assert.equal(resolveEffectiveTheme('system', true), 'dark');
+  assert.equal(resolveEffectiveTheme('system', false), 'light');
+  assert.equal(resolveEffectiveTheme('dark', false), 'dark');
+  assert.equal(resolveEffectiveTheme('light', true), 'light');
 });

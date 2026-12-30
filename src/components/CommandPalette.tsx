@@ -5,13 +5,21 @@ import {
   BookMarked,
   Bot,
   Brain,
+  CalendarClock,
   Compass,
   Cpu,
+  EyeOff,
   FileCode2,
   History,
+  Keyboard,
   Layers,
+  ListTree,
   MessageSquare,
+  Monitor,
   Moon,
+  Palette,
+  PanelLeft,
+  PanelRight,
   Plus,
   Search,
   SlidersHorizontal,
@@ -24,13 +32,21 @@ import type {
   StudioSession,
   WorkspaceFile,
 } from '../types/harness';
+import { detectIsMac, formatShortcutBadge } from '../utils/keyboardShortcuts';
+import {
+  STUDIO_THEME_PRESETS,
+  type StudioThemePresetId,
+  type ThemePreference,
+} from '../utils/studioTheme';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
 export interface PaletteItem {
   id: string;
-  category: 'Actions' | 'Models' | 'Files' | 'Artifacts' | 'Sessions';
+  category: 'Actions' | 'Theme' | 'Models' | 'Files' | 'Artifacts' | 'Sessions';
   label: string;
   hint?: string;
+  shortcut?: string;
+  swatches?: [string, string, string];
   onSelect: () => void;
 }
 
@@ -48,6 +64,8 @@ interface CommandPaletteProps {
   activeView?: 'chat' | 'routines' | 'voice' | 'artifacts';
   ttsAutoRead?: boolean;
   theme: 'dark' | 'light';
+  themePreference?: ThemePreference;
+  themePreset?: StudioThemePresetId;
   onNewSession: () => void;
   onSelectSession: (id: string) => void;
   onSelectModel: (name: string) => void;
@@ -60,6 +78,8 @@ interface CommandPaletteProps {
   onOpenVoiceSettings?: () => void;
   onToggleTtsAutoRead?: () => void;
   onToggleTheme: () => void;
+  onChangeThemePreference?: (preference: ThemePreference) => void;
+  onChangeThemePreset?: (preset: StudioThemePresetId) => void;
   onOpenSettings: () => void;
   onOpenMemory?: () => void;
   onOpenSkills?: () => void;
@@ -70,6 +90,16 @@ interface CommandPaletteProps {
   onOpenBrowserInspector?: () => void;
   onImportMemory?: () => void;
   onOpenChangelog?: () => void;
+  onOpenLibrary?: () => void;
+  onOpenRoutines?: () => void;
+  onToggleIncognito?: () => void;
+  isIncognito?: boolean;
+  onToggleSidebar?: () => void;
+  onToggleStudio?: () => void;
+  onToggleOutline?: () => void;
+  outlinePinned?: boolean;
+  onOpenInChatSearch?: () => void;
+  onOpenShortcuts?: () => void;
   appVersion?: string;
   updateAvailable?: boolean;
 }
@@ -88,6 +118,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   activeView = 'chat',
   ttsAutoRead = false,
   theme,
+  themePreference,
+  themePreset = 'warm',
   onNewSession,
   onSelectSession,
   onSelectModel,
@@ -100,6 +132,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenVoiceSettings,
   onToggleTtsAutoRead,
   onToggleTheme,
+  onChangeThemePreference,
+  onChangeThemePreset,
   onOpenSettings,
   onOpenMemory,
   onOpenSkills,
@@ -110,6 +144,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenBrowserInspector,
   onImportMemory,
   onOpenChangelog,
+  onOpenLibrary,
+  onOpenRoutines,
+  onToggleIncognito,
+  isIncognito = false,
+  onToggleSidebar,
+  onToggleStudio,
+  onToggleOutline,
+  outlinePinned = false,
+  onOpenInChatSearch,
+  onOpenShortcuts,
   appVersion,
   updateAvailable = false,
 }) => {
@@ -117,6 +161,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const isMac = useMemo(() => detectIsMac(), []);
 
   useModalFocusTrap({
     open,
@@ -133,12 +178,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const allItems = useMemo<PaletteItem[]>(() => {
+    const sc = (keys: readonly string[]) => formatShortcutBadge(keys, isMac);
     const items: PaletteItem[] = [
       {
         id: 'act-new-session',
         category: 'Actions',
         label: 'New Session',
         hint: 'Workspace',
+        shortcut: sc(['Alt', 'N']),
         onSelect: onNewSession,
       },
       ...(onToggleVoiceChat
@@ -160,6 +207,87 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               label: 'New Voice Chat',
               hint: 'Fresh voice session',
               onSelect: onNewVoiceChat,
+            },
+          ]
+        : []),
+      ...(onOpenLibrary
+        ? [
+            {
+              id: 'act-library',
+              category: 'Actions' as const,
+              label: 'Open Artifacts & Image Library',
+              hint: 'Gallery & versions',
+              onSelect: onOpenLibrary,
+            },
+          ]
+        : []),
+      ...(onOpenRoutines
+        ? [
+            {
+              id: 'act-routines',
+              category: 'Actions' as const,
+              label: 'Open Scheduled Routines',
+              hint: 'Automated runs',
+              onSelect: onOpenRoutines,
+            },
+          ]
+        : []),
+      ...(onToggleIncognito
+        ? [
+            {
+              id: 'act-incognito',
+              category: 'Actions' as const,
+              label: isIncognito ? 'Exit Incognito Chat' : 'Start Incognito Chat',
+              hint: isIncognito ? 'Currently private' : 'Not saved to history',
+              onSelect: onToggleIncognito,
+            },
+          ]
+        : []),
+      ...(onOpenInChatSearch
+        ? [
+            {
+              id: 'act-in-chat-search',
+              category: 'Actions' as const,
+              label: 'Search in Current Chat',
+              hint: 'Find text',
+              shortcut: sc(['Mod', 'Shift', 'F']),
+              onSelect: onOpenInChatSearch,
+            },
+          ]
+        : []),
+      ...(onToggleOutline
+        ? [
+            {
+              id: 'act-outline',
+              category: 'Actions' as const,
+              label: outlinePinned ? 'Unpin Conversation Outline' : 'Pin Conversation Outline',
+              hint: 'Turn jump rail',
+              shortcut: sc(['Mod', 'Shift', 'O']),
+              onSelect: onToggleOutline,
+            },
+          ]
+        : []),
+      ...(onToggleSidebar
+        ? [
+            {
+              id: 'act-sidebar',
+              category: 'Actions' as const,
+              label: 'Toggle Sessions Sidebar',
+              hint: 'Layout',
+              shortcut: sc(['Mod', 'B']),
+              onSelect: onToggleSidebar,
+            },
+          ]
+        : []),
+      ...(onToggleStudio
+        ? [
+            {
+              id: 'act-studio-toggle',
+              category: 'Actions' as const,
+              label: 'Toggle Studio Split Pane',
+              hint: 'Layout',
+              shortcut: sc(['Mod', 'J']),
+              onSelect: onToggleStudio,
             },
           ]
         : []),
@@ -296,15 +424,49 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         category: 'Actions',
         label: 'Open Engine & Agent Settings',
         hint: 'Ollama · Sandbox · Cloud',
+        shortcut: sc(['Mod', ',']),
         onSelect: onOpenSettings,
       },
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'act-shortcuts',
+              category: 'Actions' as const,
+              label: 'Keyboard Shortcuts',
+              hint: 'Cheatsheet',
+              shortcut: sc(['Mod', '/']),
+              onSelect: onOpenShortcuts,
+            },
+          ]
+        : []),
       {
         id: 'act-theme',
-        category: 'Actions',
+        category: 'Theme',
         label: theme === 'dark' ? 'Switch to Light Appearance' : 'Switch to Dark Appearance',
-        hint: 'Theme',
+        hint: 'Theme mode',
         onSelect: onToggleTheme,
       },
+      ...(onChangeThemePreference
+        ? [
+            {
+              id: 'act-theme-system',
+              category: 'Theme' as const,
+              label: 'Appearance: Auto (Follow System)',
+              hint: themePreference === 'system' ? 'Active' : 'OS preference',
+              onSelect: () => onChangeThemePreference('system'),
+            },
+          ]
+        : []),
+      ...(onChangeThemePreset
+        ? STUDIO_THEME_PRESETS.map((p) => ({
+            id: `act-preset-${p.id}`,
+            category: 'Theme' as const,
+            label: `Studio Theme: ${p.name}`,
+            hint: themePreset === p.id ? 'Active' : p.tagline,
+            swatches: theme === 'dark' ? p.darkSwatches : p.lightSwatches,
+            onSelect: () => onChangeThemePreset(p.id),
+          }))
+        : []),
       ...(onOpenChangelog
         ? [
             {
@@ -364,6 +526,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return items;
   }, [
+    isMac,
     models,
     activeModel,
     files,
@@ -375,9 +538,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     activeView,
     ttsAutoRead,
     theme,
+    themePreference,
+    themePreset,
+    isIncognito,
+    outlinePinned,
     onNewSession,
     onToggleVoiceChat,
     onNewVoiceChat,
+    onOpenLibrary,
+    onOpenRoutines,
+    onToggleIncognito,
+    onOpenInChatSearch,
+    onToggleOutline,
+    onToggleSidebar,
+    onToggleStudio,
     onToggleTtsAutoRead,
     onOpenVoiceSettings,
     onToggleAgentMode,
@@ -391,7 +565,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenCodeIntel,
     onOpenBrowserInspector,
     onOpenSettings,
+    onOpenShortcuts,
     onToggleTheme,
+    onChangeThemePreference,
+    onChangeThemePreset,
     onOpenChangelog,
     appVersion,
     updateAvailable,
@@ -403,15 +580,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 14);
+    if (!q) return allItems.slice(0, 18);
     return allItems
       .filter(
         (item) =>
           item.label.toLowerCase().includes(q) ||
           item.category.toLowerCase().includes(q) ||
-          (item.hint && item.hint.toLowerCase().includes(q))
+          (item.hint && item.hint.toLowerCase().includes(q)) ||
+          (item.shortcut && item.shortcut.toLowerCase().includes(q))
       )
-      .slice(0, 16);
+      .slice(0, 20);
   }, [allItems, query]);
 
   useEffect(() => {
@@ -421,10 +599,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (!open) return null;
 
   const getIcon = (item: PaletteItem) => {
-    if (item.id === 'act-new-session') return <Plus className="w-3.5 h-3.5 text-blue-500" />;
+    if (item.swatches) {
+      return (
+        <span
+          aria-hidden="true"
+          className="inline-flex items-center shrink-0 rounded overflow-hidden border border-black/15 dark:border-white/[0.16] w-5 h-3.5"
+        >
+          <span className="w-1/3 h-full" style={{ backgroundColor: item.swatches[0] }} />
+          <span className="w-1/3 h-full" style={{ backgroundColor: item.swatches[1] }} />
+          <span className="w-1/3 h-full" style={{ backgroundColor: item.swatches[2] }} />
+        </span>
+      );
+    }
+    if (item.id === 'act-new-session') return <Plus className="w-3.5 h-3.5" style={{ color: 'var(--accent-hex)' }} />;
     if (item.id === 'act-voice-chat' || item.id === 'act-new-voice-chat') {
       return <AudioLines className="w-3.5 h-3.5 text-sky-500" />;
     }
+    if (item.id === 'act-library') return <Layers className="w-3.5 h-3.5 text-amber-500" />;
+    if (item.id === 'act-routines') return <CalendarClock className="w-3.5 h-3.5 text-blue-500" />;
+    if (item.id === 'act-incognito') return <EyeOff className="w-3.5 h-3.5 text-violet-500" />;
+    if (item.id === 'act-in-chat-search') return <Search className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-outline') return <ListTree className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-sidebar') return <PanelLeft className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-studio-toggle') return <PanelRight className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-shortcuts') return <Keyboard className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-toggle-tts') return <Volume2 className="w-3.5 h-3.5 text-sky-500" />;
     if (item.id === 'act-voice-settings') {
       return <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />;
@@ -436,6 +634,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;
     if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-changelog') return <History className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-theme-system') return <Monitor className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id.startsWith('act-preset-')) return <Palette className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-theme') {
       return theme === 'dark' ? (
         <Sun className="w-3.5 h-3.5 text-amber-400" />
@@ -495,11 +695,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search files, models, artifacts, sessions, voice, or actions..."
+            placeholder="Search actions, themes, shortcuts, models, files, or sessions..."
             aria-label="Command palette search"
             className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
           />
-          <span className="text-[11px] font-mono text-zinc-400">ESC</span>
+          <kbd className="px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] border border-zinc-200/80 dark:border-white/[0.1] text-[10.5px] font-mono text-zinc-400">
+            ESC
+          </kbd>
         </div>
 
         <div className="max-h-80 overflow-y-auto p-1.5">
@@ -521,7 +723,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   }}
                   className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-3 text-left transition-colors ${
                     active
-                      ? 'bg-zinc-100 dark:bg-white/[0.08] text-zinc-900 dark:text-zinc-50'
+                      ? 'bg-[var(--accent-soft)] text-zinc-950 dark:text-zinc-50'
                       : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100/70 dark:hover:bg-white/[0.04]'
                   }`}
                 >
@@ -529,9 +731,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     {getIcon(item)}
                     <span className="text-xs font-medium truncate">{item.label}</span>
                   </div>
-                  <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
-                    {item.hint || item.category}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {item.hint && (
+                      <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                        {item.hint}
+                      </span>
+                    )}
+                    {item.shortcut && (
+                      <kbd className="px-1.5 py-0.5 rounded-md bg-[var(--surface-subtle)] border border-zinc-200/80 dark:border-white/[0.1] text-[10px] font-mono text-zinc-500 dark:text-zinc-400">
+                        {item.shortcut}
+                      </kbd>
+                    )}
+                  </div>
                 </button>
               );
             })

@@ -14,6 +14,7 @@ import {
   mergeUnsavedSessions,
   type SessionSaveProblem,
 } from './sessionSaver';
+import type { ThemePreference } from './studioTheme';
 
 export interface HistorySearchHit {
   sessionId: string;
@@ -38,7 +39,7 @@ export interface HydratedPersistenceState {
   skills?: SkillEntry[];
   profiles?: ModelProfile[];
   activeSessionId?: string;
-  theme?: 'dark' | 'light';
+  theme?: ThemePreference;
   themePreset?: string;
 }
 
@@ -277,8 +278,10 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
               ? (kv[PERSISTENCE_KEYS.activeSessionId] as string)
               : undefined,
           theme:
-            kv[PERSISTENCE_KEYS.theme] === 'light' || kv[PERSISTENCE_KEYS.theme] === 'dark'
-              ? (kv[PERSISTENCE_KEYS.theme] as 'light' | 'dark')
+            kv[PERSISTENCE_KEYS.theme] === 'light' ||
+            kv[PERSISTENCE_KEYS.theme] === 'dark' ||
+            kv[PERSISTENCE_KEYS.theme] === 'system'
+              ? (kv[PERSISTENCE_KEYS.theme] as ThemePreference)
               : undefined,
           themePreset:
             typeof kv[PERSISTENCE_KEYS.themePreset] === 'string'
@@ -302,7 +305,8 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
     const idbSkills = await idbGet<SkillEntry[]>(PERSISTENCE_KEYS.skills);
     const idbProfiles = await idbGet<ModelProfile[]>(PERSISTENCE_KEYS.profiles);
     const idbActiveId = await idbGet<string>(PERSISTENCE_KEYS.activeSessionId);
-    const idbTheme = await idbGet<'dark' | 'light'>(PERSISTENCE_KEYS.theme);
+    const idbTheme = await idbGet<ThemePreference>(PERSISTENCE_KEYS.theme);
+    const idbThemePreset = await idbGet<string>(PERSISTENCE_KEYS.themePreset);
 
     if (!idbSessions && legacySessions && legacySessions.length > 0) {
       await idbSet(PERSISTENCE_KEYS.sessions, legacySessions);
@@ -323,7 +327,12 @@ export async function hydratePersistenceState(): Promise<HydratedPersistenceStat
       skills: idbSkills || legacySkills || undefined,
       profiles: idbProfiles || legacyProfiles || undefined,
       activeSessionId: idbActiveId || (legacyKv[PERSISTENCE_KEYS.activeSessionId] as string | undefined),
-      theme: idbTheme || (legacyKv[PERSISTENCE_KEYS.theme] as 'dark' | 'light' | undefined),
+      theme: idbTheme || (legacyKv[PERSISTENCE_KEYS.theme] as ThemePreference | undefined),
+      themePreset:
+        idbThemePreset ||
+        (typeof legacyKv[PERSISTENCE_KEYS.themePreset] === 'string'
+          ? (legacyKv[PERSISTENCE_KEYS.themePreset] as string)
+          : undefined),
     };
   } catch {
     return {

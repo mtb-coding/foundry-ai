@@ -95,3 +95,58 @@ export function splitCodeLines(code: string): string[] {
   if (code.length === 0) return [''];
   return code.split('\n');
 }
+
+export const CODE_BLOCK_COLLAPSE_THRESHOLD = 35;
+export const CODE_BLOCK_PREVIEW_LINES = 18;
+
+/**
+ * Determines whether a fenced code block is tall enough to collapse and whether
+ * it should default to collapsed (never while streaming).
+ */
+export function shouldAutoCollapseCodeBlock(
+  code: string,
+  options?: { isStreaming?: boolean }
+): { lineCount: number; collapsible: boolean; defaultCollapsed: boolean } {
+  const lineCount = splitCodeLines(code).length;
+  const collapsible = lineCount > CODE_BLOCK_COLLAPSE_THRESHOLD;
+  return {
+    lineCount,
+    collapsible,
+    defaultCollapsed: collapsible && !options?.isStreaming,
+  };
+}
+
+/**
+ * Generates a unique `snippets/<filename>` workspace path for a fenced code block
+ * without colliding with existing files (case-insensitive).
+ */
+export function buildStudioFilePathForCodeBlock(
+  language: string | undefined,
+  existingPaths: Iterable<string>
+): string {
+  const taken = new Set<string>();
+  for (const p of existingPaths) {
+    taken.add(p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase());
+  }
+
+  const base = getCodeBlockFilename(language);
+  const candidate = `snippets/${base}`;
+  if (!taken.has(candidate.toLowerCase())) {
+    return candidate;
+  }
+
+  const dotIdx = base.lastIndexOf('.');
+  const hasExt = dotIdx > 0;
+  const stem = hasExt ? base.slice(0, dotIdx) : base;
+  const ext = hasExt ? base.slice(dotIdx) : '';
+
+  let counter = 2;
+  while (counter < 1000) {
+    const next = `snippets/${stem}-${counter}${ext}`;
+    if (!taken.has(next.toLowerCase())) {
+      return next;
+    }
+    counter += 1;
+  }
+  return `snippets/${stem}-${Date.now()}${ext}`;
+}

@@ -197,10 +197,10 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
   return (
     <div
       data-testid="code-intel-panel"
-      className="h-full flex flex-col bg-white dark:bg-[#0E0E11] text-zinc-900 dark:text-zinc-100"
+      className="h-full flex flex-col bg-[var(--surface-canvas)] text-zinc-900 dark:text-zinc-100"
     >
       {/* Header & Sub-Tab Bar */}
-      <div className="shrink-0 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[#FAFAFA] dark:bg-[#121216] flex items-center justify-between gap-2">
+      <div className="shrink-0 px-4 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.06] bg-[var(--surface-card)] flex items-center justify-between gap-2">
         <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-200/60 dark:bg-white/[0.05]">
           <button
             type="button"
@@ -208,7 +208,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
             onClick={() => setSubTab('symbols')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
               subTab === 'symbols'
-                ? 'bg-white dark:bg-[#222228] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
@@ -224,7 +224,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
             onClick={() => setSubTab('diagnostics')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
               subTab === 'diagnostics'
-                ? 'bg-white dark:bg-[#222228] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
@@ -250,7 +250,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
             onClick={() => setSubTab('inspect')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
               subTab === 'inspect'
-                ? 'bg-white dark:bg-[#222228] text-zinc-950 dark:text-zinc-100 shadow-xs'
+                ? 'bg-[var(--surface-elevated)] text-zinc-950 dark:text-zinc-100 shadow-xs'
                 : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
             }`}
           >
@@ -265,7 +265,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
             data-testid="intel-refresh-btn"
             disabled={subTab === 'symbols' ? loadingMap : loadingDiag}
             onClick={() => (subTab === 'symbols' ? refreshRepoMap() : runDiagnostics())}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1B1B20] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-elevated)] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
           >
             <RefreshCw
               className={`w-3 h-3 ${
@@ -290,7 +290,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
                 value={symbolFilter}
                 onChange={(e) => setSymbolFilter(e.target.value)}
                 placeholder="Filter symbols, functions, classes, or file paths..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg text-xs bg-zinc-50 dark:bg-[#16161B] border border-zinc-200/90 dark:border-white/[0.08] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600"
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg text-xs bg-[var(--surface-card)] border border-zinc-200/90 dark:border-white/[0.08] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600"
               />
             </div>
           </div>
@@ -327,7 +327,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
               filteredFiles.map((file) => (
                 <div
                   key={file.path}
-                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/50 dark:bg-[#141418] overflow-hidden"
+                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)]/50 overflow-hidden"
                 >
                   <button
                     type="button"
@@ -505,7 +505,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
                   key={`${d.path}-${d.line}-${d.column}-${idx}`}
                   type="button"
                   onClick={() => onOpenFilePath(d.path)}
-                  className="w-full text-left p-3 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-[#141418] hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors space-y-1"
+                  className="w-full text-left p-3 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-[var(--surface-card)]/70 hover:border-zinc-300 dark:hover:border-white/[0.16] transition-colors space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span className="text-zinc-800 dark:text-zinc-200 truncate">
@@ -544,7 +544,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
               value={inspectUrl}
               onChange={(e) => setInspectUrl(e.target.value)}
               placeholder="http://localhost:5173 or https://example.com"
-              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-zinc-50 dark:bg-[#16161B] border border-zinc-200/90 dark:border-white/[0.08] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs font-mono bg-[var(--surface-card)] border border-zinc-200/90 dark:border-white/[0.08] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 dark:focus:ring-zinc-600"
             />
             <button
               type="submit"
@@ -642,7 +642,7 @@ export const CodeIntelPanel: React.FC<CodeIntelPanelProps> = ({
                 )}
 
                 {inspectResult.domSummary && (
-                  <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50 dark:bg-[#141418] p-3 space-y-1">
+                  <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.07] bg-[var(--surface-card)] p-3 space-y-1">
                     <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                       DOM Summary
                     </div>
