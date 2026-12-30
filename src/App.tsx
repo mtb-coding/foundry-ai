@@ -17,6 +17,7 @@ import {
   Compass,
   EyeOff,
   FileCode2,
+  FileDown,
   FileText,
   FolderKanban,
   GitBranch,
@@ -237,6 +238,10 @@ import {
 } from './utils/webApi';
 import { appendUniqueQuote } from './utils/messageQuotes';
 import { isHtmlDocumentContent } from './utils/documentExport';
+import {
+  exportConversation,
+  type ConversationExportFormat,
+} from './utils/conversationExport';
 import { classifyStreamError } from './utils/streamInterruption';
 import {
   extractTextFromDocxBytes,
@@ -909,6 +914,11 @@ export default function App() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const turnJumpRef = useRef<HTMLDivElement | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const [exportChatMenuOpen, setExportChatMenuOpen] = useState(false);
+  const [exportingChatFormat, setExportingChatFormat] = useState<ConversationExportFormat | null>(null);
+  const [exportedChatToast, setExportedChatToast] = useState<ConversationExportFormat | null>(null);
+  const exportChatMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportedChatTimerRef = useRef<number | null>(null);
 
   const activeSessionProject = useMemo(
     () => projects.find((p) => p.id === activeSession.projectId),
@@ -1635,14 +1645,24 @@ export default function App() {
   }, [projects]);
 
   useEffect(() => {
-    if (!turnJumpOpen) return;
+    if (!turnJumpOpen && !exportChatMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (turnJumpRef.current && !turnJumpRef.current.contains(e.target as Node)) {
+      if (turnJumpOpen && turnJumpRef.current && !turnJumpRef.current.contains(e.target as Node)) {
         setTurnJumpOpen(false);
+      }
+      if (
+        exportChatMenuOpen &&
+        exportChatMenuRef.current &&
+        !exportChatMenuRef.current.contains(e.target as Node)
+      ) {
+        setExportChatMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTurnJumpOpen(false);
+      if (e.key === 'Escape') {
+        setTurnJumpOpen(false);
+        setExportChatMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -1650,11 +1670,20 @@ export default function App() {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [turnJumpOpen]);
+  }, [turnJumpOpen, exportChatMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (exportedChatTimerRef.current !== null) {
+        window.clearTimeout(exportedChatTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setTurnJumpOpen(false);
     setTurnJumpQuery('');
+    setExportChatMenuOpen(false);
   }, [activeSession.id]);
 
   useEffect(() => {
@@ -7736,6 +7765,33 @@ export default function App() {
     () => getVersionInfoByGroup(activeSession.versionGroups),
     [activeSession.versionGroups]
   );
+  const hasActiveBranchedTurns = useMemo(
+    () =>
+      activeSession.messages.some(
+        (m) => Boolean(m.versionGroupId && versionInfoByGroup[m.versionGroupId])
+      ),
+    [activeSession.messages, versionInfoByGroup]
+  );
+  const handleExportConversation = useCallback(async (format: ConversationExportFormat) => {
+    const sess = activeSessionRef.current;
+    if (sess.messages.length === 0) return;
+    setExportChatMenuOpen(false);
+    setExportingChatFormat(format);
+    try {
+      await exportConversation(sess, format);
+      setExportedChatToast(format);
+      if (exportedChatTimerRef.current !== null) {
+        window.clearTimeout(exportedChatTimerRef.current);
+      }
+      exportedChatTimerRef.current = window.setTimeout(() => {
+        setExportedChatToast(null);
+      }, 1800);
+    } catch (err) {
+      console.error('Failed to export conversation:', err);
+    } finally {
+      setExportingChatFormat(null);
+    }
+  }, []);
   // Streaming copies both objects on every chunk, even when nothing in them changed.
   const messageFiles = useShallowStable(activeSession.files);
   const messageArtifacts = useShallowStable(activeSession.artifactVersions);
@@ -8984,6 +9040,112 @@ export default function App() {
               </div>
             )}
 
+            {activeView === 'chat' && activeSession.messages.length > 0 && (
+              <div ref={exportChatMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="header-export-chat-btn"
+                  aria-expanded={exportChatMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="Export conversation"
+                  title="Export conversation (Markdown, Plain Text, or PDF)"
+                  disabled={exportingChatFormat !== null}
+                  onClick={() => {
+                    setTurnJumpOpen(false);
+                    setExportChatMenuOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center justify-center p-1.5 rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    exportChatMenuOpen
+                      ? 'bg-[var(--accent-soft)] text-zinc-950 dark:text-zinc-50 ring-1 ring-[var(--accent-border)]'
+                      : exportedChatToast
+                      ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                      : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {exportingChatFormat !== null ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : exportedChatToast !== null ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {exportChatMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Export conversation"
+                    data-testid="conversation-export-menu"
+                    className="absolute right-0 top-full mt-2 w-60 max-w-[88vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/20 dark:shadow-black/60 py-1.5 z-40"
+                  >
+                    <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.07]">
+                      <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                        Export Conversation
+                      </span>
+                      <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+                        {hasActiveBranchedTurns
+                          ? 'active branch'
+                          : `${userTurns.length} ${userTurns.length === 1 ? 'turn' : 'turns'}`}
+                      </span>
+                    </div>
+                    <div className="p-1.5 space-y-0.5">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="export-chat-md-btn"
+                        onClick={() => void handleExportConversation('md')}
+                        className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-start gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <FileCode2 className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100">
+                            Markdown (.md)
+                          </div>
+                          <div className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                            Formatted prose, code &amp; sources
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="export-chat-txt-btn"
+                        onClick={() => void handleExportConversation('txt')}
+                        className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-start gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100">
+                            Plain Text (.txt)
+                          </div>
+                          <div className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                            Clean unformatted transcript
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="export-chat-pdf-btn"
+                        onClick={() => void handleExportConversation('pdf')}
+                        className="w-full text-left px-2.5 py-2 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-start gap-2.5 transition-colors cursor-pointer"
+                      >
+                        <FileDown className="w-4 h-4 text-zinc-400 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100">
+                            PDF Document (.pdf)
+                          </div>
+                          <div className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                            Paginated printable layout
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
@@ -10186,6 +10348,9 @@ export default function App() {
           window.setTimeout(() => inChatSearchInputRef.current?.focus(), 20);
         }}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onExportConversation={
+          activeSession.messages.length > 0 ? handleExportConversation : undefined
+        }
         onOpenChangelog={() => setChangelogOpen(true)}
         appVersion={formatVersionTag(releasesState.currentVersion)}
         updateAvailable={releasesState.updateAvailable}

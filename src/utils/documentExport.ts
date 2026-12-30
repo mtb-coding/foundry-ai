@@ -142,7 +142,7 @@ export function parseInlineRuns(text: string): InlineRun[] {
   return runs.length > 0 ? runs : [{ text }];
 }
 
-function stripInlineMarkdown(text: string): string {
+export function stripInlineMarkdown(text: string): string {
   return parseInlineRuns(text)
     .map((r) => r.text)
     .join('');
@@ -1525,7 +1525,7 @@ export async function generateDocxBytes(input: DocumentExportInput): Promise<Uin
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
-function triggerBlobDownload(bytes: Uint8Array | string, mimeType: string, filename: string): void {
+export function triggerBlobDownload(bytes: Uint8Array | string, mimeType: string, filename: string): void {
   let blob: Blob;
   if (typeof bytes === 'string') {
     blob = new Blob([bytes], { type: mimeType });

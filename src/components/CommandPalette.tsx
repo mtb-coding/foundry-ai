@@ -10,6 +10,8 @@ import {
   Cpu,
   EyeOff,
   FileCode2,
+  FileDown,
+  FileText,
   History,
   Keyboard,
   Layers,
@@ -32,6 +34,7 @@ import type {
   StudioSession,
   WorkspaceFile,
 } from '../types/harness';
+import type { ConversationExportFormat } from '../utils/conversationExport';
 import { detectIsMac, formatShortcutBadge } from '../utils/keyboardShortcuts';
 import {
   STUDIO_THEME_PRESETS,
@@ -100,6 +103,7 @@ interface CommandPaletteProps {
   outlinePinned?: boolean;
   onOpenInChatSearch?: () => void;
   onOpenShortcuts?: () => void;
+  onExportConversation?: (format: ConversationExportFormat) => void;
   appVersion?: string;
   updateAvailable?: boolean;
 }
@@ -154,6 +158,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   outlinePinned = false,
   onOpenInChatSearch,
   onOpenShortcuts,
+  onExportConversation,
   appVersion,
   updateAvailable = false,
 }) => {
@@ -419,6 +424,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           ]
         : []),
+      ...(onExportConversation
+        ? [
+            {
+              id: 'act-export-md',
+              category: 'Actions' as const,
+              label: 'Export Conversation as Markdown (.md)',
+              hint: 'Active branch · .md',
+              onSelect: () => onExportConversation('md'),
+            },
+            {
+              id: 'act-export-txt',
+              category: 'Actions' as const,
+              label: 'Export Conversation as Plain Text (.txt)',
+              hint: 'Active branch · .txt',
+              onSelect: () => onExportConversation('txt'),
+            },
+            {
+              id: 'act-export-pdf',
+              category: 'Actions' as const,
+              label: 'Export Conversation as PDF (.pdf)',
+              hint: 'Active branch · .pdf',
+              onSelect: () => onExportConversation('pdf'),
+            },
+          ]
+        : []),
       {
         id: 'act-settings',
         category: 'Actions',
@@ -564,6 +594,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenGit,
     onOpenCodeIntel,
     onOpenBrowserInspector,
+    onExportConversation,
     onOpenSettings,
     onOpenShortcuts,
     onToggleTheme,
@@ -632,6 +663,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (item.id === 'act-memory') return <Brain className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-skills') return <BookMarked className="w-3.5 h-3.5 text-blue-500" />;
     if (item.id === 'act-compact') return <Archive className="w-3.5 h-3.5 text-amber-500" />;
+    if (item.id === 'act-export-md') return <FileCode2 className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-export-txt') return <FileText className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-export-pdf') return <FileDown className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-settings') return <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-changelog') return <History className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-theme-system') return <Monitor className="w-3.5 h-3.5 text-zinc-400" />;
