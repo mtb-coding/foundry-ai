@@ -160,6 +160,7 @@ import {
   streamDemoResponse,
 } from './utils/demoResponder';
 import {
+  collectUnlockedDeferredToolsFromMessages,
   extractStreamingArtifactsFromSteps,
   filterActiveAgentTools,
   resolveArtifactVersionEntry,
@@ -6946,6 +6947,9 @@ export default function App() {
           routinesEnabled: true,
           hasEnabledSkills,
           skillsWriteEnabled: true,
+          unlockedDeferredTools: collectUnlockedDeferredToolsFromMessages(
+            activeSession.messages
+          ),
           mcpTools,
         })
       : undefined;

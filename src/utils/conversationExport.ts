@@ -5,6 +5,7 @@ import type {
   StudioSession,
   UploadedAttachment,
 } from '../types/harness';
+import { renderChessboardAscii } from './chessboard';
 import { stripStepTags } from './deepResearchTimeline';
 import {
   parseMarkdownToBlocks,
@@ -284,6 +285,23 @@ export function resolveExportableConversation(
           language: ref.language,
         });
       }
+    }
+
+    for (const step of msg.agentSteps || []) {
+      if (step.status !== 'completed' || !step.chessboard) continue;
+      const cb = step.chessboard;
+      const lines: string[] = [`### ${cb.title || 'Chess Position'}`];
+      const meta: string[] = [];
+      if (cb.statusLabel) meta.push(cb.statusLabel);
+      if (cb.materialBalance) {
+        meta.push(`Material ${cb.materialBalance > 0 ? `+${cb.materialBalance}` : cb.materialBalance}`);
+      }
+      if (meta.length > 0) lines.push(meta.join(' · '));
+      lines.push(`\`\`\`text\n${renderChessboardAscii(cb.fen, cb.orientation)}\n\`\`\``);
+      lines.push(`FEN: \`${cb.fen}\``);
+      if (cb.pgn) lines.push(`PGN: \`${cb.pgn}\``);
+      if (cb.caption) lines.push(cb.caption);
+      proseParts.push(lines.join('\n\n'));
     }
 
     const sources: MessageSource[] = [];

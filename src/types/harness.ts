@@ -160,6 +160,48 @@ export interface AskUserAnswerMap {
   [questionId: string]: string;
 }
 
+export type ChessboardOrientation = 'white' | 'black';
+export type ChessboardTheme = 'classic' | 'walnut' | 'slate' | 'emerald';
+export type ChessAnnotationColor = 'amber' | 'green' | 'red' | 'blue';
+
+export interface ChessboardArrow {
+  from: string;
+  to: string;
+  color?: ChessAnnotationColor;
+}
+
+export interface ChessboardHighlight {
+  square: string;
+  color?: ChessAnnotationColor;
+}
+
+export interface ChessboardPlySnapshot {
+  ply: number;
+  fen: string;
+  san?: string;
+  uci?: string;
+  from?: string;
+  to?: string;
+  inCheckSquare?: string;
+}
+
+export interface ChessboardRenderData {
+  fen: string;
+  initialFen: string;
+  orientation: ChessboardOrientation;
+  title?: string;
+  caption?: string;
+  theme?: ChessboardTheme;
+  lastMove?: { from: string; to: string };
+  arrows?: ChessboardArrow[];
+  highlights?: ChessboardHighlight[];
+  history?: ChessboardPlySnapshot[];
+  pgn?: string;
+  statusLabel?: string;
+  inCheckSquare?: string;
+  materialBalance?: number;
+}
+
 export interface AgentToolStep {
   id: string;
   name: string;
@@ -173,6 +215,7 @@ export interface AgentToolStep {
   subAgents?: SubAgentRunSummary[];
   askUserQuestions?: AskUserQuestionItem[];
   askUserAnswers?: AskUserAnswerMap;
+  chessboard?: ChessboardRenderData;
 }
 
 /** One finished agent round that ended in tool calls. Rounds are chronological; the latest round lives on the message itself. */

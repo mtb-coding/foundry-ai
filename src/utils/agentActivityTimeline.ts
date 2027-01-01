@@ -516,6 +516,33 @@ export function describeToolStep(step: AgentToolStep): {
       };
     }
 
+    case 'load_tool': {
+      const target = strArg('name', 'tool', 'tool_name');
+      return {
+        category: 'other',
+        label: isRunning ? 'Loading tool' : 'Loaded tool',
+        detail: target === '*' ? 'optional tools' : truncateText(target, 56),
+        liveProgress,
+      };
+    }
+
+    case 'render_chessboard': {
+      const title = strArg('title');
+      const plyCount = step.chessboard?.history ? step.chessboard.history.length - 1 : 0;
+      const status = step.chessboard?.statusLabel || '';
+      const summaryDetail = title
+        ? truncateText(title, 56)
+        : plyCount > 0
+        ? `${plyCount} ${plyCount === 1 ? 'ply' : 'plies'}${status ? ` · ${status}` : ''}`
+        : status || '';
+      return {
+        category: 'attach',
+        label: isRunning ? 'Rendering chessboard' : 'Rendered chessboard',
+        detail: summaryDetail,
+        liveProgress,
+      };
+    }
+
     case 'read_skill': {
       const name = strArg('name');
       return {

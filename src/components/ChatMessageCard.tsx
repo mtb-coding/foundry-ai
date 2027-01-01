@@ -55,6 +55,7 @@ import type {
 import { formatCostUsd } from '../utils/costAndCaching';
 import { getModelFamilyMeta } from '../utils/studioTheme';
 import { ArtifactPreviewThumbnail } from './ArtifactPreviewThumbnail';
+import { ChessboardCard } from './ChessboardCard';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { stripStepTags } from '../utils/deepResearchTimeline';
 import { normalizeQuotedText } from '../utils/messageQuotes';
@@ -1847,6 +1848,26 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
             onStartLlamaCpp={onStartLlamaCpp}
             startingLlamaCpp={startingLlamaCpp}
           />
+        );
+      })()}
+      {(() => {
+        const chessboards = (message.agentSteps || [])
+          .filter((step) => step.status === 'completed' && step.chessboard)
+          .map((step) => ({ id: step.id, data: step.chessboard! }));
+        if (chessboards.length === 0) return null;
+        return (
+          <div
+            data-testid="message-chessboards"
+            className={
+              chessboards.length === 1
+                ? 'space-y-3'
+                : 'grid grid-cols-1 lg:grid-cols-2 gap-3'
+            }
+          >
+            {chessboards.map(({ id, data }) => (
+              <ChessboardCard key={id} data={data} compact={chessboards.length > 1} />
+            ))}
+          </div>
         );
       })()}
       {(() => {

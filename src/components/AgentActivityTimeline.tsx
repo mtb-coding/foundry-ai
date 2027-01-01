@@ -11,6 +11,7 @@ import {
   Clock,
   Copy,
   CornerDownRight,
+  Crown,
   FileCode2,
   FilePenLine,
   Globe,
@@ -83,6 +84,9 @@ function formatDurationMs(ms: number): string {
 }
 
 function getCategoryGlyph(category: ActivityStepCategory, stepName: string) {
+  if (stepName === 'render_chessboard') {
+    return Crown;
+  }
   if (stepName === 'write_artifact' || stepName === 'patch_artifact' || stepName === 'read_artifact') {
     return Layers;
   }

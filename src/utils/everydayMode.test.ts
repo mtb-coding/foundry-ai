@@ -128,6 +128,7 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
   for (const keep of [
     'get_current_time',
     'attach_file',
+    'load_tool',
     'run_python',
     'read_artifact',
     'write_artifact',
@@ -140,7 +141,7 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
     assert.equal(everydayNames.includes(keep), true, `expected ${keep} in everyday tools`);
   }
 
-  // Workspace file & shell tools are excluded
+  // Workspace file & shell tools (and deferred specialty tools) are excluded by default
   for (const hide of [
     'list_files',
     'find_files',
@@ -154,6 +155,7 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
     'terminal',
     'inspect_browser',
     'spawn_subagents',
+    'render_chessboard',
   ]) {
     assert.equal(everydayNames.includes(hide), false, `expected ${hide} omitted in everyday mode`);
   }

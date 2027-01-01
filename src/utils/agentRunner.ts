@@ -7,6 +7,7 @@ import type {
   AskUserQuestionItem,
   AskUserRequest,
   ChatMessage,
+  ChessboardRenderData,
   GenerationStats,
   InferenceSettings,
   McpServerConfig,
@@ -22,6 +23,7 @@ import type {
   UploadedAttachment,
   WorkspaceFile,
 } from '../types/harness';
+import { buildChessboardFromToolArgs } from './chessboard';
 import {
   createModelBinaryAttachment,
   createModelTextAttachment,
@@ -61,6 +63,8 @@ import {
   writeTerminalApi,
 } from './harnessAdvancedApi';
 import {
+  DEFERRED_TOOL_CATALOG,
+  DEFERRED_TOOL_NAMES,
   formatSystemPromptDateTime,
   inferArtifactTypeFromContent,
   inferLanguageFromPath,
@@ -69,6 +73,7 @@ import {
   normalizeArtifactType,
   normalizeLanguage,
   parseAssistantResponse,
+  type DeferredToolCatalogEntry,
   type HarnessPromptOptions,
 } from './harnessParser';
 import {
@@ -829,6 +834,57 @@ export const AGENT_TOOL_DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'load_tool',
+      description: 'Unlock optional tool ("*" lists).',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Tool name or "*"' },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'render_chessboard',
+      description: 'Render interactive chessboard in chat from FEN, SAN/UCI moves, or PGN.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fen: { type: 'string', description: 'Starting or static FEN (default: start).' },
+          moves: { type: 'string', description: 'SAN/UCI moves or PGN to replay.' },
+          orientation: {
+            type: 'string',
+            enum: ['white', 'black'],
+            description: 'Perspective (default: white).',
+          },
+          title: { type: 'string', description: 'Board title.' },
+          caption: { type: 'string', description: 'Caption below board.' },
+          theme: {
+            type: 'string',
+            enum: ['classic', 'walnut', 'slate', 'emerald'],
+            description: 'Color theme.',
+          },
+          last_move: { type: 'string', description: 'Last move (e.g. "e2e4").' },
+          arrows: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Arrows (e.g. ["e2e4","g1f3:green"]).',
+          },
+          highlights: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Squares (e.g. ["e4","f7:red"]).',
+          },
+        },
+      },
+    },
+  },
 ];
 
 export function normalizeAskUserQuestions(
@@ -943,6 +999,8 @@ export interface ActiveAgentToolsFilterOptions {
   skillsWriteEnabled?: boolean;
   /** Opt-in image generation tool; strictly omitted (0 tokens) when false. */
   imageGenEnabled?: boolean;
+  /** Deferred specialty tools unlocked during this session or turn (e.g. via `load_tool`). */
+  unlockedDeferredTools?: Iterable<string>;
   mcpTools?: readonly McpToolDescriptor[];
 }
 
@@ -972,11 +1030,16 @@ export function filterActiveAgentTools(
     hasEnabledSkills = false,
     skillsWriteEnabled = false,
     imageGenEnabled = false,
+    unlockedDeferredTools,
     mcpTools = [],
   } = options;
 
+  const unlockedDeferredSet = new Set<string>(unlockedDeferredTools || []);
+
   const builtIns: ToolSchemaDefinition[] = AGENT_TOOL_DEFINITIONS.filter((tool) => {
     const fnName = tool.function.name;
+    if (fnName === 'load_tool' && DEFERRED_TOOL_CATALOG.length === 0) return false;
+    if (DEFERRED_TOOL_NAMES.has(fnName) && !unlockedDeferredSet.has(fnName)) return false;
     if (fnName === 'spawn_subagents' && !allowSubAgents) return false;
     if (fnName === 'ask_user' && !allowAskUser) return false;
     if (fnName === 'generate_image' && !imageGenEnabled) return false;
@@ -1097,6 +1160,101 @@ export function filterActiveAgentTools(
 
   if (mcpTools.length === 0) return builtIns;
   return [...builtIns, ...mcpTools.map(mcpToolToSchemaDefinition)];
+}
+
+/**
+ * Resolves a requested tool name or short description fragment to a cataloged
+ * deferred tool entry. Exact matches win; otherwise returns the unique substring match.
+ */
+export function resolveDeferredToolEntry(rawName: string): DeferredToolCatalogEntry | undefined {
+  const clean = rawName.trim().toLowerCase();
+  if (!clean || clean === '*' || clean === 'all') return undefined;
+  const exact = DEFERRED_TOOL_CATALOG.find((entry) => entry.name.toLowerCase() === clean);
+  if (exact) return exact;
+  const matches = DEFERRED_TOOL_CATALOG.filter(
+    (entry) =>
+      entry.name.toLowerCase().includes(clean) || entry.summary.toLowerCase().includes(clean)
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function extractRequestedDeferredToolTokens(args: Record<string, unknown> | undefined): string[] {
+  if (!args) return [];
+  const rawNames = args.names;
+  if (Array.isArray(rawNames)) {
+    return rawNames.map((item) => String(item ?? '').trim()).filter(Boolean);
+  }
+  const single = args.name ?? args.tool ?? args.tool_name;
+  if (Array.isArray(single)) {
+    return single.map((item) => String(item ?? '').trim()).filter(Boolean);
+  }
+  if (typeof single === 'string' && single.trim()) {
+    return single
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Scans prior conversation messages so any deferred tool unlocked (or invoked directly)
+ * earlier in the session remains unlocked on follow-up turns without another `load_tool` call.
+ */
+export function collectUnlockedDeferredToolsFromMessages(
+  messages: readonly ChatMessage[]
+): string[] {
+  const unlocked = new Set<string>();
+  for (const msg of messages) {
+    const steps = msg.agentSteps;
+    if (!steps || steps.length === 0) continue;
+    for (const step of steps) {
+      if (DEFERRED_TOOL_NAMES.has(step.name)) {
+        unlocked.add(step.name);
+        continue;
+      }
+      if (step.name === 'load_tool' && step.status === 'completed') {
+        const tokens = extractRequestedDeferredToolTokens(step.arguments);
+        for (const token of tokens) {
+          const entry = resolveDeferredToolEntry(token);
+          if (entry) {
+            unlocked.add(entry.name);
+          }
+        }
+      }
+    }
+  }
+  return Array.from(unlocked);
+}
+
+/**
+ * Formats a concise human-readable usage summary for a newly unlocked deferred tool
+ * so the model can invoke it accurately right after calling `load_tool`.
+ */
+export function formatDeferredToolUsageSummary(toolName: string): string {
+  const def = AGENT_TOOL_DEFINITIONS.find((t) => t.function.name === toolName);
+  if (!def) return `${toolName}`;
+  const props = (def.function.parameters?.properties || {}) as Record<
+    string,
+    { type?: string; enum?: string[]; description?: string } | undefined
+  >;
+  const required = new Set(def.function.parameters?.required || []);
+  const lines = [`${def.function.name}: ${def.function.description}`];
+  const paramEntries = Object.entries(props).filter(([, spec]) => Boolean(spec));
+  if (paramEntries.length > 0) {
+    lines.push('Parameters:');
+    for (const [paramName, spec] of paramEntries) {
+      if (!spec) continue;
+      const typeLabel =
+        spec.enum && spec.enum.length > 0
+          ? spec.enum.join(' | ')
+          : spec.type || 'any';
+      const reqLabel = required.has(paramName) ? ', required' : '';
+      const desc = spec.description ? ` — ${spec.description}` : '';
+      lines.push(`- ${paramName} (${typeLabel}${reqLabel})${desc}`);
+    }
+  }
+  return lines.join('\n');
 }
 
 export interface ParsedToolCall {
@@ -2104,6 +2262,7 @@ export interface ToolExecutionContext {
     write: (input: UpsertSkillInput) => { saved: SkillEntry; updatedExisting?: boolean };
     remove: (target: string) => { deleted: SkillEntry | null };
   };
+  onUnlockDeferredTool?: (toolName: string) => void;
   sandboxMode?: SandboxMode;
   sandboxAllowNetwork?: boolean;
   /** Optional clock provider for deterministic testing of `get_current_time`. */
@@ -2193,6 +2352,7 @@ export async function executeWorkspaceTool(
   output: string;
   images?: InspectedImagePayload[];
   attachment?: UploadedAttachment;
+  chessboard?: ChessboardRenderData;
 }> {
   try {
     if (name === 'get_current_time') {
@@ -2200,6 +2360,86 @@ export async function executeWorkspaceTool(
       return {
         status: 'completed',
         output: `Local date and time: ${formatSystemPromptDateTime(current)}\nISO 8601 (UTC): ${current.toISOString()}`,
+      };
+    }
+
+    if (name === 'load_tool') {
+      const tokens = extractRequestedDeferredToolTokens(args);
+      const isWildcard =
+        tokens.length === 0 ||
+        tokens.some((t) => t === '*' || t.toLowerCase() === 'all') ||
+        (tokens.length === 1 && tokens[0].toLowerCase() === 'list');
+      if (isWildcard) {
+        const listText = DEFERRED_TOOL_CATALOG.map(
+          (entry) => `- ${entry.name}: ${entry.summary}`
+        ).join('\n');
+        return {
+          status: 'completed',
+          output: `Available optional tools:\n${listText}\n\nCall load_tool(name) to unlock one.`,
+        };
+      }
+
+      const unlocked: string[] = [];
+      const unlockedSet = new Set<string>();
+      const summaries: string[] = [];
+      const missing: string[] = [];
+      for (const token of tokens) {
+        const entry = resolveDeferredToolEntry(token);
+        if (!entry) {
+          missing.push(token);
+          continue;
+        }
+        if (unlockedSet.has(entry.name)) continue;
+        unlockedSet.add(entry.name);
+        unlocked.push(entry.name);
+        ctx.onUnlockDeferredTool?.(entry.name);
+        summaries.push(formatDeferredToolUsageSummary(entry.name));
+      }
+
+      if (unlocked.length === 0) {
+        if (tokens.length === 1) {
+          const requestedLower = tokens[0].toLowerCase();
+          const builtIn = AGENT_TOOL_DEFINITIONS.find(
+            (t) =>
+              t.function.name.toLowerCase() === requestedLower &&
+              !DEFERRED_TOOL_NAMES.has(t.function.name)
+          );
+          if (builtIn) {
+            return {
+              status: 'completed',
+              output: `Tool "${builtIn.function.name}" is already a standard tool and does not need load_tool.`,
+            };
+          }
+        }
+        const availableText = DEFERRED_TOOL_CATALOG.map(
+          (entry) => `${entry.name} (${entry.summary})`
+        ).join(', ');
+        return {
+          status: 'error',
+          output: `Optional tool not found: "${missing.join(', ')}". Available optional tools: ${availableText}.`,
+        };
+      }
+
+      const missingNote =
+        missing.length > 0 ? `\n\nNot found: ${missing.join(', ')}.` : '';
+      return {
+        status: 'completed',
+        output: `Unlocked optional tool${unlocked.length === 1 ? '' : 's'}: ${unlocked.join(', ')}. You can call ${unlocked.length === 1 ? 'it' : 'them'} directly now.\n\n${summaries.join('\n\n')}${missingNote}`,
+      };
+    }
+
+    if (name === 'render_chessboard') {
+      const built = buildChessboardFromToolArgs(args);
+      if (!built.ok) {
+        return {
+          status: 'error',
+          output: `Could not render chessboard: ${built.error}`,
+        };
+      }
+      return {
+        status: 'completed',
+        output: built.toolSummary,
+        chessboard: built.data,
       };
     }
 
@@ -4053,6 +4293,9 @@ export async function runLiveOllamaAgentLoop(params: {
   }
   const mutatedArtifactIds = new Set<string>();
   const sessionImages = collectSessionImageAttachments(messages);
+  const unlockedDeferredTools = new Set<string>(
+    collectUnlockedDeferredToolsFromMessages(messages)
+  );
   const routedVision = resolveRoutedModel({
     task: 'vision',
     activeModel: model,
@@ -4249,12 +4492,26 @@ export async function runLiveOllamaAgentLoop(params: {
           hasEnabledSkills: (skillActions ? skillActions.list() : skills || []).some((s) => s.enabled),
           skillsWriteEnabled: Boolean(skillActions),
           imageGenEnabled: Boolean(generateImage && settings.imageGen?.enabled),
+          unlockedDeferredTools,
           mcpTools,
         });
     if (forcedSynthesisRequested) {
       forcedSynthesisExecuted = true;
     }
     lastActiveTools = activeTools;
+    const resolveValidationToolsForCall = (toolName: string): ToolSchemaDefinition[] => {
+      if (
+        DEFERRED_TOOL_NAMES.has(toolName) &&
+        !activeTools.some((t) => t.function.name === toolName)
+      ) {
+        const def = AGENT_TOOL_DEFINITIONS.find((t) => t.function.name === toolName);
+        if (def) {
+          unlockedDeferredTools.add(toolName);
+          return [...activeTools, def];
+        }
+      }
+      return activeTools;
+    };
 
     if (turn > 0) {
       onUpdate(
@@ -4807,7 +5064,7 @@ export async function runLiveOllamaAgentLoop(params: {
             call.name,
             call.arguments,
             call.parseError,
-            activeTools
+            resolveValidationToolsForCall(call.name)
           );
           if (!validation.valid) {
             const errText = validation.error || `Invalid arguments for tool "${call.name}".`;
@@ -4904,6 +5161,9 @@ export async function runLiveOllamaAgentLoop(params: {
               routineActions,
               skills,
               skillActions,
+              onUnlockDeferredTool: (toolName) => {
+                unlockedDeferredTools.add(toolName);
+              },
               sandboxMode: settings.sandboxMode || 'off',
               sandboxAllowNetwork: Boolean(settings.sandboxAllowNetwork),
             });
@@ -4918,6 +5178,9 @@ export async function runLiveOllamaAgentLoop(params: {
 
             entry.step.status = result.status;
             entry.step.output = finalOutput;
+            if (result.chessboard) {
+              entry.step.chessboard = result.chessboard;
+            }
             entry.step.durationMs = Math.round(performance.now() - started);
             emitStepUpdate();
 
@@ -5001,7 +5264,7 @@ export async function runLiveOllamaAgentLoop(params: {
           call.name,
           call.arguments,
           call.parseError,
-          activeTools
+          resolveValidationToolsForCall(call.name)
         );
         if (!validation.valid) {
           const valErr = validation.error || `Invalid arguments for tool "${call.name}".`;
@@ -5538,6 +5801,9 @@ export async function runLiveOllamaAgentLoop(params: {
           routineActions,
           skills,
           skillActions,
+          onUnlockDeferredTool: (toolName) => {
+            unlockedDeferredTools.add(toolName);
+          },
           sandboxMode: settings.sandboxMode || 'off',
           sandboxAllowNetwork: Boolean(settings.sandboxAllowNetwork),
         });
@@ -5584,6 +5850,9 @@ export async function runLiveOllamaAgentLoop(params: {
 
         step.status = result.status;
         step.output = finalToolOutput;
+        if (result.chessboard) {
+          step.chessboard = result.chessboard;
+        }
         step.streamingOutput = undefined;
         step.durationMs = Math.round(performance.now() - started);
         emitStepUpdate();

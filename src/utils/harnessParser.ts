@@ -649,6 +649,26 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 3.8));
 }
 
+export interface DeferredToolCatalogEntry {
+  name: string;
+  summary: string;
+}
+
+/**
+ * Optional specialty tools omitted from default tool schemas to keep startup
+ * context lean; models unlock them on demand via `load_tool(name)`.
+ */
+export const DEFERRED_TOOL_CATALOG: readonly DeferredToolCatalogEntry[] = [
+  {
+    name: 'render_chessboard',
+    summary: 'interactive chessboards',
+  },
+];
+
+export const DEFERRED_TOOL_NAMES: ReadonlySet<string> = new Set(
+  DEFERRED_TOOL_CATALOG.map((entry) => entry.name)
+);
+
 export interface HarnessPromptOptions {
   activeEmbeddingModel?: string;
   memories?: MemoryEntry[];
@@ -846,6 +866,7 @@ export function buildHarnessSystemPrompt(
   const toolNames = [
     'get_current_time',
     'attach_file',
+    ...(DEFERRED_TOOL_CATALOG.length > 0 ? ['load_tool'] : []),
     ...(pythonToolEnabled ? ['run_python'] : []),
     ...workspaceReadToolNames,
     ...workspaceWriteToolNames,
@@ -974,6 +995,12 @@ export function buildHarnessSystemPrompt(
         }${
           enabledSkills.length > 0
             ? '\n- Call read_skill(name) to load matching <available_skills> instructions before implementing.'
+            : ''
+        }${
+          DEFERRED_TOOL_CATALOG.length > 0
+            ? `\n- Call load_tool(name) to unlock optional tools: ${DEFERRED_TOOL_CATALOG.map(
+                (t) => `${t.name} (${t.summary})`
+              ).join(', ')}.`
             : ''
         }${
           mcpToolNames.length > 0
