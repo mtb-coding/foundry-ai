@@ -687,7 +687,7 @@ test('Startup context budget stays lean (<15% of 32K) while keeping static promp
   });
 
   // Previously empty conversations started at 7,078 / 32,768 tokens (22%)
-  assert.ok(budget.totalUsed < 4500, `Expected startup tokens < 4500, got ${budget.totalUsed}`);
+  assert.ok(budget.totalUsed < 4800, `Expected startup tokens < 4800, got ${budget.totalUsed}`);
   assert.ok(budget.percentUsed < 15, `Expected startup percent < 15%, got ${budget.percentUsed}%`);
   // Proactive memory saving & tool workflow disambiguation present in static prompt
   assert.match(staticSys, /Prefer tool calls .* over inline <foundry_\*> tags/i);

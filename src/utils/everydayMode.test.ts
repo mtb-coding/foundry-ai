@@ -128,7 +128,7 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
   for (const keep of [
     'get_current_time',
     'attach_file',
-    'load_tool',
+    'render_chessboard',
     'run_python',
     'read_artifact',
     'write_artifact',
@@ -141,7 +141,7 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
     assert.equal(everydayNames.includes(keep), true, `expected ${keep} in everyday tools`);
   }
 
-  // Workspace file & shell tools (and deferred specialty tools) are excluded by default
+  // Workspace file & shell tools are excluded
   for (const hide of [
     'list_files',
     'find_files',
@@ -155,7 +155,6 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
     'terminal',
     'inspect_browser',
     'spawn_subagents',
-    'render_chessboard',
   ]) {
     assert.equal(everydayNames.includes(hide), false, `expected ${hide} omitted in everyday mode`);
   }
@@ -221,7 +220,7 @@ test('Lean Everyday Mode keeps everyday and artifact tools while dropping worksp
     `Expected Lean Everyday Mode to save >= 1200 startup tokens, saved ${savedTokens} (everyday=${everydayBudget.totalUsed}, full=${fullBudget.totalUsed})`
   );
   assert.ok(
-    everydayBudget.totalUsed < 3200,
-    `Expected everyday startup budget < 3200 tokens, got ${everydayBudget.totalUsed}`
+    everydayBudget.totalUsed < 3400,
+    `Expected everyday startup budget < 3400 tokens, got ${everydayBudget.totalUsed}`
   );
 });

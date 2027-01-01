@@ -14,16 +14,11 @@ import {
   renderChessboardSvg,
   serializeFen,
 } from './chessboard';
-import {
-  collectUnlockedDeferredToolsFromMessages,
-  executeWorkspaceTool,
-  filterActiveAgentTools,
-  runLiveOllamaAgentLoop,
-} from './agentRunner';
+import { executeWorkspaceTool, filterActiveAgentTools } from './agentRunner';
 import { isParallelReadOnlyTool } from './toolExecutionPlanner';
 import { buildAgentActivityTimeline } from './agentActivityTimeline';
 import { formatConversationAsMarkdown } from './conversationExport';
-import type { ChatMessage, InferenceSettings, StudioSession } from '../types/harness';
+import type { StudioSession } from '../types/harness';
 
 test('parseFen accepts starting, full 6-field, and tolerant piece-only FENs and rejects malformed ones', () => {
   const start = parseFen(STANDARD_STARTING_FEN);
@@ -241,7 +236,7 @@ test('annotations parse cleanly and SVG/ASCII exporters render valid output', ()
   assert.match(asciiBlack, /h g f e d c b a$/);
 });
 
-test('render_chessboard tool integrates with load_tool gating, executeWorkspaceTool, planner, timeline, and export', async () => {
+test('render_chessboard tool integrates with filterActiveAgentTools, executeWorkspaceTool, planner, timeline, and export', async () => {
   for (const opts of [
     {},
     { workspaceToolsEnabled: false },
@@ -249,62 +244,11 @@ test('render_chessboard tool integrates with load_tool gating, executeWorkspaceT
     { workspaceReadOnly: true },
     { workspaceAccessDisabled: true },
   ]) {
-    const defaultNames = filterActiveAgentTools(opts).map((t) => t.function.name);
-    assert.equal(defaultNames.includes('load_tool'), true);
-    assert.equal(defaultNames.includes('render_chessboard'), false);
-
-    const unlockedNames = filterActiveAgentTools({
-      ...opts,
-      unlockedDeferredTools: ['render_chessboard'],
-    }).map((t) => t.function.name);
-    assert.equal(unlockedNames.includes('render_chessboard'), true);
+    const names = filterActiveAgentTools(opts).map((t) => t.function.name);
+    assert.equal(names.includes('render_chessboard'), true);
+    assert.equal(names.includes('load_tool'), false);
   }
-  assert.equal(isParallelReadOnlyTool('load_tool'), true);
   assert.equal(isParallelReadOnlyTool('render_chessboard'), true);
-
-  // load_tool wildcard lists without unlocking
-  const wildcardUnlocked: string[] = [];
-  const listRes = await executeWorkspaceTool(
-    'load_tool',
-    { name: '*' },
-    {
-      files: {},
-      artifactVersions: {},
-      onUpsertFile: () => {},
-      onUnlockDeferredTool: (name) => wildcardUnlocked.push(name),
-    }
-  );
-  assert.equal(listRes.status, 'completed');
-  assert.match(listRes.output, /render_chessboard/);
-  assert.deepEqual(wildcardUnlocked, []);
-
-  // load_tool accepts exact name or unique semantic fragment
-  for (const query of ['render_chessboard', 'chess']) {
-    const unlocked: string[] = [];
-    const loadRes = await executeWorkspaceTool(
-      'load_tool',
-      { name: query },
-      {
-        files: {},
-        artifactVersions: {},
-        onUpsertFile: () => {},
-        onUnlockDeferredTool: (name) => unlocked.push(name),
-      }
-    );
-    assert.equal(loadRes.status, 'completed');
-    assert.deepEqual(unlocked, ['render_chessboard']);
-    assert.match(loadRes.output, /\bfen\b/);
-    assert.match(loadRes.output, /\bmoves\b/);
-  }
-
-  // Unknown optional tool returns error
-  const missingLoadRes = await executeWorkspaceTool(
-    'load_tool',
-    { name: 'unknown_widget' },
-    { files: {}, artifactVersions: {}, onUpsertFile: () => {} }
-  );
-  assert.equal(missingLoadRes.status, 'error');
-  assert.match(missingLoadRes.output, /Optional tool not found/i);
 
   const okRes = await executeWorkspaceTool(
     'render_chessboard',
@@ -332,13 +276,6 @@ test('render_chessboard tool integrates with load_tool gating, executeWorkspaceT
   const timeline = buildAgentActivityTimeline({
     steps: [
       {
-        id: 'load-1',
-        name: 'load_tool',
-        arguments: { name: 'render_chessboard' },
-        status: 'completed',
-        output: 'Unlocked optional tool: render_chessboard.',
-      },
-      {
         id: 'cb-1',
         name: 'render_chessboard',
         arguments: { title: 'Italian Game' },
@@ -348,71 +285,10 @@ test('render_chessboard tool integrates with load_tool gating, executeWorkspaceT
       },
     ],
   });
-  const stepEntries = timeline.filter((e) => e.kind === 'step');
-  assert.equal(stepEntries.length, 2);
-  assert.equal(stepEntries[0].label, 'Loaded tool');
-  assert.equal(stepEntries[0].detail, 'render_chessboard');
-  assert.equal(stepEntries[1].label, 'Rendered chessboard');
-  assert.equal(stepEntries[1].detail, 'Italian Game');
-
-  // Sticky unlock detector reads completed load_tool and render_chessboard steps, ignores wildcard & unrelated
-  assert.deepEqual(
-    collectUnlockedDeferredToolsFromMessages([
-      {
-        id: 'u1',
-        role: 'user',
-        content: 'test',
-        createdAt: 1,
-      },
-      {
-        id: 'a1',
-        role: 'assistant',
-        content: '',
-        createdAt: 2,
-        agentSteps: [
-          {
-            id: 's0',
-            name: 'load_tool',
-            arguments: { name: '*' },
-            status: 'completed',
-          },
-          {
-            id: 's1',
-            name: 'get_current_time',
-            arguments: {},
-            status: 'completed',
-          },
-          {
-            id: 's2',
-            name: 'load_tool',
-            arguments: { name: 'chessboard' },
-            status: 'completed',
-          },
-        ],
-      },
-    ]),
-    ['render_chessboard']
-  );
-
-  assert.deepEqual(
-    collectUnlockedDeferredToolsFromMessages([
-      {
-        id: 'a2',
-        role: 'assistant',
-        content: '',
-        createdAt: 3,
-        agentSteps: [
-          {
-            id: 's3',
-            name: 'render_chessboard',
-            arguments: { moves: '1. e4' },
-            status: 'completed',
-          },
-        ],
-      },
-    ]),
-    ['render_chessboard']
-  );
+  const stepEntry = timeline.find((e) => e.kind === 'step');
+  assert.ok(stepEntry && stepEntry.kind === 'step');
+  assert.equal(stepEntry.label, 'Rendered chessboard');
+  assert.equal(stepEntry.detail, 'Italian Game');
 
   const session: StudioSession = {
     id: 's1',
@@ -444,176 +320,4 @@ test('render_chessboard tool integrates with load_tool gating, executeWorkspaceT
   assert.match(md, /```text\n8  r \. b q k b n r/);
   assert.match(md, /FEN: `/);
   assert.match(md, /PGN: `1\. e4 e5 2\. Nf3 Nc6 3\. Bc4`/);
-});
-
-const TEST_LOOP_SETTINGS: InferenceSettings = {
-  endpoint: 'http://127.0.0.1:11434',
-  transport: 'proxy',
-  demoMode: false,
-  agentMode: true,
-  maxAgentSteps: 6,
-  requirePatchApproval: false,
-  requireCommandApproval: true,
-  requireDeleteApproval: true,
-  autoVerifyEnabled: false,
-  autoVerifyCommand: 'npm test',
-  autoVerifyMaxRetries: 2,
-  temperature: 0.4,
-  topP: 0.9,
-  topK: 40,
-  numCtx: 32768,
-  maxTokens: 4096,
-  systemPreset: 'standard',
-  customSystemPrompt: '',
-  autoApplyFiles: true,
-  autoOpenArtifact: true,
-  embeddingModel: '',
-  ragEnabled: false,
-  ragTopK: 4,
-  autoCompact: false,
-  compactThresholdRatio: 0.72,
-  memoryEnabled: false,
-  webToolsEnabled: false,
-  thinkEnabled: false,
-  maxThinkingTokens: 0,
-};
-
-test('runLiveOllamaAgentLoop unlocks render_chessboard on demand mid-turn and keeps it sticky across follow-ups', async () => {
-  const firstTurnToolSnapshots: string[][] = [];
-  let turn1Round = 0;
-
-  const firstHistory: ChatMessage[] = [
-    { id: 'u1', role: 'user', content: 'Show me 1. e4 e5', createdAt: 1 },
-  ];
-
-  const firstResult = await runLiveOllamaAgentLoop({
-    model: 'fake',
-    messages: firstHistory,
-    settings: TEST_LOOP_SETTINGS,
-    workspaceFiles: {},
-    signal: new AbortController().signal,
-    onUpdate: () => {},
-    onUpsertFile: () => {},
-    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
-    streamTurn: async ({ tools }) => {
-      firstTurnToolSnapshots.push(
-        (tools || []).map((t) => (t as { function: { name: string } }).function.name)
-      );
-      turn1Round += 1;
-      if (turn1Round === 1) {
-        return {
-          text: '',
-          thinking: '',
-          toolCalls: [{ function: { name: 'load_tool', arguments: { name: 'render_chessboard' } } }],
-          stats: {},
-        };
-      }
-      if (turn1Round === 2) {
-        return {
-          text: '',
-          thinking: '',
-          toolCalls: [
-            {
-              function: {
-                name: 'render_chessboard',
-                arguments: { moves: '1. e4 e5', title: 'King Pawn' },
-              },
-            },
-          ],
-          stats: {},
-        };
-      }
-      return { text: 'Rendered the King Pawn opening.', thinking: '', toolCalls: [], stats: {} };
-    },
-  });
-
-  assert.equal(firstTurnToolSnapshots[0].includes('load_tool'), true);
-  assert.equal(firstTurnToolSnapshots[0].includes('render_chessboard'), false);
-  assert.equal(firstTurnToolSnapshots[1].includes('render_chessboard'), true);
-
-  const boardStep = firstResult.steps.find((s) => s.name === 'render_chessboard');
-  assert.ok(boardStep);
-  assert.equal(boardStep.status, 'completed');
-  assert.ok(boardStep.chessboard);
-  assert.equal(boardStep.chessboard.title, 'King Pawn');
-
-  // Follow-up turn starts with render_chessboard already unlocked in round 1
-  const followUpToolSnapshots: string[][] = [];
-  const followUpHistory: ChatMessage[] = [
-    ...firstHistory,
-    {
-      id: 'a1',
-      role: 'assistant',
-      content: firstResult.text,
-      createdAt: 2,
-      agentSteps: firstResult.steps,
-    },
-    { id: 'u2', role: 'user', content: 'Now play 2. Nf3', createdAt: 3 },
-  ];
-
-  await runLiveOllamaAgentLoop({
-    model: 'fake',
-    messages: followUpHistory,
-    settings: TEST_LOOP_SETTINGS,
-    workspaceFiles: {},
-    signal: new AbortController().signal,
-    onUpdate: () => {},
-    onUpsertFile: () => {},
-    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
-    streamTurn: async ({ tools }) => {
-      followUpToolSnapshots.push(
-        (tools || []).map((t) => (t as { function: { name: string } }).function.name)
-      );
-      return { text: 'Follow-up ready.', thinking: '', toolCalls: [], stats: {} };
-    },
-  });
-
-  assert.equal(followUpToolSnapshots[0].includes('render_chessboard'), true);
-});
-
-test('runLiveOllamaAgentLoop auto-unlocks render_chessboard when called directly before load_tool', async () => {
-  const toolSnapshots: string[][] = [];
-  let round = 0;
-
-  const result = await runLiveOllamaAgentLoop({
-    model: 'fake',
-    messages: [{ id: 'u1', role: 'user', content: '1. d4 d5', createdAt: 1 }],
-    settings: TEST_LOOP_SETTINGS,
-    workspaceFiles: {},
-    signal: new AbortController().signal,
-    onUpdate: () => {},
-    onUpsertFile: () => {},
-    execCommand: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
-    streamTurn: async ({ tools }) => {
-      toolSnapshots.push(
-        (tools || []).map((t) => (t as { function: { name: string } }).function.name)
-      );
-      round += 1;
-      if (round === 1) {
-        return {
-          text: '',
-          thinking: '',
-          toolCalls: [
-            {
-              function: {
-                name: 'render_chessboard',
-                arguments: { moves: '1. d4 d5' },
-              },
-            },
-          ],
-          stats: {},
-        };
-      }
-      return { text: 'Done.', thinking: '', toolCalls: [], stats: {} };
-    },
-  });
-
-  assert.equal(toolSnapshots[0].includes('render_chessboard'), false);
-  assert.equal(toolSnapshots[1].includes('render_chessboard'), true);
-
-  const boardStep = result.steps.find((s) => s.name === 'render_chessboard');
-  assert.ok(boardStep);
-  assert.equal(boardStep.status, 'completed');
-  assert.ok(boardStep.chessboard);
-  assert.equal(boardStep.chessboard.history?.length, 3);
 });

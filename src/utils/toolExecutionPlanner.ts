@@ -27,7 +27,6 @@ export const PARALLEL_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'memory_read',
   'routine_list',
   'read_skill',
-  'load_tool',
   'render_chessboard',
 ]);
 

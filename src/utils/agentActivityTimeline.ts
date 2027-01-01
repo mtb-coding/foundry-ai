@@ -516,16 +516,6 @@ export function describeToolStep(step: AgentToolStep): {
       };
     }
 
-    case 'load_tool': {
-      const target = strArg('name', 'tool', 'tool_name');
-      return {
-        category: 'other',
-        label: isRunning ? 'Loading tool' : 'Loaded tool',
-        detail: target === '*' ? 'optional tools' : truncateText(target, 56),
-        liveProgress,
-      };
-    }
-
     case 'render_chessboard': {
       const title = strArg('title');
       const plyCount = step.chessboard?.history ? step.chessboard.history.length - 1 : 0;
