@@ -38,7 +38,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AutoThinkSensitivity,
   ModelProfile,
   ModelThinkingCapability,
   OllamaModelInfo,
@@ -53,11 +52,6 @@ import type { QueuedPrompt } from '../utils/promptQueue';
 import type { ContextBudgetSnapshot } from '../utils/contextBudget';
 import { estimateTokens } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
-import {
-  evaluateAutoThinkPreGate,
-  evaluateHeuristicAutoThinking,
-  formatThinkingDecisionLabel,
-} from '../utils/autoThinking';
 import {
   clampThinkingLevelForCapability,
   NO_THINKING_CAPABILITY,
@@ -161,7 +155,6 @@ interface VibeComposerProps {
   thinkingLevel?: ThinkingEffort;
   onChangeThinkingLevel?: (level: ThinkingEffort) => void;
   autoThink?: boolean;
-  autoThinkSensitivity?: AutoThinkSensitivity;
   onSetAutoThink?: (enabled: boolean) => void;
   onOpenCommandPalette?: () => void;
   onFetchUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
@@ -249,7 +242,6 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   thinkingLevel,
   onChangeThinkingLevel,
   autoThink = true,
-  autoThinkSensitivity = 'balanced',
   onSetAutoThink,
   onOpenCommandPalette,
   onFetchUrl,
@@ -338,40 +330,6 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
       ),
     [thinkingLevel, effectiveThinkingCapability, thinkEnabled]
   );
-
-  const liveAutoPreview = useMemo(() => {
-    if (!autoThink || effectiveThinkingCapability.mode === 'none') return null;
-    if (!prompt.trim() && attachments.length === 0) return null;
-    const hasCodeOrDocAttachments = attachments.some(
-      (att) =>
-        att.kind === 'text' ||
-        att.documentType === 'pdf' ||
-        att.documentType === 'docx'
-    );
-    const inputPayload = {
-      promptText: prompt,
-      capability: effectiveThinkingCapability,
-      planMode,
-      deepResearchMode,
-      attachmentsCount: attachments.length,
-      hasCodeOrDocAttachments,
-      quotesCount: quotes?.length || 0,
-      sensitivity: autoThinkSensitivity,
-    };
-    const resolved =
-      evaluateAutoThinkPreGate(inputPayload) ||
-      evaluateHeuristicAutoThinking(inputPayload);
-    return resolved.decision || null;
-  }, [
-    autoThink,
-    autoThinkSensitivity,
-    effectiveThinkingCapability,
-    prompt,
-    attachments,
-    quotes,
-    planMode,
-    deepResearchMode,
-  ]);
 
   useEffect(() => {
     if (effectiveThinkingCapability.mode === 'none' && thinkingMenuOpen) {
@@ -2408,18 +2366,14 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   aria-expanded={thinkingMenuOpen}
                   aria-label={
                     autoThink
-                      ? liveAutoPreview
-                        ? `Thinking: ${formatThinkingDecisionLabel(liveAutoPreview)}`
-                        : 'Thinking: Auto'
+                      ? 'Thinking: Auto'
                       : thinkEnabled
                       ? 'Extended thinking: On'
                       : 'Extended thinking: Off'
                   }
                   title={
                     autoThink
-                      ? liveAutoPreview
-                        ? `Auto Think (${formatThinkingDecisionLabel(liveAutoPreview)}) — ${liveAutoPreview.reason || 'adapts per query'}`
-                        : 'Auto Think ON — chooses thinking automatically per query'
+                      ? 'Auto Think ON — automatically decides whether to think per message'
                       : thinkEnabled
                       ? 'Extended Thinking ON — click to change'
                       : 'Extended Thinking OFF — click to change'
@@ -2442,13 +2396,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     <Brain className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
-                    {autoThink
-                      ? liveAutoPreview
-                        ? formatThinkingDecisionLabel(liveAutoPreview)
-                        : 'Auto'
-                      : thinkEnabled
-                      ? 'Think'
-                      : 'Off'}
+                    {autoThink ? 'Auto' : thinkEnabled ? 'Think' : 'Off'}
                   </span>
                   <ChevronDown
                     className={`w-3 h-3 opacity-65 shrink-0 transition-transform ${
@@ -2598,16 +2546,12 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   aria-expanded={thinkingMenuOpen}
                   aria-label={
                     autoThink
-                      ? liveAutoPreview
-                        ? `Thinking effort: ${formatThinkingDecisionLabel(liveAutoPreview)}`
-                        : 'Thinking effort: Auto'
+                      ? 'Thinking effort: Auto'
                       : `Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label}`
                   }
                   title={
                     autoThink
-                      ? liveAutoPreview
-                        ? `Auto Think (${formatThinkingDecisionLabel(liveAutoPreview)}) — ${liveAutoPreview.reason || 'adapts effort per query'}`
-                        : 'Auto Think ON — chooses effort depth automatically per query'
+                      ? 'Auto Think ON — automatically picks thinking depth per message'
                       : `Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label} (${THINKING_LEVEL_META[activeThinkingLevel].description})`
                   }
                   onClick={() => {
@@ -2628,11 +2572,7 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                     <ThinkingDepthBars level={activeThinkingLevel} />
                   )}
                   <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
-                    {autoThink
-                      ? liveAutoPreview
-                        ? formatThinkingDecisionLabel(liveAutoPreview)
-                        : 'Auto'
-                      : THINKING_LEVEL_META[activeThinkingLevel].shortLabel}
+                    {autoThink ? 'Auto' : THINKING_LEVEL_META[activeThinkingLevel].shortLabel}
                   </span>
                   <ChevronDown
                     className={`w-3 h-3 opacity-65 shrink-0 transition-transform ${

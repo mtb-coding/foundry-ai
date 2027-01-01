@@ -9919,7 +9919,6 @@ export default function App() {
                     }))
                   }
                   autoThink={settings.autoThink !== false}
-                  autoThinkSensitivity={settings.autoThinkSensitivity || 'balanced'}
                   onSetAutoThink={(enabled: boolean) =>
                     setSettings((prev) => ({
                       ...prev,

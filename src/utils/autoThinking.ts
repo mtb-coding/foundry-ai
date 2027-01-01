@@ -1534,15 +1534,18 @@ export async function resolveAutoThinkingAsync(
 }
 
 /**
- * Formats a concise badge label for an Auto Think decision (`Auto · On`, `Auto · Off`, `Auto · High`, etc.).
+ * Formats a concise badge label for an Auto Think decision (`Auto · Think`, `Auto · Direct`, `Auto · High`, etc.).
  */
 export function formatThinkingDecisionLabel(
   decision: Pick<MessageThinkingDecision, 'capabilityMode' | 'thinkEnabled' | 'level'>
 ): string {
   if (decision.capabilityMode === 'toggle') {
-    return decision.thinkEnabled ? 'Auto · On' : 'Auto · Off';
+    return decision.thinkEnabled ? 'Auto · Think' : 'Auto · Direct';
   }
   if (decision.capabilityMode === 'levels') {
+    if (!decision.thinkEnabled || decision.level === 'off') {
+      return 'Auto · Direct';
+    }
     const short = THINKING_LEVEL_META[decision.level]?.shortLabel || decision.level;
     return `Auto · ${short}`;
   }

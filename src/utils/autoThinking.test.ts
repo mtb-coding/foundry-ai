@@ -644,11 +644,11 @@ test('Decision Model paths: Ollama System One, Gemini Decisions, lightweight cha
 test('formatThinkingDecisionLabel renders concise toggle and effort labels', () => {
   assert.equal(
     formatThinkingDecisionLabel({ capabilityMode: 'toggle', thinkEnabled: true, level: 'medium' }),
-    'Auto · On'
+    'Auto · Think'
   );
   assert.equal(
     formatThinkingDecisionLabel({ capabilityMode: 'toggle', thinkEnabled: false, level: 'off' }),
-    'Auto · Off'
+    'Auto · Direct'
   );
   assert.equal(
     formatThinkingDecisionLabel({ capabilityMode: 'levels', thinkEnabled: true, level: 'high' }),
@@ -668,7 +668,7 @@ test('formatThinkingDecisionLabel renders concise toggle and effort labels', () 
   );
   assert.equal(
     formatThinkingDecisionLabel({ capabilityMode: 'levels', thinkEnabled: false, level: 'off' }),
-    'Auto · Off'
+    'Auto · Direct'
   );
 });
 
