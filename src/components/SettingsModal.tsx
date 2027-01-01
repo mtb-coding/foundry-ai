@@ -3961,27 +3961,101 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   testId="settings-thinking-level-select"
                   ariaLabel="Default thinking effort"
                   mono
-                  value={settings.thinkingLevel || 'medium'}
+                  value={settings.autoThink !== false ? 'auto' : settings.thinkingLevel || 'medium'}
                   onChange={(val) => {
+                    if (val === 'auto') {
+                      onChange({
+                        ...settings,
+                        autoThink: true,
+                      });
+                      return;
+                    }
                     const level = val as 'off' | 'minimal' | 'low' | 'medium' | 'high';
                     onChange({
                       ...settings,
+                      autoThink: false,
                       thinkingLevel: level,
                       thinkEnabled: level !== 'off',
                     });
                   }}
                   options={[
+                    { value: 'auto', label: 'Auto (Adaptive by query)' },
                     { value: 'minimal', label: 'Minimal (where supported)' },
                     { value: 'low', label: 'Low' },
-                    { value: 'medium', label: 'Medium (Default)' },
+                    { value: 'medium', label: 'Medium' },
                     { value: 'high', label: 'High' },
                     { value: 'off', label: 'Off (where supported)' },
                   ]}
                 />
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                  Used on models supporting multiple thinking levels; clamped automatically to valid options.
+                  Auto detects whether thinking helps and picks effort depth per query (clamped to valid model options).
                 </p>
               </div>
+
+              {settings.autoThink !== false && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="param-autothink-classifier"
+                      className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                    >
+                      Auto Think Classifier
+                    </label>
+                    <SettingsSelect
+                      id="param-autothink-classifier"
+                      testId="settings-autothink-classifier-select"
+                      ariaLabel="Auto Think classifier"
+                      mono
+                      value={settings.autoThinkClassifier || 'auto'}
+                      onChange={(val) =>
+                        update(
+                          'autoThinkClassifier',
+                          val as 'auto' | 'active_model' | 'decision_model' | 'heuristic'
+                        )
+                      }
+                      options={[
+                        { value: 'auto', label: 'Auto — Smart (Recommended)' },
+                        { value: 'active_model', label: 'Active Model (think: off)' },
+                        { value: 'decision_model', label: 'Decision Model' },
+                        { value: 'heuristic', label: 'Local Heuristics Only' },
+                      ]}
+                    />
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                      Smart uses your Decision Model if configured, else a fast zero-swap probe on the loaded model with heuristic fallback.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="param-autothink-sensitivity"
+                      className="block text-xs text-zinc-600 dark:text-zinc-300 mb-1.5"
+                    >
+                      Auto Think Sensitivity
+                    </label>
+                    <SettingsSelect
+                      id="param-autothink-sensitivity"
+                      testId="settings-autothink-sensitivity-select"
+                      ariaLabel="Auto Think sensitivity"
+                      mono
+                      value={settings.autoThinkSensitivity || 'balanced'}
+                      onChange={(val) =>
+                        update(
+                          'autoThinkSensitivity',
+                          val as 'conservative' | 'balanced' | 'thorough'
+                        )
+                      }
+                      options={[
+                        { value: 'conservative', label: 'Conservative — Faster' },
+                        { value: 'balanced', label: 'Balanced — Default' },
+                        { value: 'thorough', label: 'Thorough — Deeper' },
+                      ]}
+                    />
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                      Shifts how readily Auto Think enables or steps up reasoning depth.
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           </section>
 

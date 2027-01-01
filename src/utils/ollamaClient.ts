@@ -1274,7 +1274,7 @@ export async function streamOllamaChat(params: {
   };
 }
 
-function canReuseAuxiliaryCachePrefix(
+export function canReuseAuxiliaryCachePrefix(
   cachePrefix: OllamaCachePrefix | undefined,
   numCtx: number,
   reserveTokens = 512

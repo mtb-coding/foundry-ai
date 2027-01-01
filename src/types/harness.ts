@@ -289,6 +289,8 @@ export interface ChatMessage {
   planStates?: Record<string, { content: string; status: 'draft' | 'approved' | 'executed' }>;
   /** Metadata describing how local model routing selected or disambiguated the model for this turn. */
   routingMeta?: MessageRoutingMeta;
+  /** Resolved Auto Think decision for this assistant turn (when Auto Think evaluated the prompt). */
+  thinkingDecision?: MessageThinkingDecision;
 }
 
 export interface ArtifactVersion {
@@ -312,6 +314,28 @@ export interface ModelThinkingCapability {
   defaultLevel: ThinkingEffort;
   /** Whether thinking can be turned completely off on this model. */
   canDisable: boolean;
+}
+
+export type AutoThinkClassifierMode = 'auto' | 'active_model' | 'decision_model' | 'heuristic';
+export type AutoThinkSensitivity = 'conservative' | 'balanced' | 'thorough';
+
+export interface MessageThinkingDecision {
+  mode: 'auto' | 'manual';
+  capabilityMode: ModelThinkingCapability['mode'];
+  thinkEnabled: boolean;
+  level: ThinkingEffort;
+  score?: number;
+  reason?: string;
+  source?:
+    | 'active_model'
+    | 'decision_model'
+    | 'heuristic'
+    | 'explicit_override'
+    | 'mode_floor'
+    | 'voice_cap'
+    | 'modifier'
+    | 'fast_path';
+  latencyMs?: number;
 }
 
 export interface OllamaModelInfo {
@@ -433,6 +457,7 @@ export interface ModelProfile {
   temperature: number;
   agentMode: boolean;
   thinkEnabled: boolean;
+  autoThink?: boolean;
   builtIn?: boolean;
 }
 
@@ -634,6 +659,12 @@ export interface InferenceSettings {
   thinkEnabled: boolean;
   /** Selected thinking effort level for models that support multiple thinking levels. */
   thinkingLevel?: ThinkingEffort;
+  /** Automatically decide whether to think and what thinking depth to use per query (defaults to true). */
+  autoThink?: boolean;
+  /** Classifier backend used when Auto Think is enabled. */
+  autoThinkClassifier?: AutoThinkClassifierMode;
+  /** Sensitivity bias for Auto Think complexity thresholds. */
+  autoThinkSensitivity?: AutoThinkSensitivity;
   maxThinkingTokens: number;
   /** Show a browser tab ready badge when an agent turn completes while the tab is hidden. */
   notifyOnComplete?: boolean;

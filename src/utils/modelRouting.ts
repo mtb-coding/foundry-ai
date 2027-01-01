@@ -347,6 +347,7 @@ export interface RoutingDecisionOutcome {
   confidence: number;
   margin: number;
   needsSpecialistProbability?: number;
+  thinkingDepthProbabilities?: Record<'off' | 'low' | 'medium' | 'high', number>;
   decisionModel: DecisionModelId | 'heuristic';
   reason: string;
   contenders: RoutingContender[];
@@ -1007,6 +1008,7 @@ export type ParsedSystemOneDecisionResult =
       probabilities: Record<string, number>;
       confidence?: number;
       needsSpecialistProbability?: number;
+      thinkingDepthProbabilities?: Record<'off' | 'low' | 'medium' | 'high', number>;
     }
   | {
       ok: false;
@@ -1024,6 +1026,7 @@ export function buildOllamaSystemOneRequestPayload(params: {
   hasImages?: boolean;
   imagePreviews?: Array<{ base64: string; mimeType: string }>;
   candidates: readonly RoutingCandidate[];
+  includeThinkingDepth?: boolean;
 }): Record<string, unknown> {
   const {
     model,
@@ -1032,6 +1035,7 @@ export function buildOllamaSystemOneRequestPayload(params: {
     hasImages = false,
     imagePreviews = [],
     candidates,
+    includeThinkingDepth = false,
   } = params;
 
   const criteria: Record<string, string> = {};
@@ -1073,6 +1077,22 @@ export function buildOllamaSystemOneRequestPayload(params: {
             'General open-ended conversation, ambiguous/mixed intent, or fits the active default model equally well.',
         },
       },
+      ...(includeThinkingDepth
+        ? {
+            thinking_depth: {
+              type: 'choice',
+              instructions:
+                'How much extended chain-of-thought reasoning depth does this user request need?',
+              criteria: {
+                off: 'Trivial greetings, simple factual lookups, translations, or quick rewrites needing zero extended reasoning.',
+                low: 'Straightforward explanations, brief summaries, or simple single-step questions.',
+                medium:
+                  'Standard coding, debugging, comparisons, multi-part prompts, or analyzing attached documents.',
+                high: 'Formal proofs, math, tricky reasoning traps/riddles, concurrency/security audits, or complex architecture design.',
+              },
+            },
+          }
+        : {}),
     },
   };
 }
@@ -1167,11 +1187,63 @@ export function parseOllamaSystemOneResponse(
       ? Math.min(1, Math.max(0, rawNoul))
       : undefined;
 
+  const thinkingKeys = ['off', 'low', 'medium', 'high'] as const;
+  const thinkingAnswer = answers.thinking_depth as
+    | {
+        type?: string;
+        choice?: string;
+        probabilities?: Record<string, number>;
+        confidence?: number;
+      }
+    | undefined;
+  let thinkingDepthProbabilities: Record<'off' | 'low' | 'medium' | 'high', number> | undefined;
+  if (thinkingAnswer && typeof thinkingAnswer === 'object') {
+    let parsedThinking: Record<string, number> | null = null;
+    if (
+      thinkingAnswer.probabilities &&
+      typeof thinkingAnswer.probabilities === 'object' &&
+      !Array.isArray(thinkingAnswer.probabilities)
+    ) {
+      const mapped: Record<string, number> = {};
+      for (const [k, v] of Object.entries(thinkingAnswer.probabilities)) {
+        const key = matchCandidateKey(k, thinkingKeys);
+        const num = typeof v === 'number' ? v : Number(v);
+        if (key && Number.isFinite(num) && num >= 0) {
+          mapped[key] = (mapped[key] || 0) + num;
+        }
+      }
+      parsedThinking = normalizeProbabilityMap(mapped, thinkingKeys);
+    }
+    if (!parsedThinking && typeof thinkingAnswer.choice === 'string') {
+      const chosen = matchCandidateKey(thinkingAnswer.choice, thinkingKeys);
+      if (chosen) {
+        const conf =
+          typeof thinkingAnswer.confidence === 'number' && Number.isFinite(thinkingAnswer.confidence)
+            ? Math.min(0.99, Math.max(0.1, thinkingAnswer.confidence))
+            : 0.82;
+        const others = thinkingKeys.filter((k) => k !== chosen);
+        parsedThinking = {};
+        for (const k of thinkingKeys) {
+          parsedThinking[k] = k === chosen ? conf : (1 - conf) / others.length;
+        }
+      }
+    }
+    if (parsedThinking) {
+      thinkingDepthProbabilities = {
+        off: parsedThinking.off ?? 0,
+        low: parsedThinking.low ?? 0,
+        medium: parsedThinking.medium ?? 0,
+        high: parsedThinking.high ?? 0,
+      };
+    }
+  }
+
   return {
     ok: true,
     probabilities,
     confidence,
     needsSpecialistProbability,
+    ...(thinkingDepthProbabilities ? { thinkingDepthProbabilities } : {}),
   };
 }
 
@@ -1535,6 +1607,7 @@ export async function decideLocalModelRoute(params: {
     'provider' | 'modelRouting' | 'endpoint' | 'transport' | 'demoMode' | 'numCtx'
   >;
   availableModels?: readonly OllamaModelInfo[];
+  includeThinkingDepth?: boolean;
   signal?: AbortSignal;
 }): Promise<RoutingDecisionOutcome> {
   const {
@@ -1545,6 +1618,7 @@ export async function decideLocalModelRoute(params: {
     activeModel,
     settings,
     availableModels,
+    includeThinkingDepth = false,
     signal,
   } = params;
   const routing = settings.modelRouting;
@@ -1648,6 +1722,7 @@ export async function decideLocalModelRoute(params: {
           hasImages,
           imagePreviews,
           candidates,
+          includeThinkingDepth,
         });
         const res = await fetch(systemOneUrl, {
           method: 'POST',
@@ -1704,18 +1779,23 @@ export async function decideLocalModelRoute(params: {
           };
         }
 
-        return evaluateRoutingDecision({
-          probabilities: parsed.probabilities,
-          confidence: parsed.confidence,
-          needsSpecialistProbability: parsed.needsSpecialistProbability,
-          candidates,
-          activeModel,
-          confidenceThreshold: routing.confidenceThreshold,
-          tieMargin: routing.tieMargin,
-          ambiguityPolicy: routing.ambiguityPolicy,
-          decisionModel: specifiedDecisionModel,
-          latencyMs: Date.now() - startedAt,
-        });
+        return {
+          ...evaluateRoutingDecision({
+            probabilities: parsed.probabilities,
+            confidence: parsed.confidence,
+            needsSpecialistProbability: parsed.needsSpecialistProbability,
+            candidates,
+            activeModel,
+            confidenceThreshold: routing.confidenceThreshold,
+            tieMargin: routing.tieMargin,
+            ambiguityPolicy: routing.ambiguityPolicy,
+            decisionModel: specifiedDecisionModel,
+            latencyMs: Date.now() - startedAt,
+          }),
+          ...(parsed.thinkingDepthProbabilities
+            ? { thinkingDepthProbabilities: parsed.thinkingDepthProbabilities }
+            : {}),
+        };
       } catch (err) {
         const errorMsg =
           err instanceof Error && err.name === 'AbortError'

@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AutoThinkSensitivity,
   ModelProfile,
   ModelThinkingCapability,
   OllamaModelInfo,
@@ -52,6 +53,11 @@ import type { QueuedPrompt } from '../utils/promptQueue';
 import type { ContextBudgetSnapshot } from '../utils/contextBudget';
 import { estimateTokens } from '../utils/harnessParser';
 import { formatBytes } from '../utils/workspaceTree';
+import {
+  evaluateAutoThinkPreGate,
+  evaluateHeuristicAutoThinking,
+  formatThinkingDecisionLabel,
+} from '../utils/autoThinking';
 import {
   clampThinkingLevelForCapability,
   NO_THINKING_CAPABILITY,
@@ -154,6 +160,9 @@ interface VibeComposerProps {
   onToggleThinkEnabled: () => void;
   thinkingLevel?: ThinkingEffort;
   onChangeThinkingLevel?: (level: ThinkingEffort) => void;
+  autoThink?: boolean;
+  autoThinkSensitivity?: AutoThinkSensitivity;
+  onSetAutoThink?: (enabled: boolean) => void;
   onOpenCommandPalette?: () => void;
   onFetchUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   profiles?: ModelProfile[];
@@ -239,6 +248,9 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
   onToggleThinkEnabled,
   thinkingLevel,
   onChangeThinkingLevel,
+  autoThink = true,
+  autoThinkSensitivity = 'balanced',
+  onSetAutoThink,
   onOpenCommandPalette,
   onFetchUrl,
   profiles = [],
@@ -327,8 +339,42 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
     [thinkingLevel, effectiveThinkingCapability, thinkEnabled]
   );
 
+  const liveAutoPreview = useMemo(() => {
+    if (!autoThink || effectiveThinkingCapability.mode === 'none') return null;
+    if (!prompt.trim() && attachments.length === 0) return null;
+    const hasCodeOrDocAttachments = attachments.some(
+      (att) =>
+        att.kind === 'text' ||
+        att.documentType === 'pdf' ||
+        att.documentType === 'docx'
+    );
+    const inputPayload = {
+      promptText: prompt,
+      capability: effectiveThinkingCapability,
+      planMode,
+      deepResearchMode,
+      attachmentsCount: attachments.length,
+      hasCodeOrDocAttachments,
+      quotesCount: quotes?.length || 0,
+      sensitivity: autoThinkSensitivity,
+    };
+    const resolved =
+      evaluateAutoThinkPreGate(inputPayload) ||
+      evaluateHeuristicAutoThinking(inputPayload);
+    return resolved.decision || null;
+  }, [
+    autoThink,
+    autoThinkSensitivity,
+    effectiveThinkingCapability,
+    prompt,
+    attachments,
+    quotes,
+    planMode,
+    deepResearchMode,
+  ]);
+
   useEffect(() => {
-    if (effectiveThinkingCapability.mode !== 'levels' && thinkingMenuOpen) {
+    if (effectiveThinkingCapability.mode === 'none' && thinkingMenuOpen) {
       setThinkingMenuOpen(false);
     }
   }, [effectiveThinkingCapability.mode, thinkingMenuOpen]);
@@ -2350,33 +2396,194 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
               startingLlamaCpp={startingLlamaCpp}
             />
 
-            {/* Model-aware inline Thinking control: hidden when unsupported, binary toggle for toggle-only models, crisp level selector for multi-level models */}
+            {/* Model-aware inline Thinking control: hidden when unsupported, Auto/On/Off menu for toggle models, Auto + effort selector for multi-level models */}
             {effectiveThinkingCapability.mode === 'toggle' && (
-              <button
-                type="button"
-                data-testid="composer-thinking-quick-btn"
-                data-thinking-mode="toggle"
-                onClick={onToggleThinkEnabled}
-                aria-pressed={thinkEnabled}
-                aria-label={
-                  thinkEnabled ? 'Disable extended thinking' : 'Enable extended thinking'
-                }
-                title={
-                  thinkEnabled
-                    ? 'Extended Thinking ON — click to turn off'
-                    : 'Extended Thinking OFF — click to turn on'
-                }
-                className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[440px]:px-2 py-1 text-xs font-medium transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
-                  thinkEnabled
-                    ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 hover:bg-blue-500/18'
-                    : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <Brain className="w-3.5 h-3.5 shrink-0" />
-                <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
-                  Think
-                </span>
-              </button>
+              <div ref={thinkingMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-testid="composer-thinking-quick-btn"
+                  data-thinking-mode="toggle"
+                  data-thinking-auto={autoThink ? 'true' : 'false'}
+                  aria-haspopup="menu"
+                  aria-expanded={thinkingMenuOpen}
+                  aria-label={
+                    autoThink
+                      ? liveAutoPreview
+                        ? `Thinking: ${formatThinkingDecisionLabel(liveAutoPreview)}`
+                        : 'Thinking: Auto'
+                      : thinkEnabled
+                      ? 'Extended thinking: On'
+                      : 'Extended thinking: Off'
+                  }
+                  title={
+                    autoThink
+                      ? liveAutoPreview
+                        ? `Auto Think (${formatThinkingDecisionLabel(liveAutoPreview)}) — ${liveAutoPreview.reason || 'adapts per query'}`
+                        : 'Auto Think ON — chooses thinking automatically per query'
+                      : thinkEnabled
+                      ? 'Extended Thinking ON — click to change'
+                      : 'Extended Thinking OFF — click to change'
+                  }
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setThinkingMenuOpen((open) => !open);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[440px]:px-2 py-1 text-xs font-medium transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
+                    autoThink
+                      ? 'bg-[var(--accent-soft)] text-zinc-900 dark:text-zinc-100 ring-1 ring-[var(--accent-border)]/60 hover:bg-[var(--accent-soft)]'
+                      : thinkEnabled
+                      ? 'bg-blue-500/12 text-blue-700 dark:text-blue-300 hover:bg-blue-500/18'
+                      : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {autoThink ? (
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-hex)' }} />
+                  ) : (
+                    <Brain className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
+                    {autoThink
+                      ? liveAutoPreview
+                        ? formatThinkingDecisionLabel(liveAutoPreview)
+                        : 'Auto'
+                      : thinkEnabled
+                      ? 'Think'
+                      : 'Off'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-65 shrink-0 transition-transform ${
+                      thinkingMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {thinkingMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Thinking mode"
+                    data-testid="composer-thinking-menu"
+                    className="absolute bottom-full left-0 mb-2 w-60 max-w-[85vw] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-[var(--surface-panel)] shadow-2xl shadow-black/25 dark:shadow-black/60 p-1.5 z-40"
+                  >
+                    <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                        Thinking
+                      </span>
+                      <span className="text-[10.5px] font-mono text-zinc-400 dark:text-zinc-500">
+                        Auto / On / Off
+                      </span>
+                    </div>
+                    <div className="space-y-0.5 mt-0.5">
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={autoThink}
+                        data-testid="thinking-mode-auto"
+                        onClick={() => {
+                          onSetAutoThink?.(true);
+                          setThinkingMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                          autoThink
+                            ? 'bg-[var(--accent-soft)] text-zinc-950 dark:text-zinc-50'
+                            : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Sparkles
+                            className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                            style={autoThink ? { color: 'var(--accent-hex)' } : undefined}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-medium leading-tight">
+                              <span>Auto</span>
+                              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
+                              <span className="font-normal text-[11px] text-zinc-500 dark:text-zinc-400">
+                                Adaptive
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                              Think only when the query benefits from it
+                            </div>
+                          </div>
+                        </div>
+                        {autoThink && (
+                          <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent-hex)' }} />
+                        )}
+                      </button>
+
+                      <div className="my-1 border-t border-zinc-200/70 dark:border-white/[0.06]" />
+
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={!autoThink && thinkEnabled}
+                        data-testid="thinking-toggle-on"
+                        onClick={() => {
+                          if (onChangeThinkingLevel) {
+                            onChangeThinkingLevel('medium');
+                          } else if (!thinkEnabled || autoThink) {
+                            onSetAutoThink?.(false);
+                            if (!thinkEnabled) onToggleThinkEnabled();
+                          }
+                          setThinkingMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                          !autoThink && thinkEnabled
+                            ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                            : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Brain className="w-3.5 h-3.5 shrink-0 mt-0.5 text-zinc-400 dark:text-zinc-500" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium leading-tight">On</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                              Always enable extended thinking
+                            </div>
+                          </div>
+                        </div>
+                        {!autoThink && thinkEnabled && (
+                          <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={!autoThink && !thinkEnabled}
+                        data-testid="thinking-toggle-off"
+                        onClick={() => {
+                          if (onChangeThinkingLevel) {
+                            onChangeThinkingLevel('off');
+                          } else if (thinkEnabled || autoThink) {
+                            onSetAutoThink?.(false);
+                            if (thinkEnabled) onToggleThinkEnabled();
+                          }
+                          setThinkingMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                          !autoThink && !thinkEnabled
+                            ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                            : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Brain className="w-3.5 h-3.5 shrink-0 mt-0.5 text-zinc-400/60 dark:text-zinc-600" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium leading-tight">Off</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                              Always answer directly without thinking
+                            </div>
+                          </div>
+                        </div>
+                        {!autoThink && !thinkEnabled && (
+                          <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {effectiveThinkingCapability.mode === 'levels' && (
@@ -2385,24 +2592,47 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                   type="button"
                   data-testid="composer-thinking-quick-btn"
                   data-thinking-mode="levels"
+                  data-thinking-auto={autoThink ? 'true' : 'false'}
                   data-thinking-level={activeThinkingLevel}
                   aria-haspopup="menu"
                   aria-expanded={thinkingMenuOpen}
-                  aria-label={`Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label}`}
-                  title={`Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label} (${THINKING_LEVEL_META[activeThinkingLevel].description})`}
+                  aria-label={
+                    autoThink
+                      ? liveAutoPreview
+                        ? `Thinking effort: ${formatThinkingDecisionLabel(liveAutoPreview)}`
+                        : 'Thinking effort: Auto'
+                      : `Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label}`
+                  }
+                  title={
+                    autoThink
+                      ? liveAutoPreview
+                        ? `Auto Think (${formatThinkingDecisionLabel(liveAutoPreview)}) — ${liveAutoPreview.reason || 'adapts effort per query'}`
+                        : 'Auto Think ON — chooses effort depth automatically per query'
+                      : `Thinking effort: ${THINKING_LEVEL_META[activeThinkingLevel].label} (${THINKING_LEVEL_META[activeThinkingLevel].description})`
+                  }
                   onClick={() => {
                     setToolsMenuOpen(false);
                     setThinkingMenuOpen((open) => !open);
                   }}
                   className={`inline-flex items-center gap-1 rounded-lg px-1.5 @[420px]:px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                    activeThinkingLevel !== 'off'
+                    autoThink
+                      ? 'bg-[var(--accent-soft)] text-zinc-900 dark:text-zinc-100 ring-1 ring-[var(--accent-border)]/60 hover:bg-[var(--accent-soft)]'
+                      : activeThinkingLevel !== 'off'
                       ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/16'
                       : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
                   }`}
                 >
-                  <ThinkingDepthBars level={activeThinkingLevel} />
+                  {autoThink ? (
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent-hex)' }} />
+                  ) : (
+                    <ThinkingDepthBars level={activeThinkingLevel} />
+                  )}
                   <span className={isStreaming ? 'hidden @[680px]:inline' : 'hidden @[500px]:inline'}>
-                    {THINKING_LEVEL_META[activeThinkingLevel].shortLabel}
+                    {autoThink
+                      ? liveAutoPreview
+                        ? formatThinkingDecisionLabel(liveAutoPreview)
+                        : 'Auto'
+                      : THINKING_LEVEL_META[activeThinkingLevel].shortLabel}
                   </span>
                   <ChevronDown
                     className={`w-3 h-3 opacity-65 shrink-0 transition-transform ${
@@ -2427,9 +2657,49 @@ export const VibeComposer: React.FC<VibeComposerProps> = ({
                       </span>
                     </div>
                     <div className="space-y-0.5 mt-0.5">
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={autoThink}
+                        data-testid="thinking-mode-auto"
+                        onClick={() => {
+                          onSetAutoThink?.(true);
+                          setThinkingMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                          autoThink
+                            ? 'bg-[var(--accent-soft)] text-zinc-950 dark:text-zinc-50'
+                            : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <Sparkles
+                            className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                            style={autoThink ? { color: 'var(--accent-hex)' } : undefined}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-medium leading-tight">
+                              <span>Auto</span>
+                              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-600">·</span>
+                              <span className="font-normal text-[11px] text-zinc-500 dark:text-zinc-400">
+                                Adaptive
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug mt-0.5">
+                              Picks thinking depth per query
+                            </div>
+                          </div>
+                        </div>
+                        {autoThink && (
+                          <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent-hex)' }} />
+                        )}
+                      </button>
+
+                      <div className="my-1 border-t border-zinc-200/70 dark:border-white/[0.06]" />
+
                       {effectiveThinkingCapability.levels.map((level) => {
                         const meta = THINKING_LEVEL_META[level];
-                        const selected = activeThinkingLevel === level;
+                        const selected = !autoThink && activeThinkingLevel === level;
                         return (
                           <button
                             key={level}

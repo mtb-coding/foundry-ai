@@ -5,6 +5,7 @@ import type {
   InferenceSettings,
   OllamaModelInfo,
   StreamInterruption,
+  ThinkingEffort,
 } from '../types/harness';
 import { isLikelyEmbeddingModel } from './embeddings';
 import { foundryAuthHeaders } from './foundryAuth';
@@ -390,11 +391,23 @@ export async function completeCloudChat(params: {
   settings: InferenceSettings;
   temperature?: number;
   maxTokens?: number;
+  thinkingLevel?: ThinkingEffort;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }): Promise<string> {
-  const { model, messages, settings, temperature = 0.25, maxTokens = 256, signal } = params;
+  const {
+    model,
+    messages,
+    settings,
+    temperature = 0.25,
+    maxTokens = 256,
+    thinkingLevel,
+    signal,
+    fetchImpl,
+  } = params;
+  const fetchFn = fetchImpl || globalThis.fetch;
   const headers = buildCloudHeaders(settings);
-  const res = await fetch('/api/cloud/chat', {
+  const res = await fetchFn('/api/cloud/chat', {
     method: 'POST',
     headers,
     signal,
@@ -406,6 +419,7 @@ export async function completeCloudChat(params: {
       temperature,
       max_tokens: maxTokens,
       think: false,
+      ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}),
     }),
   });
   if (!res.ok) return '';

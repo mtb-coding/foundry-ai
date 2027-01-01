@@ -491,4 +491,68 @@ test('Ollama native d3:2b System One decision models build /v1/systemone payload
   }
 });
 
+test('Ollama System One supports optional merged thinking_depth question and response parsing', () => {
+  const candidates = buildLocalRoutingCandidates({
+    activeModel: 'llama3.3:70b',
+    settings: {
+      provider: 'ollama',
+      modelRouting: {
+        enabled: true,
+        decisionModel: 'ollama:d3:4b',
+        codingModel: 'qwen2.5-coder:32b',
+      },
+    },
+  });
 
+  const withoutDepth = buildOllamaSystemOneRequestPayload({
+    model: 'd3:4b',
+    promptText: 'Compare sorting algorithms',
+    candidates,
+  });
+  assert.equal('thinking_depth' in (withoutDepth.questions as Record<string, unknown>), false);
+
+  const withDepth = buildOllamaSystemOneRequestPayload({
+    model: 'd3:4b',
+    promptText: 'Compare sorting algorithms',
+    candidates,
+    includeThinkingDepth: true,
+  });
+  const depthQuestion = (withDepth.questions as Record<string, { type: string; criteria: Record<string, string> }>).thinking_depth;
+  assert.equal(depthQuestion.type, 'choice');
+  assert.deepEqual(Object.keys(depthQuestion.criteria).sort(), ['high', 'low', 'medium', 'off']);
+
+  const parsedMap = parseOllamaSystemOneResponse(
+    {
+      answers: {
+        route_lane: { type: 'choice', probabilities: { coding: 0.8, general: 0.2 } },
+        thinking_depth: {
+          type: 'choice',
+          probabilities: { off: 0.1, low: 0.2, medium: 0.5, high: 0.2 },
+        },
+      },
+    },
+    candidates.map((c) => c.key)
+  );
+  assert.equal(parsedMap.ok, true);
+  if (parsedMap.ok) {
+    assert.ok(parsedMap.thinkingDepthProbabilities);
+    assert.equal(parsedMap.thinkingDepthProbabilities.medium, 0.5);
+    assert.equal(parsedMap.thinkingDepthProbabilities.high, 0.2);
+  }
+
+  const parsedChoice = parseOllamaSystemOneResponse(
+    {
+      answers: {
+        route_lane: { type: 'choice', choice: 'coding', confidence: 0.9 },
+        thinking_depth: { type: 'choice', choice: 'high', confidence: 0.7 },
+      },
+    },
+    candidates.map((c) => c.key)
+  );
+  assert.equal(parsedChoice.ok, true);
+  if (parsedChoice.ok) {
+    assert.ok(parsedChoice.thinkingDepthProbabilities);
+    assert.ok(Math.abs(parsedChoice.thinkingDepthProbabilities.high - 0.7) < 1e-6);
+    assert.ok(Math.abs(parsedChoice.thinkingDepthProbabilities.low - 0.1) < 1e-6);
+  }
+});

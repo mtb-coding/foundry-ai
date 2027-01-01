@@ -104,6 +104,8 @@ interface CommandPaletteProps {
   onOpenInChatSearch?: () => void;
   onOpenShortcuts?: () => void;
   onExportConversation?: (format: ConversationExportFormat) => void;
+  autoThink?: boolean;
+  onToggleAutoThink?: () => void;
   appVersion?: string;
   updateAvailable?: boolean;
 }
@@ -159,6 +161,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenInChatSearch,
   onOpenShortcuts,
   onExportConversation,
+  autoThink = true,
+  onToggleAutoThink,
   appVersion,
   updateAvailable = false,
 }) => {
@@ -293,6 +297,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               hint: 'Layout',
               shortcut: sc(['Mod', 'J']),
               onSelect: onToggleStudio,
+            },
+          ]
+        : []),
+      ...(onToggleAutoThink
+        ? [
+            {
+              id: 'act-toggle-autothink',
+              category: 'Actions' as const,
+              label: autoThink ? 'Disable Auto Think Mode' : 'Enable Auto Think Mode',
+              hint: autoThink ? 'Auto ON · Manual fallback' : 'Adaptive depth per query',
+              onSelect: onToggleAutoThink,
             },
           ]
         : []),
@@ -582,6 +597,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onToggleOutline,
     onToggleSidebar,
     onToggleStudio,
+    autoThink,
+    onToggleAutoThink,
     onToggleTtsAutoRead,
     onOpenVoiceSettings,
     onToggleAgentMode,
@@ -654,6 +671,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (item.id === 'act-sidebar') return <PanelLeft className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-studio-toggle') return <PanelRight className="w-3.5 h-3.5 text-zinc-400" />;
     if (item.id === 'act-shortcuts') return <Keyboard className="w-3.5 h-3.5 text-zinc-400" />;
+    if (item.id === 'act-toggle-autothink') {
+      return <Brain className="w-3.5 h-3.5" style={autoThink ? { color: 'var(--accent-hex)' } : undefined} />;
+    }
     if (item.id === 'act-toggle-tts') return <Volume2 className="w-3.5 h-3.5 text-sky-500" />;
     if (item.id === 'act-voice-settings') {
       return <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />;

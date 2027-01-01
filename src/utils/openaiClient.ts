@@ -925,6 +925,7 @@ export async function completeOpenAiChat(params: {
   maxTokens?: number;
   disableThinking?: boolean;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }): Promise<string> {
   const {
     model,
@@ -934,7 +935,9 @@ export async function completeOpenAiChat(params: {
     maxTokens = 256,
     disableThinking = true,
     signal,
+    fetchImpl,
   } = params;
+  const fetchFn = fetchImpl || globalThis.fetch;
   const { urlBase, headers } = buildOpenAiHeaders(settings);
   const url = settings.transport === 'proxy' ? `${urlBase}/chat` : `${urlBase}/chat/completions`;
 
@@ -961,7 +964,7 @@ export async function completeOpenAiChat(params: {
     ...thinkingOverrides,
   };
 
-  let res = await fetch(url, {
+  let res = await fetchFn(url, {
     method: 'POST',
     headers,
     signal,
@@ -972,7 +975,7 @@ export async function completeOpenAiChat(params: {
     const retryBody = { ...body };
     delete retryBody.chat_template_kwargs;
     delete retryBody.reasoning_effort;
-    res = await fetch(url, {
+    res = await fetchFn(url, {
       method: 'POST',
       headers,
       signal,

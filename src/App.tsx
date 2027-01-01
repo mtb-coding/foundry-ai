@@ -82,6 +82,7 @@ import {
   mergeThinkingCapabilityMonotonic,
   resolveModelThinkingCapability,
 } from './utils/thinkingLevels';
+import { resolveAutoThinkingAsync } from './utils/autoThinking';
 import {
   parseLeadingModeSlashCommand,
   parseLeadingWorkspaceTierSlashCommand,
@@ -168,6 +169,7 @@ import { computeContextBudget } from './utils/contextBudget';
 import {
   CLOUD_PROVIDER_LABELS,
   decideLocalModelRoute,
+  parseDecisionModelSpec,
   type RoutingContender,
   type RoutingDecisionOutcome,
 } from './utils/modelRouting';
@@ -495,6 +497,9 @@ const DEFAULT_SETTINGS: InferenceSettings = {
   autoLeanEverydayMode: true,
   thinkEnabled: true,
   thinkingLevel: 'medium',
+  autoThink: true,
+  autoThinkClassifier: 'auto',
+  autoThinkSensitivity: 'balanced',
   maxThinkingTokens: 1024,
   activeProfileId: 'standard',
   provider: 'ollama',
@@ -558,9 +563,18 @@ function loadInitialSettings(): InferenceSettings {
       const cloudProvidersEnabled = parsed.cloudProvidersEnabled === true;
       const autoApprovePatches =
         typeof parsed.autoApprovePatches === 'boolean' ? parsed.autoApprovePatches : true;
+      const autoThink =
+        typeof parsed.autoThink === 'boolean'
+          ? parsed.autoThink
+          : parsed.thinkEnabled === false
+          ? false
+          : true;
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        autoThink,
+        autoThinkClassifier: parsed.autoThinkClassifier || 'auto',
+        autoThinkSensitivity: parsed.autoThinkSensitivity || 'balanced',
         cloudProvidersEnabled,
         provider:
           parsed.provider === 'cloud' && !cloudProvidersEnabled
@@ -1209,6 +1223,12 @@ export default function App() {
   );
   const thinkingCapabilityRef = useRef<ModelThinkingCapability>(NO_THINKING_CAPABILITY);
   thinkingCapabilityRef.current = thinkingCapability;
+  const [choosingThinkingMsgId, setChoosingThinkingMsgId] = useState<string | null>(null);
+  const lastCachePrefixRef = useRef<{
+    sessionId: string;
+    model: string;
+    prefix: OllamaCachePrefix;
+  } | null>(null);
   const [llamaPropsProbeNonce, setLlamaPropsProbeNonce] = useState(0);
   const [visionSupported, setVisionSupported] = useState(false);
 
@@ -1470,10 +1490,25 @@ export default function App() {
         if (cleanHydrated.provider === 'cloud' && !hydratedCloudEnabled) {
           cleanHydrated.provider = 'ollama';
         }
+        const hydratedAutoThink =
+          typeof cleanHydrated.autoThink === 'boolean'
+            ? cleanHydrated.autoThink
+            : cleanHydrated.thinkEnabled === false
+            ? false
+            : undefined;
         setSettings((prev) => ({
           ...DEFAULT_SETTINGS,
           ...prev,
           ...(cleanHydrated as Partial<InferenceSettings>),
+          ...(hydratedAutoThink !== undefined ? { autoThink: hydratedAutoThink } : {}),
+          autoThinkClassifier:
+            (cleanHydrated.autoThinkClassifier as InferenceSettings['autoThinkClassifier']) ||
+            prev.autoThinkClassifier ||
+            'auto',
+          autoThinkSensitivity:
+            (cleanHydrated.autoThinkSensitivity as InferenceSettings['autoThinkSensitivity']) ||
+            prev.autoThinkSensitivity ||
+            'balanced',
           cloudProvidersEnabled: hydratedCloudEnabled,
           voice: resolveVoiceSettings(
             (cleanHydrated.voice as Partial<InferenceSettings['voice']> | undefined) ?? prev.voice
@@ -2923,6 +2958,7 @@ export default function App() {
         temperature: target.temperature,
         agentMode: target.agentMode,
         thinkEnabled: target.thinkEnabled,
+        ...(typeof target.autoThink === 'boolean' ? { autoThink: target.autoThink } : {}),
       }));
       if (target.defaultModel && chatModels.some((m) => m.name === target.defaultModel)) {
         updateActiveSession((sess) => ({ ...sess, model: target.defaultModel! }));
@@ -2943,6 +2979,7 @@ export default function App() {
         temperature: saved.temperature,
         agentMode: saved.agentMode,
         thinkEnabled: saved.thinkEnabled,
+        ...(typeof saved.autoThink === 'boolean' ? { autoThink: saved.autoThink } : {}),
       }));
       if (saved.defaultModel && chatModels.some((m) => m.name === saved.defaultModel)) {
         updateActiveSession((sess) => ({ ...sess, model: saved.defaultModel! }));
@@ -3756,6 +3793,7 @@ export default function App() {
         compactedMessageCount: nextCompactedCount,
         compactedAt,
       };
+      lastCachePrefixRef.current = null;
       updateActiveSession((sess) => ({
         ...sess,
         compactedSummary: summary,
@@ -5107,6 +5145,9 @@ export default function App() {
 
       let turnModel = overrideModel || activeModel;
       let turnRoutingMeta: ChatMessage['routingMeta'] | undefined;
+      let routingThinkingProbabilities:
+        | Record<'off' | 'low' | 'medium' | 'high', number>
+        | undefined;
 
       if (!overrideModel && settings.modelRouting?.enabled) {
         const routingOutcome = await decideLocalModelRoute({
@@ -5123,7 +5164,9 @@ export default function App() {
           activeModel,
           settings,
           availableModels: chatModels,
+          includeThinkingDepth: settings.autoThink !== false,
         });
+        routingThinkingProbabilities = routingOutcome.thinkingDepthProbabilities;
 
         if (routingOutcome.status === 'needs_disambiguation') {
           const picked = await new Promise<RoutingContender | 'default' | 'cancel'>((resolve) => {
@@ -5244,6 +5287,7 @@ export default function App() {
               signal: controller.signal,
             });
             effectiveCompactedCount += autoPlan.messagesToCompact.length;
+            lastCachePrefixRef.current = null;
             updateActiveSession((sess) => ({
               ...sess,
               compactedSummary: effectiveCompactedSummary,
@@ -5287,6 +5331,111 @@ export default function App() {
         Boolean(activeEmbeddingModel) &&
         Object.keys(effectiveWorkspaceFiles).length > 0 &&
         Boolean(memoryQuery.trim());
+
+      const turnSessionId = activeSessionRef.current.id;
+      const turnCapsPromise = settings.demoMode
+        ? Promise.resolve({
+            thinking: thinkingCapabilityRef.current.mode !== 'none',
+            vision: visionSupported,
+            thinkingCapability: thinkingCapabilityRef.current,
+          })
+        : resolveModelCapabilities({
+            model: turnModel,
+            endpoint: settings.endpoint,
+            transport: settings.transport,
+            provider: settings.provider,
+          });
+      const resolveTurnCapability = (
+        caps: Awaited<typeof turnCapsPromise>
+      ): ModelThinkingCapability => {
+        const cachedOpenAiCap =
+          settings.provider === 'openai'
+            ? getCachedOpenAiThinkingCapability(settings.openaiEndpoint, turnModel)
+            : undefined;
+        const listedModelCap = liveModels.find((m) => m.name === turnModel)?.thinkingCapability;
+        return settings.provider === 'openai'
+          ? mergeThinkingCapabilityMonotonic(
+              mergeThinkingCapabilityMonotonic(
+                resolveModelThinkingCapability({ model: turnModel }),
+                listedModelCap ?? NO_THINKING_CAPABILITY
+              ),
+              cachedOpenAiCap ?? NO_THINKING_CAPABILITY
+            )
+          : settings.provider === 'cloud'
+          ? resolveModelThinkingCapability({ model: turnModel })
+          : caps.thinkingCapability ??
+            mergeThinkingCapabilityMonotonic(
+              listedModelCap,
+              resolveModelThinkingCapability({
+                model: turnModel,
+                showSupportsThinking: caps.thinking,
+              })
+            );
+      };
+      const startAutoThink = (capability: ModelThinkingCapability) => {
+        const priorTurnSlice = historyForModel.slice(0, -1);
+        const previousAssistantMsg = [...priorTurnSlice]
+          .reverse()
+          .find((m) => m.role === 'assistant');
+        const previousUserMsg = [...priorTurnSlice]
+          .reverse()
+          .find((m) => m.role === 'user');
+        const latestAttachments = latestUserMsg?.attachments || [];
+        const hasCodeOrDocAttachments = latestAttachments.some(
+          (att) =>
+            att.kind === 'text' ||
+            att.documentType === 'pdf' ||
+            att.documentType === 'docx'
+        );
+        const isVoiceTurn = Boolean(
+          extraTurnDirective && /Live Voice Chat turn/i.test(extraTurnDirective)
+        );
+        const matchingCachePrefix =
+          lastCachePrefixRef.current &&
+          lastCachePrefixRef.current.sessionId === turnSessionId &&
+          lastCachePrefixRef.current.model === turnModel
+            ? lastCachePrefixRef.current.prefix
+            : undefined;
+        return resolveAutoThinkingAsync({
+          promptText: latestUserText,
+          capability,
+          model: turnModel,
+          settings,
+          planMode: effectivePlanMode,
+          deepResearchMode: effectiveDeepResearchMode,
+          voiceMode: isVoiceTurn,
+          attachmentsCount: latestAttachments.length,
+          hasCodeOrDocAttachments,
+          quotesCount: latestUserMsg?.quotes?.length || 0,
+          previousAssistantText: previousAssistantMsg?.content,
+          previousUserText: previousUserMsg?.content,
+          regenerateModifier,
+          cachePrefix: matchingCachePrefix,
+          precomputedThinkingProbabilities: routingThinkingProbabilities,
+          signal: controller.signal,
+        });
+      };
+
+      const decisionSpecForOverlap = parseDecisionModelSpec(settings.modelRouting?.decisionModel);
+      const hasLocalGpuContention =
+        Boolean(activeEmbeddingModel) &&
+        (willRankMemories || willAutoRag) &&
+        (settings.provider || 'ollama') === 'ollama' &&
+        decisionSpecForOverlap.kind !== 'gemini';
+      let earlyAutoThinkSettled = false;
+      const earlyAutoThinkPromise =
+        !hasLocalGpuContention && settings.autoThink !== false
+          ? turnCapsPromise
+              .then((caps) => {
+                const cap = resolveTurnCapability(caps);
+                if (cap.mode === 'none') return null;
+                return startAutoThink(cap);
+              })
+              .catch(() => null)
+              .finally(() => {
+                earlyAutoThinkSettled = true;
+              })
+          : null;
 
       let sharedQueryVector: number[] | undefined;
       if (activeEmbeddingModel && (willRankMemories || willAutoRag)) {
@@ -5397,7 +5546,6 @@ export default function App() {
         repoRules: activeRepoRulesRef.current,
       };
 
-      const turnSessionId = activeSessionRef.current.id;
       let finalAssistantText = '';
       let finalAgentSteps: AgentToolStep[] | undefined;
       let postTurnCachePrefix: OllamaCachePrefix | undefined;
@@ -5438,6 +5586,51 @@ export default function App() {
 
       activeAssistantMsgIdRef.current = assistantMsgId;
       try {
+        const turnCaps = await turnCapsPromise;
+        const turnCapability = resolveTurnCapability(turnCaps);
+
+        let liveTurnSettings: InferenceSettings = {
+          ...settings,
+          agentMode: effectiveAgentMode,
+          webToolsEnabled: effectiveWebToolsEnabled,
+          ...(effectiveDeepResearchMode && turnCapability.mode !== 'none'
+            ? {
+                thinkEnabled: true,
+                ...(settings.thinkingLevel === 'off' ? { thinkingLevel: 'medium' as const } : {}),
+              }
+            : {}),
+        };
+
+        if (settings.autoThink !== false && turnCapability.mode !== 'none') {
+          const pendingAutoThink = earlyAutoThinkPromise ?? startAutoThink(turnCapability);
+          if (!earlyAutoThinkSettled) {
+            setChoosingThinkingMsgId(assistantMsgId);
+          }
+          try {
+            const autoResult = await pendingAutoThink;
+            if (autoResult?.applied) {
+              liveTurnSettings = {
+                ...liveTurnSettings,
+                thinkEnabled: autoResult.thinkEnabled,
+                thinkingLevel: autoResult.level,
+              };
+              if (autoResult.decision) {
+                const stampedDecision = autoResult.decision;
+                updateActiveSession((sess) => ({
+                  ...sess,
+                  messages: sess.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? { ...m, thinkingDecision: stampedDecision }
+                      : m
+                  ),
+                }));
+              }
+            }
+          } finally {
+            setChoosingThinkingMsgId((curr) => (curr === assistantMsgId ? null : curr));
+          }
+        }
+
         if (settings.demoMode) {
           const result = await streamDemoResponse({
             messages: historyForModel,
@@ -5518,24 +5711,7 @@ export default function App() {
           finalAgentSteps = result.steps;
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else if (effectiveAgentMode) {
-          const turnCaps = await resolveModelCapabilities({
-            model: turnModel,
-            endpoint: settings.endpoint,
-            transport: settings.transport,
-            provider: settings.provider,
-          });
           const runSessionId = activeSessionRef.current.id;
-          const liveTurnSettings = {
-            ...settings,
-            agentMode: effectiveAgentMode,
-            webToolsEnabled: effectiveWebToolsEnabled,
-            ...(effectiveDeepResearchMode && turnCaps.thinking
-              ? {
-                  thinkEnabled: true,
-                  ...(settings.thinkingLevel === 'off' ? { thinkingLevel: 'medium' as const } : {}),
-                }
-              : {}),
-          };
           const result = await runLiveOllamaAgentLoop({
             model: turnModel,
             messages: historyForModel,
@@ -5732,6 +5908,7 @@ export default function App() {
                 });
                 effectiveCompactedSummary = nextSummary;
                 effectiveCompactedCount += plan.messagesToCompact.length;
+                lastCachePrefixRef.current = null;
                 updateActiveSession((sess) => ({
                   ...sess,
                   compactedSummary: effectiveCompactedSummary,
@@ -5794,12 +5971,19 @@ export default function App() {
           finalAssistantText = result.text;
           finalAgentSteps = result.steps;
           postTurnCachePrefix = result.postTurnCachePrefix;
+          if (postTurnCachePrefix) {
+            lastCachePrefixRef.current = {
+              sessionId: turnSessionId,
+              model: turnModel,
+              prefix: postTurnCachePrefix,
+            };
+          }
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         } else {
           const result = await streamOllamaChat({
             model: turnModel,
             messages: historyForModel,
-            settings,
+            settings: liveTurnSettings,
             workspaceFiles: effectiveWorkspaceFiles,
             ragContextBlock,
             promptOptions,
@@ -5857,6 +6041,13 @@ export default function App() {
           syncParsedOutputToSession(assistantMsgId, result.text, true, effectivePlanMode);
           finalAssistantText = result.text;
           postTurnCachePrefix = result.postTurnCachePrefix;
+          if (postTurnCachePrefix) {
+            lastCachePrefixRef.current = {
+              sessionId: turnSessionId,
+              model: turnModel,
+              prefix: postTurnCachePrefix,
+            };
+          }
           turnSucceeded = !controller.signal.aborted && !userStoppedRef.current;
         }
 
@@ -7000,6 +7191,7 @@ export default function App() {
         ...(targetDeepResearchMode ? { deepResearchMode: true } : {}),
       };
 
+      lastCachePrefixRef.current = null;
       updateActiveSession((sess) => {
         const branched = createVersionBranch({
           messages: sess.messages,
@@ -7072,6 +7264,7 @@ export default function App() {
         ...(targetDeepResearchMode ? { deepResearchMode: true } : {}),
       };
 
+      lastCachePrefixRef.current = null;
       updateActiveSession((sess) => {
         const branched = createVersionBranch({
           messages: sess.messages,
@@ -7121,6 +7314,7 @@ export default function App() {
           targetIndex,
         });
         if (!switched.changed) return sess;
+        lastCachePrefixRef.current = null;
         return {
           ...sess,
           messages: switched.messages,
@@ -9615,6 +9809,7 @@ export default function App() {
                         }}
                         onStartLlamaCpp={isLlamaCppBackend ? handleQuickStartLlamaCpp : undefined}
                         startingLlamaCpp={startingLlamaCpp}
+                        choosingThinking={choosingThinkingMsgId === msg.id}
                       />
                     );
                   })}
@@ -9708,14 +9903,27 @@ export default function App() {
                   visionSupported={visionSupported}
                   thinkEnabled={settings.thinkEnabled}
                   onToggleThinkEnabled={() =>
-                    setSettings((prev) => ({ ...prev, thinkEnabled: !prev.thinkEnabled }))
+                    setSettings((prev) => ({
+                      ...prev,
+                      autoThink: false,
+                      thinkEnabled: !prev.thinkEnabled,
+                    }))
                   }
                   thinkingLevel={settings.thinkingLevel ?? 'medium'}
                   onChangeThinkingLevel={(level: ThinkingEffort) =>
                     setSettings((prev) => ({
                       ...prev,
+                      autoThink: false,
                       thinkingLevel: level,
                       thinkEnabled: level !== 'off',
+                    }))
+                  }
+                  autoThink={settings.autoThink !== false}
+                  autoThinkSensitivity={settings.autoThinkSensitivity || 'balanced'}
+                  onSetAutoThink={(enabled: boolean) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      autoThink: enabled,
                     }))
                   }
                   onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -10350,6 +10558,16 @@ export default function App() {
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onExportConversation={
           activeSession.messages.length > 0 ? handleExportConversation : undefined
+        }
+        autoThink={settings.autoThink !== false}
+        onToggleAutoThink={
+          thinkingCapability.mode !== 'none'
+            ? () =>
+                setSettings((prev) => ({
+                  ...prev,
+                  autoThink: prev.autoThink === false,
+                }))
+            : undefined
         }
         onOpenChangelog={() => setChangelogOpen(true)}
         appVersion={formatVersionTag(releasesState.currentVersion)}

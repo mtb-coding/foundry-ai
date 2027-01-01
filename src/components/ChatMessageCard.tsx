@@ -58,6 +58,7 @@ import { ArtifactPreviewThumbnail } from './ArtifactPreviewThumbnail';
 import { parseAssistantResponse } from '../utils/harnessParser';
 import { stripStepTags } from '../utils/deepResearchTimeline';
 import { normalizeQuotedText } from '../utils/messageQuotes';
+import { formatThinkingDecisionLabel } from '../utils/autoThinking';
 import {
   downloadDocxDocument,
   downloadPdfDocument,
@@ -147,6 +148,7 @@ interface ChatMessageCardProps {
   errorProviderContext?: ModelErrorContext;
   onStartLlamaCpp?: () => Promise<void> | void;
   startingLlamaCpp?: boolean;
+  choosingThinking?: boolean;
   onEditImage?: (attachment: UploadedAttachment) => void;
 }
 
@@ -516,6 +518,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
   errorProviderContext,
   onStartLlamaCpp,
   startingLlamaCpp = false,
+  choosingThinking = false,
   onEditImage,
 }) => {
   const [ragExpanded, setRagExpanded] = useState(false);
@@ -1004,6 +1007,31 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
               </span>
             </>
           )}
+        {message.thinkingDecision?.mode === 'auto' &&
+          message.thinkingDecision.capabilityMode !== 'none' && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span
+                data-testid="message-thinking-decision"
+                title={[
+                  message.thinkingDecision.reason,
+                  message.thinkingDecision.source
+                    ? `(${message.thinkingDecision.source.replace(/_/g, ' ')})`
+                    : '',
+                  typeof message.thinkingDecision.latencyMs === 'number' &&
+                  message.thinkingDecision.latencyMs > 0
+                    ? `${message.thinkingDecision.latencyMs}ms`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums bg-[var(--accent-soft)]/70 text-zinc-700 dark:text-zinc-200 border border-[var(--accent-border)]/50"
+              >
+                <Sparkles className="w-2.5 h-2.5 shrink-0" style={{ color: 'var(--accent-hex)' }} />
+                <span>{formatThinkingDecisionLabel(message.thinkingDecision)}</span>
+              </span>
+            </>
+          )}
         {isStreaming && (
           <>
             <span aria-hidden="true">·</span>
@@ -1016,7 +1044,7 @@ const MessageCardContent: React.FC<ChatMessageCardProps> = ({
                 className="w-2 h-2 rounded-full animate-studio-breathe shrink-0"
                 style={{ backgroundColor: 'var(--accent-hex)' }}
               />
-              <span>Generating</span>
+              <span>{choosingThinking ? 'Choosing thinking depth…' : 'Generating'}</span>
             </span>
           </>
         )}

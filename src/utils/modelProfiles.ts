@@ -55,6 +55,7 @@ export const BUILT_IN_PROFILES: ModelProfile[] = [
     temperature: 0.3,
     agentMode: false,
     thinkEnabled: false,
+    autoThink: false,
     builtIn: true,
   },
 ];
@@ -88,6 +89,7 @@ export function sanitizeProfile(raw: Partial<ModelProfile>): ModelProfile | null
     temperature: temp,
     agentMode: raw.agentMode !== false,
     thinkEnabled: raw.thinkEnabled !== false,
+    ...(typeof raw.autoThink === 'boolean' ? { autoThink: raw.autoThink } : {}),
     builtIn: false,
   };
 }
